@@ -14,6 +14,11 @@ Deno's locked `deno_v8` facade selects v8x 149.4.0-rc.4, including its patched
 QuickJS-ng 0.15.1 and WAMR. The backend graph excludes rusty_v8. v8x's V8
 compatibility version string is not evidence of which engine runs.
 
+An [audit of the owner's Cosmopolitan fork](COSMOPOLITAN-FORK.md) identifies
+reusable platform fixes in 4.0.2-patched.6. Release-level probes confirm
+that it still lacks the thirteen public APIs below and reproduces the Rust
+signal ABI failure. The build pins have not yet switched to that release.
+
 ## Native baseline
 
 The host build preserves Deno's own CLI, APIs, permissions, module loader and
