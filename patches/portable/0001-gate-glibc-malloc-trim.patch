@@ -1,0 +1,21 @@
+--- a/runtime/ops/worker_host.rs
++++ b/runtime/ops/worker_host.rs
+@@ -436,7 +436,7 @@
+     // OS. Without this, glibc in particular holds onto the fragmented heap
+     // pages, causing RSS to remain high after many workers are created and
+     // destroyed (https://github.com/denoland/deno/issues/26058).
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+     {
+       // SAFETY: calling libc function with no preconditions.
+       unsafe {
+--- a/runtime/worker.rs
++++ b/runtime/worker.rs
+@@ -80,6 +80,7 @@
+         sigusr2.recv().await;
+ 
+         // SAFETY: calling into libc, nothing relevant on the Rust side.
++        #[cfg(target_env = "gnu")]
+         unsafe {
+           libc::malloc_trim(0);
+         }

@@ -212,6 +212,43 @@ class BuildSafetyTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.build.prepare_source(archive, pin, work / 'source', [patch])
 
+    def test_sync_preserves_only_identical_files_and_invalidates_backdated_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            fresh, existing = work / 'fresh', work / 'existing'
+            fresh.mkdir()
+            existing.mkdir()
+            for directory in [fresh, existing]:
+                (directory / 'unchanged.rs').write_text('same')
+            (fresh / 'changed.rs').write_text('verified')
+            os.utime(fresh / 'changed.rs', (1, 1))
+            (existing / 'changed.rs').write_text('unverified')
+            (existing / 'extra.rs').write_text('remove')
+            original = (existing / 'unchanged.rs').stat().st_mtime_ns
+            self.build.sync_source(fresh, existing, self.build.source_inventory(fresh),
+                                   self.build.source_inventory(existing))
+            self.assertEqual((existing / 'unchanged.rs').stat().st_mtime_ns, original)
+            self.assertEqual((existing / 'changed.rs').read_text(), 'verified')
+            self.assertGreater((existing / 'changed.rs').stat().st_mtime, 1)
+            self.assertFalse((existing / 'extra.rs').exists())
+
+    def test_sync_replaces_a_directory_symlink_without_touching_its_target(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            fresh, existing, outside = work / 'fresh', work / 'existing', work / 'outside'
+            for directory in [fresh, existing, outside]:
+                directory.mkdir()
+            (outside / 'keep').write_text('untouched')
+            (existing / 'module').symlink_to(outside, target_is_directory=True)
+            (fresh / 'module').mkdir()
+            (fresh / 'module/verified.rs').write_text('verified')
+            self.build.sync_source(fresh, existing, self.build.source_inventory(fresh),
+                                   self.build.source_inventory(existing))
+            self.assertFalse((existing / 'module').is_symlink())
+            self.assertEqual((existing / 'module/verified.rs').read_text(), 'verified')
+            self.assertEqual((outside / 'keep').read_text(), 'untouched')
+            self.assertFalse((outside / 'verified.rs').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

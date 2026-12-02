@@ -1,0 +1,20 @@
+--- a/libs/core/modules/tests.rs
++++ b/libs/core/modules/tests.rs
+@@ -528,10 +528,13 @@
+   runtime.instantiate_module(mod_a).unwrap();
+   assert_eq!(DISPATCH_COUNT.load(Ordering::Relaxed), 0);
+ 
+-  // Instantiating `mod_a` frees the import edges of the whole graph it roots
+-  // (see `ModuleMap::drop_instantiated_requests`). Only the `#[cfg(test)]`
+-  // stash still knows what was parsed out of the source.
+-  assert!(module_map.get_requested_modules(mod_a).unwrap().is_empty());
++  // V8 frees linked import edges; QuickJS revisits linked dependencies and
++  // must retain them. The cloned accessor returns the original edge for
++  // either backend (from the test stash for V8).
++  assert_eq!(
++    module_map.get_requested_modules(mod_a).unwrap().len(),
++    if cfg!(feature = "quickjs") { 1 } else { 0 }
++  );
+   assert_eq!(
+     module_map
+       .get_requested_modules_cloned(mod_a)

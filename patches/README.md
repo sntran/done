@@ -31,6 +31,19 @@ native Deno 2.9.8 build. With the patch, all seventeen smoke checks pass,
 including from a copied executable with its original source directory
 hidden in a private mount namespace.
 
+The accompanying test patch expects retained requests for QuickJS and
+dropped requests for V8, while requiring the original request from the cloned
+accessor for both. It changes the implementation-specific optimization
+expectation rather than weakening the public module-loading assertions.
+
+## glibc allocator trimming
+
+The portable runtime patch guards `malloc_trim` with `target_env = "gnu"`.
+The upstream code only checks Linux, but the Rust musl libc declarations do
+not provide this glibc allocator extension. Worker cleanup and the signal
+receiver remain; only the unavailable allocator optimization is excluded.
+The native glibc build keeps its original behavior.
+
 ## AWS-LC 0.40.0 entropy selection
 
 The target integration build uses a separate, checksum-verified copy of

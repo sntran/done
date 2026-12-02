@@ -108,7 +108,8 @@ def main():
     result_path = work / 'result.json'
     result_path.unlink(missing_ok=True)
     archive = download(pin['url'], pin['sha256'], ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz")
-    patches = sorted((ROOT / 'patches/quickjs').glob('*.patch'))
+    patches = (sorted((ROOT / 'patches/quickjs').glob('*.patch'))
+               + sorted((ROOT / 'patches/portable').glob('*.patch')))
     prepare_source(archive, pin, source, patches)
     cmake_sources, dependency_provenance = dependency_sources(source, work)
     toolchain = bootstrap_cosmocc()

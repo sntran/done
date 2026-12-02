@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -40,6 +41,36 @@ def source_inventory(root):
     return inventory
 
 
+def sync_source(fresh, destination, expected, existing):
+    """Keep verified unchanged files while replacing/removing all other inputs."""
+    for name in sorted(existing, key=lambda value: len(Path(value).parts), reverse=True):
+        if name in expected and stat.S_IFMT(existing[name][0]) == stat.S_IFMT(expected[name][0]):
+            continue
+        path = destination / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    for name in sorted(expected, key=lambda value: len(Path(value).parts)):
+        mode = expected[name][0]
+        path = destination / name
+        if stat.S_ISDIR(mode):
+            path.mkdir(exist_ok=True)
+            path.chmod(stat.S_IMODE(mode))
+        elif expected[name] != existing.get(name):
+            if path.is_symlink():
+                path.unlink()
+            if stat.S_ISLNK(mode):
+                path.symlink_to(expected[name][1])
+            else:
+                shutil.copy2(fresh / name, path)
+                # A restored archive timestamp may predate Cargo's last build.
+                # Changed bytes must invalidate that build even when backdated.
+                os.utime(path, None)
+    if source_inventory(destination) != expected:
+        raise ValueError('Prepared source differs from verified archive and patches')
+
+
 def prepare_source(archive, pin, destination, patches, archive_root=None):
     """Always derive the working tree from verified bytes and explicit patches."""
     if sha256(archive) != pin['sha256']:
@@ -60,10 +91,13 @@ def prepare_source(archive, pin, destination, patches, archive_root=None):
                            env=patch_environment, check=True, capture_output=True)
         # Preserve mtimes only after comparing the complete existing tree with
         # freshly derived, checked input. Existence alone is never sufficient.
-        if destination.exists() and source_inventory(destination) == source_inventory(fresh):
-            return
+        if destination.is_symlink():
+            raise ValueError('Refusing a symlink as the generated source root')
         if destination.exists():
-            shutil.rmtree(destination)
+            expected, existing = source_inventory(fresh), source_inventory(destination)
+            if expected != existing:
+                sync_source(fresh, destination, expected, existing)
+            return
         fresh.rename(destination)
 
 
