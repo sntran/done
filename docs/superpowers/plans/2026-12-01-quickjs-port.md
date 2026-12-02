@@ -21,12 +21,16 @@ Files: `scripts/build.py` (or a focused shell equivalent), `upstream.json`,
 `patches/` if required.
 
 - [ ] Verify pinned source, engine features, toolchain and native prerequisites.
-- [ ] Write focused failing tests for build-command selection: QuickJS must
+- [x] Write focused failing tests for build-command selection: QuickJS must
   disable default V8 features, unsupported engines must fail explicitly,
   and a failed build must never leave a claimed successful output.
-- [ ] Implement the native baseline using the pinned toolchain and lockfile:
+- [x] Implement the native build driver using the pinned toolchain and lockfile:
   `cargo +1.95.0 build --locked -p deno --no-default-features --features quickjs`.
   Inspect upstream build rules before choosing debug/release or adding features.
+
+  Driver slice committed as `960475d` after separate specification and quality
+  reviews and ten passing orchestration tests. This does not complete the
+  native executable acceptance gate below.
 - [ ] Run the build. Diagnose failures from their first causal error; preserve
   changes as reproducible patches, never only edits under ignored `build/`.
 - [ ] Run `python3 scripts/smoke.py -- /absolute/path/to/built/deno` and verify
@@ -38,6 +42,10 @@ Files: `scripts/build.py` (or a focused shell equivalent), `upstream.json`,
 
 Files: toolchain pin/bootstrap, target build script, scoped C/Rust integration
 and patches, and focused executable probes under `tests/`.
+
+The standalone engine probe can proceed while the host-native Deno build
+compiles: its inputs are the locked v8x source and verified Cosmopolitan
+toolchain. It has its own review gate and cannot satisfy Task 1's Deno tests.
 
 - [ ] Inspect the sibling projects' Rust static-library bridge and verify the
   Cosmopolitan toolchain checksum before executing downloaded tools.
