@@ -179,6 +179,24 @@ class BuildSafetyTests(unittest.TestCase):
             self.build.prepare_source(archive, pin, source, [patch])
             self.assertEqual((source / 'Cargo.lock').read_text(), 'patched\n')
 
+    def test_unchanged_verified_source_preserves_mtimes_but_rejects_extra_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            archive = work / 'source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                entry = tarfile.TarInfo('deno-test/Cargo.lock')
+                entry.size = 7
+                tar.addfile(entry, io.BytesIO(b'locked\n'))
+            pin = {'commit': 'test', 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            source = work / 'source'
+            self.build.prepare_source(archive, pin, source, [])
+            original = (source / 'Cargo.lock').stat().st_mtime_ns
+            self.build.prepare_source(archive, pin, source, [])
+            self.assertEqual((source / 'Cargo.lock').stat().st_mtime_ns, original)
+            (source / 'unexpected.rs').write_text('unverified input')
+            self.build.prepare_source(archive, pin, source, [])
+            self.assertFalse((source / 'unexpected.rs').exists())
+
     def test_patch_failure_is_fatal(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)

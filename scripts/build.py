@@ -25,6 +25,21 @@ def sha256(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
+def source_inventory(root):
+    """Include every file, directory, link target and permission, ignoring mtimes."""
+    inventory = {}
+    for path in root.rglob('*'):
+        key = str(path.relative_to(root))
+        mode = path.lstat().st_mode
+        if path.is_symlink():
+            inventory[key] = (mode, os.readlink(path))
+        elif path.is_file():
+            inventory[key] = (mode, sha256(path))
+        else:
+            inventory[key] = (mode,)
+    return inventory
+
+
 def prepare_source(archive, pin, destination, patches):
     """Always derive the working tree from verified bytes and explicit patches."""
     if sha256(archive) != pin['sha256']:
@@ -43,6 +58,10 @@ def prepare_source(archive, pin, destination, patches):
                            env=patch_environment, check=True, capture_output=True)
             subprocess.run(['git', 'apply', str(patch)], cwd=fresh,
                            env=patch_environment, check=True, capture_output=True)
+        # Preserve mtimes only after comparing the complete existing tree with
+        # freshly derived, checked input. Existence alone is never sufficient.
+        if destination.exists() and source_inventory(destination) == source_inventory(fresh):
+            return
         if destination.exists():
             shutil.rmtree(destination)
         fresh.rename(destination)
