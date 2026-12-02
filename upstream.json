@@ -7,9 +7,10 @@
     "rust": "1.95.0"
   },
   "cosmocc": {
-    "version": "4.0.2",
-    "url": "https://github.com/jart/cosmopolitan/releases/download/4.0.2/cosmocc-4.0.2.zip",
-    "sha256": "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
+    "version": "4.0.2-patched.6",
+    "url": "https://github.com/sntran/cosmopolitan/releases/download/4.0.2-patched.6/cosmocc-4.0.2-patched.6.zip",
+    "sha256": "f1cd25177bcd56e2669b57bdb58fb166a54e13055e61908257e53e3928fb7e03",
+    "commit": "5f740ae969245e300ede9a51e12d4dfe0f0b898b"
   },
   "host_tools": {
     "libclang19": {

@@ -77,11 +77,15 @@ make verify-probe-windows
 
 Artifact: `build/engine-probe/quickjs-engine-probe.com`.
 
-SHA-256:
+Rebuilt with Cosmocc 4.0.2-patched.6 from sntran/cosmopolitan. SHA-256:
 
 ```text
-22e8a8f790684aa1d4847d98c22ca41fb354daea9f6e42d5c301528563660a68
+61e579f976b289b7bbd075e21f7836c9a765d156a4c0120852bfe41c57568010
 ```
+
+This artifact passes strict Linux and Windows checks with unchanged bytes.
+The earlier stock-4.0.2 artifact had SHA-256
+`22e8a8f790684aa1d4847d98c22ca41fb354daea9f6e42d5c301528563660a68`.
 
 Linux returned:
 

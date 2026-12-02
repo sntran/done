@@ -27,9 +27,10 @@ pinning the complete release over selectively copying libraries from it;
 the loader, TLS and ARM64 changes span multiple components. The fork's
 `master` branch follows upstream; its patches are on `main`.
 
-Our [build pins](../upstream.json) still select official 4.0.2. This audit
-does not change the verified build baseline or imply a complete rebuild
-with the fork.
+Our [build pins](../upstream.json) now select this complete patched release.
+The rebuilt engine probe passes on Linux and Windows with SHA-256
+`61e579f976b289b7bbd075e21f7836c9a765d156a4c0120852bfe41c57568010`.
+This does not imply a complete Deno rebuild with the fork.
 
 ## Useful patches
 

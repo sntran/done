@@ -29,10 +29,12 @@ def main():
     environment['CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS'] = '-C relocation-model=static -C no-redzone=yes'
     command = ['cargo', '+' + pins['deno']['rust'], 'build', '--locked', '--offline',
                '--manifest-path', str(ROOT / 'tests/abi/Cargo.toml'), '--bin', 'rust-entry',
-               '--target', 'x86_64-unknown-linux-musl', '--target-dir', str(work / 'target')]
+               '--target', 'x86_64-unknown-linux-musl', '--target-dir',
+               str(work / 'target' / pins['cosmocc']['version'])]
     with (work / 'build.log').open('w') as output:
         subprocess.run(command, env=environment, stdout=output, stderr=subprocess.STDOUT, check=True)
-    shutil.copy2(work / 'target/x86_64-unknown-linux-musl/debug/rust-entry', artifact)
+    shutil.copy2(work / 'target' / pins['cosmocc']['version'] /
+                 'x86_64-unknown-linux-musl/debug/rust-entry', artifact)
     report = dict(kind='rust-entry-probe', artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
     for arguments, field in [([], 'answer'), (['--thread'], 'thread'), (['--signal'], 'signal')]:

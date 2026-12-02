@@ -9,7 +9,8 @@ The same engine-only artifact also passes on Windows. A working Deno APE
 has not been produced. See [validation](VALIDATION.md).
 
 [upstream.json](../upstream.json) pins Deno commit
-`fe7ed012d92c642fd8e5607ac5a45d517538b5c5`, Rust 1.95.0 and Cosmocc 4.0.2.
+`fe7ed012d92c642fd8e5607ac5a45d517538b5c5`, Rust 1.95.0 and Cosmocc
+4.0.2-patched.6 from sntran/cosmopolitan.
 Deno's locked `deno_v8` facade selects v8x 149.4.0-rc.4, including its patched
 QuickJS-ng 0.15.1 and WAMR. The backend graph excludes rusty_v8. v8x's V8
 compatibility version string is not evidence of which engine runs.
@@ -17,7 +18,7 @@ compatibility version string is not evidence of which engine runs.
 An [audit of the owner's Cosmopolitan fork](COSMOPOLITAN-FORK.md) identifies
 reusable platform fixes in 4.0.2-patched.6. Release-level probes confirm
 that it still lacks the thirteen public APIs below and reproduces the Rust
-signal ABI failure. The build pins have not yet switched to that release.
+signal ABI failure. The build pins now select that complete patched release.
 
 ## Native baseline
 

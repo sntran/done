@@ -60,7 +60,8 @@ make verify-probe
 
 This builds `build/engine-probe/quickjs-engine-probe.com` from the exact
 QuickJS-ng 0.15.1 sources in Deno's locked v8x crate, using checked Cosmocc
-4.0.2. The probe checks evaluation, exceptions and cyclic garbage collection,
+4.0.2-patched.6 from [sntran/cosmopolitan](https://github.com/sntran/cosmopolitan).
+The probe checks evaluation, exceptions and cyclic garbage collection,
 and reports the operating system it actually runs on. It is not the Deno
 CLI, the Rust engine facade or the WebAssembly runtime.
 
