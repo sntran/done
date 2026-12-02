@@ -33,7 +33,8 @@ def main():
     # Cargo does not fingerprint our linker's runtime configuration or C sources.
     # Separate these tiny diagnostic builds by all linker inputs, not just rustc.
     identity = hashlib.sha256((config.read_text() + ''.join(sha256(ROOT / path) for path in
-        ['scripts/ape_link.py', 'scripts/rust_bridge.py', 'c_src/rust_abi.c'])).encode()).hexdigest()[:16]
+        ['scripts/ape_link.py', 'scripts/rust_bridge.py', 'c_src/rust_abi.c',
+         'c_src/linux_runtime.c'])).encode()).hexdigest()[:16]
     target = work / 'target' / identity
     environment = compiler_environment(build_environment(os.environ))
     environment['DENO_COM_LINK_CONFIG'] = str(config)
@@ -43,15 +44,21 @@ def main():
                '--manifest-path', str(ROOT / 'tests/abi/Cargo.toml'), '--bin', 'rust-entry',
                '--target', 'x86_64-unknown-linux-musl', '--target-dir',
                str(target)]
+    if not options.unbridged:
+        command += ['--features', 'runtime']
     with (work / 'build.log').open('w') as output:
         subprocess.run(command, env=environment, stdout=output, stderr=subprocess.STDOUT, check=True)
     shutil.copy2(target / 'x86_64-unknown-linux-musl/debug/rust-entry', artifact)
     report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'],
                   artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
-    for arguments, field in [([], 'answer'), (['--thread'], 'thread'), (['--signal'], 'signal'),
+    cases = [([], 'answer'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
                              (['--signal-delivery'], 'delivery'), (['--signal-mask'], 'mask'),
-                             (['--pthread'], 'attributes')]:
+                             (['--pthread'], 'attributes')]
+    if not options.unbridged:
+        cases += [(['--platform-' + case], 'platform') for case in
+                  ['reactor', 'watch', 'udp', 'xattr', 'wait', 'contention']]
+    for arguments, field in cases:
         run = [str(toolchain / 'bin/ape-x86_64.elf'), str(artifact), *arguments]
         result = subprocess.run(run, text=True, capture_output=True, timeout=30)
         try:

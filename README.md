@@ -96,9 +96,10 @@ signal and pthread layouts and no Cosmopolitan epoll header. A successful
 audit command means measurements completed, not that the ABIs match.
 
 `probe-rust` links an ordinary Rust main through the integration adapter.
-Its initial Linux x86_64 bridge passes six checks: entry, threading, signal
-flags, actual signal delivery, full-width signal masks and pthread attribute
-buffer guards. `python3 scripts/probe_rust.py --unbridged` retains the failing
+Its Linux x86_64 bridge passes thirteen checks covering entry, threading,
+unwinding, signal flags/delivery/masks, pthread buffer guards, reactor/wake,
+watching, UDP, xattrs, child waiting and lock contention.
+`python3 scripts/probe_rust.py --unbridged` retains the failing
 direct-ABI control. Signal callbacks on other OSes and the wider runtime ABI
 remain unimplemented. See [the bridge notes](docs/RUST-ABI.md).
 

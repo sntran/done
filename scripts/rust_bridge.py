@@ -16,6 +16,9 @@ SYMBOLS = (
     'pthread_attr_setguardsize', 'pthread_attr_getstack', 'pthread_attr_getstacksize',
     'pthread_attr_getguardsize', 'pthread_attr_setstack', 'pthread_getattr_np',
     'pthread_create',
+    'syscall', '__libc_current_sigrtmax', 'epoll_create1', 'epoll_ctl', 'epoll_wait',
+    'eventfd', 'if_nametoindex', 'inotify_add_watch', 'inotify_init1', 'inotify_rm_watch',
+    'lsetxattr', 'recvmmsg', 'setxattr', 'waitid',
 )
 
 
@@ -63,11 +66,14 @@ def rewrite(path, cache, ar, objcopy):
 def prepare(arguments, toolchain, work, environment):
     """Build the bridge and substitute checked copies of Rust linker inputs."""
     work.mkdir(parents=True, exist_ok=True)
-    source = ROOT / 'c_src/rust_abi.c'
-    bridge = work / 'rust-abi.o'
-    subprocess.run(['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
-                    '-O2', '-Wall', '-Wextra', '-Werror', '-D_COSMO_SOURCE',
-                    '-c', str(source), '-o', str(bridge)], check=True, env=environment)
+    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c']
+    bridges = []
+    for source in sources:
+        bridge = work / (source.stem + '.o')
+        subprocess.run(['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
+                        '-O2', '-Wall', '-Wextra', '-Werror', '-D_COSMO_SOURCE',
+                        '-c', str(source), '-o', str(bridge)], check=True, env=environment)
+        bridges.append(str(bridge))
     ar = toolchain / 'bin/x86_64-unknown-cosmo-ar'
     objcopy = toolchain / 'bin/x86_64-unknown-cosmo-objcopy'
     output, records = [], []
@@ -80,6 +86,7 @@ def prepare(arguments, toolchain, work, environment):
                                 translated=str(replacement), translated_sha256=sha256(replacement)))
         else:
             output.append(argument)
-    report = dict(source_sha256=sha256(source), symbols=list(SYMBOLS), inputs=records)
+    report = dict(sources={str(p.relative_to(ROOT)): sha256(p) for p in sources},
+                  symbols=list(SYMBOLS), inputs=records)
     (work / 'bridge.json').write_text(json.dumps(report, indent=2) + '\n')
-    return [*output, str(bridge)]
+    return [*output, *bridges]

@@ -19,6 +19,13 @@ does not claim portable signal handling. The remaining libc structures,
 errno/constants, raw syscall users and runtime platform APIs still need
 work. ARM64 requires a separate layout and reserved-register implementation.
 
+The [Linux bring-up backend](../c_src/linux_runtime.c) supplies the thirteen
+previously missing public APIs through Rust-specific entry points calling
+the real Linux kernel. It also routes Rust std's raw syscalls, including
+contended futex waits. The backend checks `IsLinux()` before issuing any
+kernel call and returns `ENOSYS` elsewhere. It establishes Linux runtime
+bring-up, not portable epoll, inotify or process support.
+
 ## Verification
 
 ```sh
@@ -27,16 +34,24 @@ make probe-rust
 python3 scripts/probe_rust.py --unbridged
 ```
 
-The six bridged checks pass on Linux x86_64 with the patched toolchain:
+Thirteen bridged checks pass on Linux x86_64 with the patched toolchain:
 
 | Check | Bridged | Direct ABI control |
 | --- | --- | --- |
 | Normal Rust entry returns 42 | Pass | Pass |
 | Thread spawn/join returns 42 | Pass | Pass |
+| Local and worker panic unwinding | Pass | Tested separately by the control |
 | `SA_RESTART` survives set/query | Pass | Fail |
 | Actual `SIGUSR1` handler runs | Pass | Pass |
 | Full 128-byte signal mask is initialized; block/query/restore works | Pass | Fail |
 | Pthread attributes preserve adjacent buffer guards | Pass | Fail |
+
+Six further Linux-only cases exercise real eventfd/epoll wake, token and
+edge-drain behavior; inotify create/removal; batched UDP reception and
+interface lookup; extended-attribute create/replace/read; child `waitid()`
+status and signal-range lookup; and eight contending Rust threads performing
+40,000 mutex-protected increments. These cases are omitted from the direct
+control because that link has no definitions for the missing platform APIs.
 
 The direct control deliberately exits unsuccessfully. The archive regression
 test constructs a mixed archive containing Rust-named and native C objects,

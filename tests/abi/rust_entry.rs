@@ -1,5 +1,7 @@
 // Diagnostic of real Rust startup and libc calls, not the Deno runtime.
 use std::sync::atomic::{AtomicI32, Ordering};
+#[cfg(feature = "runtime")]
+mod linux;
 static DELIVERED: AtomicI32 = AtomicI32::new(0);
 extern "C" fn handler(signal: libc::c_int) {
     DELIVERED.store(signal, Ordering::Relaxed);
@@ -14,6 +16,19 @@ struct Guarded<T> {
 fn main() {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        Some("--unwind") => {
+            std::panic::set_hook(Box::new(|_| {}));
+            let local = std::panic::catch_unwind(|| panic!("expected local panic"));
+            let thread = std::thread::spawn(|| panic!("expected worker panic")).join();
+            let passed = local.is_err() && thread.is_err();
+            println!("{{\"kind\":\"rust-entry-probe\",\"unwind\":{passed}}}");
+            if !passed { std::process::exit(1); }
+        }
+        #[cfg(feature = "runtime")]
+        Some(argument) if argument.starts_with("--platform-") => {
+            linux::run(&argument[11..]);
+            println!("{{\"kind\":\"rust-entry-probe\",\"platform\":true}}");
+        }
         Some("--thread") => {
             let answer = std::thread::spawn(|| 6 * 7).join().unwrap();
             println!("{{\"kind\":\"rust-entry-probe\",\"thread\":{answer}}}");
