@@ -1,0 +1,11 @@
+[package]
+name = "deno-com-abi-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "layout.rs"
+
+[dependencies]
+libc = { version = "=0.2.186", default-features = false }
