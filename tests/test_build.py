@@ -1,0 +1,194 @@
+"""Contracts for explicit engine selection and reproducible host builds."""
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class BuildCommandTests(unittest.TestCase):
+    def invoke(self, *arguments):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/build.py'), *arguments],
+                              text=True, capture_output=True, cwd=ROOT)
+
+    def test_default_build_disables_v8_and_locks_dependencies(self):
+        result = self.invoke('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan['engine'], 'quickjs')
+        command = plan['command']
+        self.assertEqual(command[:3], ['cargo', '+1.95.0', 'build'])
+        self.assertIn('--locked', command)
+        self.assertIn('--no-default-features', command)
+        self.assertEqual(command[command.index('--features') + 1], 'quickjs')
+        self.assertEqual(command[command.index('-p') + 1], 'deno')
+        self.assertEqual(plan['artifact'], str(ROOT / 'build/native-quickjs/deno'))
+
+    def test_v8_is_reserved_and_fails_before_a_build(self):
+        result = self.invoke('--engine', 'v8', '--dry-run')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('v8 is not implemented', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def check_failed_build_removes_previous_output(self, failure):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'scripts').mkdir()
+            shutil.copy2(ROOT / 'scripts/build.py', root / 'scripts/build.py')
+            (root / 'scripts/fetch.py').write_text('')
+            downloads = root / 'build/downloads'
+            downloads.mkdir(parents=True)
+            archive = downloads / 'deno-test.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                content = b'locked\n'
+                entry = tarfile.TarInfo('deno-test/Cargo.lock')
+                entry.size = len(content)
+                tar.addfile(entry, io.BytesIO(content))
+            (root / 'upstream.json').write_text(json.dumps({'deno': {
+                'version': '2.9.8', 'rust': '1.95.0', 'commit': 'test',
+                'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }}))
+            work = root / 'build/native-quickjs'
+            work.mkdir()
+            (work / 'deno').write_text('stale binary')
+            (work / 'build.json').write_text('stale provenance')
+            bindir = root / 'bin'
+            bindir.mkdir()
+            cargo = bindir / 'cargo'
+            cargo.write_text(textwrap.dedent('''\
+                #!/usr/bin/env python3
+                import os, pathlib, sys
+                if 'tree' in sys.argv:
+                    print('deno_v8 v0.5.0 [quickjs]\\nv8x v149.4.0-rc.4 [engine_quickjs,link_quickjs,quickjs]')
+                elif os.environ['FAIL_AT'] == 'compiler':
+                    print('intentional compiler failure')
+                    sys.exit(9)
+                else:
+                    target = pathlib.Path(sys.argv[sys.argv.index('--target-dir') + 1]) / 'debug/deno'
+                    target.parent.mkdir(parents=True)
+                    target.write_text('#!/usr/bin/env python3\\nprint("deno 2.9.8")\\n')
+                    target.chmod(0o755)
+                '''))
+            cargo.chmod(0o755)
+            rustc = bindir / 'rustc'
+            rustc.write_text('#!/bin/sh\necho intentional metadata failure >&2\nexit 9\n')
+            rustc.chmod(0o755)
+            result = subprocess.run([sys.executable, str(root / 'scripts/build.py')],
+                                    text=True, capture_output=True,
+                                    env=dict(os.environ, FAIL_AT=failure, PATH=str(bindir) + os.pathsep + os.environ['PATH']))
+            self.assertNotEqual(result.returncode, 0)
+            if failure == 'compiler':
+                self.assertIn('intentional compiler failure', (work / 'build.log').read_text())
+            else:
+                self.assertIn('intentional metadata failure', result.stderr)
+            self.assertFalse((work / 'deno').exists())
+            self.assertFalse((work / 'build.json').exists())
+
+    def test_compiler_failure_removes_previous_output(self):
+        self.check_failed_build_removes_previous_output('compiler')
+
+    def test_metadata_failure_does_not_publish_artifact(self):
+        self.check_failed_build_removes_previous_output('metadata')
+
+    def test_unknown_engine_fails_before_a_build(self):
+        result = self.invoke('--engine', 'unknown', '--dry-run')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid choice', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+
+class BuildSafetyTests(unittest.TestCase):
+    def setUp(self):
+        path = ROOT / 'scripts/build.py'
+        self.assertTrue(path.exists(), 'build implementation missing')
+        spec = importlib.util.spec_from_file_location('build', path)
+        self.build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.build)
+
+    def test_backend_graph_requires_quickjs_and_rejects_rusty_v8(self):
+        tree = 'deno v2.9.8 [quickjs]\ndeno_v8 v0.5.0 [quickjs,simdutf]\nv8x v149.4.0-rc.4 [engine_quickjs,link_quickjs,quickjs,simdutf]\n'
+        self.build.verify_backend(tree)
+        for bad in [tree + 'v8 v150.4.0 [default]\n', tree.replace('quickjs,simdutf', 'v8,quickjs,simdutf'),
+                    tree.replace('engine_quickjs,link_quickjs,', ''), tree.replace('quickjs,simdutf', 'simdutf'), '']:
+            with self.subTest(tree=bad), self.assertRaises(ValueError):
+                self.build.verify_backend(bad)
+
+    def test_environment_cannot_inject_prebuilt_engines(self):
+        self.assertTrue(hasattr(self.build, 'build_environment'), 'environment policy missing')
+        overrides = ['QUICKJS_NG_LIB_DIR', 'WAMR_LIB_DIR', 'V82JSC_BC_BLOB',
+                     'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTC_WRAPPER', 'CARGO_BUILD_TARGET']
+        inherited = dict.fromkeys(overrides, 'untrusted')
+        inherited['CARGO_HOME'] = '/cache'
+        clean = self.build.build_environment(inherited)
+        for key in overrides:
+            self.assertNotIn(key, clean)
+        self.assertEqual(clean['CARGO_HOME'], '/cache')
+        self.assertEqual(inherited['QUICKJS_NG_LIB_DIR'], 'untrusted')
+
+    def test_source_is_reextracted_and_bad_digest_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            archive = work / 'source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                content = b'pristine\n'
+                entry = tarfile.TarInfo('deno-test/Cargo.lock')
+                entry.size = len(content)
+                tar.addfile(entry, io.BytesIO(content))
+            pin = {'commit': 'test', 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            source = work / 'source'
+            source.mkdir()
+            (source / 'Cargo.lock').write_text('tampered')
+            self.build.prepare_source(archive, pin, source, [])
+            self.assertEqual((source / 'Cargo.lock').read_text(), 'pristine\n')
+            pin['sha256'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                self.build.prepare_source(archive, pin, source, [])
+
+    def test_patch_is_applied_inside_the_repository_build_directory(self):
+        (ROOT / 'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+            work = Path(temporary)
+            archive = work / 'source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                content = b'pristine\n'
+                entry = tarfile.TarInfo('deno-test/Cargo.lock')
+                entry.size = len(content)
+                tar.addfile(entry, io.BytesIO(content))
+            pin = {'commit': 'test', 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            patch = work / 'change.patch'
+            patch.write_text('diff --git a/Cargo.lock b/Cargo.lock\n'
+                             '--- a/Cargo.lock\n+++ b/Cargo.lock\n'
+                             '@@ -1 +1 @@\n-pristine\n+patched\n')
+            source = work / 'source'
+            self.build.prepare_source(archive, pin, source, [patch])
+            self.assertEqual((source / 'Cargo.lock').read_text(), 'patched\n')
+
+    def test_patch_failure_is_fatal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            archive = work / 'source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tar:
+                content = b'pristine\n'
+                entry = tarfile.TarInfo('deno-test/Cargo.lock')
+                entry.size = len(content)
+                tar.addfile(entry, io.BytesIO(content))
+            pin = {'commit': 'test', 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            patch = work / 'bad.patch'
+            patch.write_text('this is not a patch\n')
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build.prepare_source(archive, pin, work / 'source', [patch])
+
+
+if __name__ == '__main__':
+    unittest.main()
