@@ -1,0 +1,28 @@
+--- a/libs/core/modules/map.rs
++++ b/libs/core/modules/map.rs
+@@ -1255,7 +1255,9 @@
+     // When building a snapshot, `serialize_for_snapshotting` drops exactly the
+     // same edges (those of the modules flagged in `instantiated`), so walking
+     // the graph here is pure overhead.
+-    if self.will_snapshot {
++    // QuickJS revisits linked dependencies when instantiating a later graph.
++    // Keep their import edges for those subsequent resolver callbacks.
++    if self.will_snapshot || cfg!(feature = "quickjs") {
+       return;
+     }
+     let mut data = self.data.borrow_mut();
+--- a/libs/core/modules/module_map_data.rs
++++ b/libs/core/modules/module_map_data.rs
+@@ -536,7 +536,11 @@
+ 
+     let mut info = self.info;
+     for module in info.iter_mut() {
+-      if instantiated.get(module.id).copied().unwrap_or(false) {
++      // QuickJS rebuilds resolution maps after snapshot restoration, including
++      // dependencies that were already linked when the snapshot was created.
++      if !cfg!(feature = "quickjs")
++        && instantiated.get(module.id).copied().unwrap_or(false)
++      {
+         module.requests = Vec::new();
+       }
+     }

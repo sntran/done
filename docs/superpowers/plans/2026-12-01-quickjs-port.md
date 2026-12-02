@@ -1,6 +1,6 @@
 # QuickJS-first deno.com implementation plan
 
-> **For agentic workers:** Use Superpowers subagent-driven development with an Executor and an independent Auditor. Review specification compliance before code quality. Keep evidence for each completed step.
+> **Execution:** The user superseded SDD on 2026-12-02: execute directly through the plan, committing verified slices as work progresses. Keep evidence for each completed step.
 
 **Goal:** Build upstream Deno with its QuickJS backend and establish a reproducible path to a Cosmopolitan executable, keeping V8 available as a later backend.
 
@@ -8,11 +8,11 @@
 
 **Tech stack:** Pinned Deno 2.9.8, Rust, v8x/QuickJS, Cosmopolitan, Python build/test scripts.
 
-The user selected QuickJS and explicitly requested an Executor and Auditor.
+The user selected QuickJS and initially requested an Executor and Auditor;
+the latest instruction replaces that review cycle with direct execution.
 The existing porting design supplies the larger roadmap. Work in the current
 new repository on `feat/quickjs-port`, preserving existing bootstrap files.
-Do not publish, push, or change another repository. The orchestrator owns
-this plan; the Executor owns implementation; the Auditor reads and tests.
+Do not publish, push, or change another repository.
 
 ## Task 1: Reproducible host QuickJS baseline
 
@@ -20,7 +20,7 @@ Files: `scripts/build.py` (or a focused shell equivalent), `upstream.json`,
 `Makefile`, tests for build orchestration, and narrow upstream patches under
 `patches/` if required.
 
-- [ ] Verify pinned source, engine features, toolchain and native prerequisites.
+- [x] Verify pinned source, engine features, toolchain and native prerequisites.
 - [x] Write focused failing tests for build-command selection: QuickJS must
   disable default V8 features, unsupported engines must fail explicitly,
   and a failed build must never leave a claimed successful output.
@@ -31,12 +31,18 @@ Files: `scripts/build.py` (or a focused shell equivalent), `upstream.json`,
   Driver slice committed as `960475d` after separate specification and quality
   reviews and ten passing orchestration tests. This does not complete the
   native executable acceptance gate below.
-- [ ] Run the build. Diagnose failures from their first causal error; preserve
+- [x] Run the build. Diagnose failures from their first causal error; preserve
   changes as reproducible patches, never only edits under ignored `build/`.
-- [ ] Run `python3 scripts/smoke.py -- /absolute/path/to/built/deno` and verify
+- [x] Run `python3 scripts/smoke.py -- /absolute/path/to/built/deno` and verify
   the engine from build metadata and runtime behavior. Record exact results.
-- [ ] Executor self-review; Auditor spec review, then quality review. Resolve
-  findings and commit the coherent verified change after staged diff checks.
+- [x] Review the actual code and test evidence; resolve findings and commit
+  the coherent verified change after staged diff checks.
+
+Native Deno 2.9.8/QuickJS passes 17/17 behavior checks, and the same 17/17
+from a copied binary with the source directory hidden in a private mount
+namespace. SHA-256: `8ba25e42c9cd5aa76b03dc1c7817d7afc360999324c67edbe864bc6a1058195c`.
+The Node crypto case first failed on unpatched upstream; the tracked patch
+retains import edges QuickJS revisits, including those in the snapshot.
 
 ## Task 2: Cosmopolitan engine and runtime integration
 
@@ -59,7 +65,7 @@ toolchain. It has its own review gate and cannot satisfy Task 1's Deno tests.
   actual failures; never disable permission checks just to pass tests.
 - [ ] Record exact blockers with reproducible commands if runtime integration
   is prevented by an unresolved dependency or platform incompatibility.
-- [ ] Auditor spec review, then quality review; repair findings before commit.
+- [ ] Review specification compliance and code quality; repair findings before commit.
 
 ## Task 3: Evidence and handoff
 
@@ -70,13 +76,13 @@ Files: `README.md`, `docs/PORTING.md`, concise build instructions and evidence.
   hashes, engine selection, source availability requirements and known limits.
 - [ ] Separate host-native Deno, a QuickJS APE probe, a Deno APE, and execution
   on other operating systems/CPUs. Mark untested scopes explicitly.
-- [ ] Independently rerun meaningful checks, inspect all diffs, resolve Auditor
+- [ ] Independently rerun meaningful checks, inspect all diffs, resolve review
   findings, and commit coherent changes locally. Report incomplete goals plainly.
 
 ## Review gates
 
-No success claim based solely on an agent report. The Auditor must inspect
-code and independently exercise relevant commands. Portability requires the
+No success claim based solely on an agent report. Inspect the actual code
+and independently exercise relevant commands. Portability requires the
 same artifact to execute on each claimed target. A missing network dependency
 or compiler is a concrete blocker to resolve or report, not permission to
 replace upstream Deno with an unrelated runtime.
