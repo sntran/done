@@ -111,10 +111,13 @@ def main():
           console.log(posix.join('a', 'b'));
         """, "68656c6c6f\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\na/b\n")
         case("WebAssembly", """
-          const bytes = new Uint8Array([0,97,115,109,1,0,0,0]);
+          // (module (func (export "answer") (result i32) i32.const 42))
+          const bytes = new Uint8Array([0,97,115,109,1,0,0,0,
+            1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,
+            10,6,1,4,0,65,42,11]);
           const { instance } = await WebAssembly.instantiate(bytes);
-          console.log(Object.keys(instance.exports).length);
-        """, "0\n")
+          console.log(instance.exports.answer());
+        """, "42\n")
         case("exit status", "Deno.exit(23);", "", status=23)
         case("uncaught exception", "throw new Error('deno-com-expected-error');", "", status=1)
 
