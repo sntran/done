@@ -96,9 +96,11 @@ signal and pthread layouts and no Cosmopolitan epoll header. A successful
 audit command means measurements completed, not that the ABIs match.
 
 `probe-rust` links an ordinary Rust main through the integration adapter.
-Entry and threading work on Linux, but its signal-action round-trip loses
-`SA_RESTART`, so that diagnostic exits unsuccessfully. The libc bridge is
-not implemented yet.
+Its initial Linux x86_64 bridge passes six checks: entry, threading, signal
+flags, actual signal delivery, full-width signal masks and pthread attribute
+buffer guards. `python3 scripts/probe_rust.py --unbridged` retains the failing
+direct-ABI control. Signal callbacks on other OSes and the wider runtime ABI
+remain unimplemented. See [the bridge notes](docs/RUST-ABI.md).
 
 `ape-attempt` builds the real upstream CLI for the Rust musl target, compiling
 its C dependencies with Cosmopolitan and preserving Rust's generated entry

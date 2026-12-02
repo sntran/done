@@ -1,0 +1,85 @@
+"""Translate only Rust object references; never rewrite native archive members."""
+
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from bootstrap import ROOT, sha256
+
+SYMBOLS = (
+    'sigaction', 'sigemptyset', 'sigfillset', 'sigaddset', 'sigdelset',
+    'sigismember', 'sigprocmask', 'pthread_sigmask', 'sigpending', 'sigsuspend',
+    'pthread_attr_init', 'pthread_attr_destroy', 'pthread_attr_setstacksize',
+    'pthread_attr_setguardsize', 'pthread_attr_getstack', 'pthread_attr_getstacksize',
+    'pthread_attr_getguardsize', 'pthread_attr_setstack', 'pthread_getattr_np',
+    'pthread_create',
+)
+
+
+def rewrite(path, cache, ar, objcopy):
+    """Copy an object/archive and adapt .rcgu.o members, keeping source immutable."""
+    path = Path(path).resolve()
+    identity = hashlib.sha256((sha256(path) + '\n' + '\n'.join(SYMBOLS) +
+                               '\n' + sha256(Path(__file__))).encode()).hexdigest()
+    destination = cache / identity / path.name
+    if destination.exists():
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    flags = [f'--redefine-sym={name}=deno_rs_{name}' for name in SYMBOLS]
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        work = Path(temporary)
+        output = work / path.name
+        if path.suffix == '.rlib':
+            members = subprocess.check_output([str(ar), 't', str(path)], text=True).splitlines()
+            rust = [name for name in members if name.endswith('.rcgu.o')]
+            if len(rust) != len(set(rust)):
+                raise ValueError('Duplicate Rust archive members: ' + str(path))
+            shutil.copyfile(path, output)
+            rewritten = []
+            for name in rust:
+                if Path(name).name != name:
+                    raise ValueError('Unsafe Rust archive member: ' + name)
+                member = work / name
+                with member.open('wb') as stream:
+                    subprocess.run([str(ar), 'p', str(path), name], stdout=stream, check=True)
+                subprocess.run([str(objcopy), *flags, str(member)], check=True)
+                rewritten.append(str(member))
+            # Small batches avoid exceeding the process argument limit for std.
+            for start in range(0, len(rewritten), 100):
+                subprocess.run([str(ar), 'r', str(output), *rewritten[start:start + 100]],
+                               check=True, capture_output=True)
+            subprocess.run([str(ar), 's', str(output)], check=True)
+        elif path.name.endswith('.rcgu.o'):
+            subprocess.run([str(objcopy), *flags, str(path), str(output)], check=True)
+        else:
+            return path
+        output.replace(destination)
+    return destination
+
+
+def prepare(arguments, toolchain, work, environment):
+    """Build the bridge and substitute checked copies of Rust linker inputs."""
+    work.mkdir(parents=True, exist_ok=True)
+    source = ROOT / 'c_src/rust_abi.c'
+    bridge = work / 'rust-abi.o'
+    subprocess.run(['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
+                    '-O2', '-Wall', '-Wextra', '-Werror', '-D_COSMO_SOURCE',
+                    '-c', str(source), '-o', str(bridge)], check=True, env=environment)
+    ar = toolchain / 'bin/x86_64-unknown-cosmo-ar'
+    objcopy = toolchain / 'bin/x86_64-unknown-cosmo-objcopy'
+    output, records = [], []
+    for argument in arguments:
+        path = Path(argument)
+        if path.is_file() and (path.suffix == '.rlib' or path.name.endswith('.rcgu.o')):
+            replacement = rewrite(path, work / 'objects', ar, objcopy)
+            output.append(str(replacement))
+            records.append(dict(source=str(path), source_sha256=sha256(path),
+                                translated=str(replacement), translated_sha256=sha256(replacement)))
+        else:
+            output.append(argument)
+    report = dict(source_sha256=sha256(source), symbols=list(SYMBOLS), inputs=records)
+    (work / 'bridge.json').write_text(json.dumps(report, indent=2) + '\n')
+    return [*output, str(bridge)]

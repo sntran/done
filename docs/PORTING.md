@@ -18,7 +18,9 @@ compatibility version string is not evidence of which engine runs.
 An [audit of the owner's Cosmopolitan fork](COSMOPOLITAN-FORK.md) identifies
 reusable platform fixes in 4.0.2-patched.6. Release-level probes confirm
 that it still lacks the thirteen public APIs below and reproduces the Rust
-signal ABI failure. The build pins now select that complete patched release.
+direct signal ABI failure. The build pins now select that complete patched
+release. An [initial Rust bridge](RUST-ABI.md) repairs the measured signal
+and pthread boundaries for Linux x86_64 diagnostic programs.
 
 ## Native baseline
 
@@ -151,10 +153,11 @@ bridge must translate structures, constants and errno without changing
 already-correct calls in C objects built against Cosmopolitan. Blanket
 symbol renaming across mixed Rust/C archives would corrupt that distinction.
 
-The Rust-entry diagnostic reaches a normal main and spawns a thread through
-this adapter. It also demonstrates an actual ABI failure: setting and
-querying `SA_RESTART` both return success, but the Rust caller reads back
-zero flags. These limited startup successes cannot certify the libc boundary.
+The direct Rust-entry control demonstrates an actual ABI failure: setting
+and querying `SA_RESTART` both return success, but the Rust caller reads back
+zero flags. The initial bridge passes that case, actual signal delivery,
+full-width signal masks and pthread attribute buffer guards on Linux x86_64.
+Its six diagnostic checks do not certify the wider runtime libc boundary.
 
 Tokio/Mio compile their Linux reactor for this Rust target. Cosmopolitan
 4.0.2 removed its epoll API, so a compatible event-loop backend is required.

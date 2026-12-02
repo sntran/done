@@ -5,14 +5,15 @@ specific artifacts below. There is no working portable Deno executable.
 
 | Check | Result |
 | --- | --- |
-| Build orchestration contracts | 20/20 pass |
+| Build orchestration and mixed-archive contracts | 21/21 pass |
 | Native Deno 2.9.8 with QuickJS | 17/17 smoke checks pass |
 | Copied native Deno with its source hidden | Same 17/17 pass |
 | Focused upstream module and snapshot cases | 4 passed individually |
 | QuickJS C engine APE on Linux | Evaluation, exceptions and cyclic GC pass |
 | Same engine APE on Windows | Two final strict checks pass; earlier Device Guard blocks |
 | Compiler-generated Rust entry APE on Linux | Entry and thread checks pass |
-| Rust `sigaction` flag round-trip through Cosmopolitan | Fails: requested flag is lost |
+| Bridged Rust ABI diagnostics on Linux x86_64 | 6/6 pass: entry, thread, flags, delivery, masks and pthread guards |
+| Direct Rust ABI control | Signal flags, full mask initialization and pthread buffer guards fail |
 | Direct Rust-musl/Cosmopolitan layout compatibility | Fails for signals/pthread attributes |
 | Patched AWS-LC entropy backend | Buffer fill and failure-path checks pass |
 | Full Deno/Cosmopolitan target build | Compiles to final link; fails on 13 platform symbols |
@@ -126,8 +127,14 @@ flag is lost because the layouts differ:
 {"kind":"rust-entry-probe","signal":false,"set":0,"get":0,"expected_flag":268435456,"actual_flags":0}
 ```
 
-`make probe-rust` therefore fails overall; it does not certify a working
-libc bridge. The structure measurements independently report 152 versus
+This remains the result of the `--unbridged` control. `make probe-rust` now
+uses the initial bridge and passes all six Linux x86_64 checks, including
+real signal delivery and a pthread attribute buffer-overflow guard. The
+bridged artifact SHA-256 is
+`f1442bca9922178cbb7a9e66965e1eb2b650209fe5baa8ae48c49bad04d09dfa`.
+See [bridge scope and verification](RUST-ABI.md).
+
+The structure measurements independently report 152 versus
 32 bytes for `sigaction`, 128 versus 8 bytes for `sigset_t`, and 56 versus
 64 bytes for `pthread_attr_t`. See [porting details](PORTING.md).
 

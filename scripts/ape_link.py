@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -38,7 +39,13 @@ def translate(arguments):
 def main():
     path = Path(os.environ.get('DENO_COM_LINK_CONFIG', ROOT / 'build/ape-quickjs/link-config.json'))
     config = json.loads(path.read_text())
-    command = ['sh', str(Path(config['toolchain']) / 'bin/x86_64-unknown-cosmo-cc'), *translate(sys.argv[1:])]
+    arguments = translate(sys.argv[1:])
+    if config.get('rust_bridge'):
+        from bootstrap import compiler_environment
+        from rust_bridge import prepare
+        arguments = prepare(arguments, Path(config['toolchain']), path.parent / 'rust-bridge',
+                            compiler_environment(os.environ))
+    command = ['sh', str(Path(config['toolchain']) / 'bin/x86_64-unknown-cosmo-cc'), *arguments]
     records = path.parent / 'links'
     records.mkdir(parents=True, exist_ok=True)
     record = records / (str(time.time_ns()) + '.json')
