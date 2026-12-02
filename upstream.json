@@ -1,0 +1,9 @@
+{
+  "deno": {
+    "version": "2.9.8",
+    "commit": "fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
+    "url": "https://codeload.github.com/denoland/deno/tar.gz/fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
+    "sha256": "b445fe30431bbfc306108e1f54b0858e374cfd42928df9e791aacd76292437b4",
+    "rust": "1.95.0"
+  }
+}
