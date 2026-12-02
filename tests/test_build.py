@@ -35,6 +35,11 @@ class BuildCommandTests(unittest.TestCase):
         self.assertEqual(command[command.index('-p') + 1], 'deno')
         self.assertEqual(plan['artifact'], str(ROOT / 'build/native-quickjs/deno'))
 
+    def test_pinned_host_prerequisites_are_explicit_in_the_plan(self):
+        result = self.invoke('--host-tools', 'pinned', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['host_tools'], 'pinned')
+
     def test_v8_is_reserved_and_fails_before_a_build(self):
         result = self.invoke('--engine', 'v8', '--dry-run')
         self.assertNotEqual(result.returncode, 0)

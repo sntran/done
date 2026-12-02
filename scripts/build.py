@@ -78,6 +78,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', choices=['quickjs', 'v8'], default='quickjs')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--host-tools', choices=['system', 'pinned'], default='system',
+                        help='optionally bootstrap pinned Debian libclang and resource headers')
     parser.add_argument('--dry-run', action='store_true', help='print the build plan without fetching or compiling')
     options = parser.parse_args()
     if options.engine != 'quickjs':
@@ -94,7 +96,7 @@ def main():
     command = cargo + ['build', *selection, '--jobs', str(options.jobs), '--target-dir', str(target),
                        '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false']
     plan = {'engine': 'quickjs', 'kind': 'host-native', 'command': command,
-            'source': str(source), 'artifact': str(artifact)}
+            'source': str(source), 'artifact': str(artifact), 'host_tools': options.host_tools}
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
@@ -108,6 +110,11 @@ def main():
     archive = ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz"
     prepare_source(archive, pin, source, patches)
     environment = build_environment(os.environ)
+    host_tool_pin = None
+    if options.host_tools == 'pinned':
+        from bootstrap import bootstrap_libclang
+        host_environment, host_tool_pin = bootstrap_libclang()
+        environment.update(host_environment)
     tree_command = cargo + ['tree', *selection, '--edges', 'normal,build',
                             '--prefix', 'none', '--format', '{p} [{f}]']
     tree = subprocess.run(tree_command, cwd=source, env=environment, text=True,
@@ -133,7 +140,9 @@ def main():
     rustc = subprocess.check_output(['rustc', '+' + pin['rust'], '-vV'], text=True, env=environment)
     metadata = dict(plan, source_pin=pin, patches={str(p.relative_to(ROOT)): sha256(p) for p in patches},
                     lock_sha256=lock_hash, dependencies_sha256=sha256(work / 'dependencies.txt'),
-                    artifact_sha256=sha256(candidate), rustc=rustc, version=version.stdout)
+                    artifact_sha256=sha256(candidate), rustc=rustc, version=version.stdout,
+                    host_tool_pin=host_tool_pin, build_environment={key: environment[key]
+                        for key in ['LIBCLANG_PATH', 'BINDGEN_EXTRA_CLANG_ARGS'] if key in environment})
     temporary_artifact = artifact.with_suffix('.partial')
     metadata_path = work / 'build.json'
     temporary_metadata = work / 'build.json.partial'

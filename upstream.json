@@ -5,5 +5,27 @@
     "url": "https://codeload.github.com/denoland/deno/tar.gz/fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
     "sha256": "b445fe30431bbfc306108e1f54b0858e374cfd42928df9e791aacd76292437b4",
     "rust": "1.95.0"
+  },
+  "cosmocc": {
+    "version": "4.0.2",
+    "url": "https://github.com/jart/cosmopolitan/releases/download/4.0.2/cosmocc-4.0.2.zip",
+    "sha256": "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
+  },
+  "host_tools": {
+    "libclang19": {
+      "version": "1:19.1.7-3+b1",
+      "packages": [
+        {
+          "file": "libclang1-19_19.1.7-3+b1_amd64.deb",
+          "url": "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libclang1-19_19.1.7-3+b1_amd64.deb",
+          "sha256": "4e7e2a5fe236e280d32fb529350b3c1cfd9410a964629a57ea079a314c45d7a3"
+        },
+        {
+          "file": "libclang-common-19-dev_19.1.7-3+b1_amd64.deb",
+          "url": "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/libclang-common-19-dev_19.1.7-3+b1_amd64.deb",
+          "sha256": "4018e40e2d4144fe38c45822e68cca63c1bf6c7872c3073ebb262ad4b2f9b8bc"
+        }
+      ]
+    }
   }
 }
