@@ -40,7 +40,7 @@ def source_inventory(root):
     return inventory
 
 
-def prepare_source(archive, pin, destination, patches):
+def prepare_source(archive, pin, destination, patches, archive_root=None):
     """Always derive the working tree from verified bytes and explicit patches."""
     if sha256(archive) != pin['sha256']:
         raise ValueError('Deno source SHA-256 mismatch')
@@ -48,7 +48,7 @@ def prepare_source(archive, pin, destination, patches):
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         with tarfile.open(archive) as source:
             source.extractall(temporary, filter='data')
-        fresh = Path(temporary) / f"deno-{pin['commit']}"
+        fresh = Path(temporary) / (archive_root or f"deno-{pin['commit']}")
         # Prevent Git from discovering the enclosing port repository and
         # silently filtering every upstream patch as outside the subdirectory.
         patch_environment = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}

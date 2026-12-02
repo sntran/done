@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := native
-.PHONY: fetch native probe verify-probe verify-probe-windows smoke smoke-native test host-tools
+.PHONY: fetch native verify-native verify-native-relocated ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools
 
 PYTHON ?= python3
 DENO ?= deno
@@ -12,6 +12,21 @@ fetch:
 
 native:
 	$(PYTHON) scripts/build.py --engine $(ENGINE) --jobs $(JOBS) --host-tools $(HOST_TOOLS)
+
+verify-native:
+	$(PYTHON) scripts/verify_native.py
+
+verify-native-relocated:
+	$(PYTHON) scripts/verify_native.py --hide-source
+
+ape-attempt:
+	$(PYTHON) scripts/ape.py --jobs $(JOBS)
+
+audit-abi:
+	$(PYTHON) scripts/audit_abi.py
+
+probe-rust:
+	$(PYTHON) scripts/probe_rust.py
 
 host-tools:
 	$(PYTHON) scripts/bootstrap.py --libclang
@@ -28,7 +43,7 @@ verify-probe-windows:
 smoke:
 	$(PYTHON) scripts/smoke.py -- $(DENO)
 
-smoke-native: native
+smoke-native:
 	$(PYTHON) scripts/smoke.py -- ./build/native-quickjs/deno
 
 test:

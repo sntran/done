@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Attempt the real upstream Deno CLI with Rust musl objects and Cosmopolitan.
+
+This is a diagnostic integration build. It does not publish deno.com: the
+Linux-to-Cosmopolitan libc ABI bridge must be implemented and verified first.
+Host build scripts and snapshot generation retain their native compilers.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+from bootstrap import ROOT, bootstrap_cosmocc, bootstrap_libclang, compiler_environment, download, sha256
+from build import build_environment, prepare_source, verify_backend
+
+TARGET = 'x86_64-unknown-linux-musl'
+
+
+def dependency_sources(source, work):
+    """Only target CMake reads patched dependency copies; Cargo's cache stays intact."""
+    packages = {p['name'] + '-' + p['version']: p
+                for p in tomllib.loads((source / 'Cargo.lock').read_text())['package']}
+    overrides, provenance = {}, {}
+    directory = ROOT / 'patches/dependencies'
+    if not directory.exists():
+        return overrides, provenance
+    for patch_directory in sorted(directory.iterdir()):
+        if not patch_directory.is_dir():
+            continue
+        package = packages[patch_directory.name]
+        name, version = package['name'], package['version']
+        archive = download(f'https://static.crates.io/crates/{name}/{name}-{version}.crate',
+                           package['checksum'], ROOT / 'build/downloads' / (patch_directory.name + '.crate'))
+        destination = work / 'dependencies' / patch_directory.name
+        patches = sorted(patch_directory.glob('*.patch'))
+        prepare_source(archive, {'sha256': package['checksum']}, destination, patches,
+                       archive_root=patch_directory.name)
+        overrides[patch_directory.name] = str(destination)
+        provenance[patch_directory.name] = dict(checksum=package['checksum'],
+                                               patches={str(p.relative_to(ROOT)): sha256(p) for p in patches})
+    return overrides, provenance
+
+
+def probe_entropy(work, toolchain, target_directory, environment):
+    """Exercise the actual patched library; this is not an RNG quality test."""
+    libraries = list((target_directory / TARGET / 'debug/build').glob(
+        'aws-lc-sys-*/out/build/artifacts/libaws_lc_0_40_0_crypto.a'))
+    if len(libraries) != 1:
+        return dict(tested=False, reason='Patched AWS-LC target library is not available')
+    library = libraries[0]
+    results = []
+    for failure in [False, True]:
+        executable = work / ('entropy-failure.com' if failure else 'entropy-probe.com')
+        command = ['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
+                   str(ROOT / 'tests/entropy.c'), str(library), '-o', str(executable)]
+        if failure:
+            command.append('-DTEST_ENTROPY_FAILURE')
+        compilation = subprocess.run(command, env=environment, capture_output=True, text=True)
+        if compilation.returncode != 0:
+            return dict(tested=False, command=command, error=compilation.stderr)
+        run = subprocess.run([str(toolchain / 'bin/ape-x86_64.elf'), str(executable)],
+                             env=environment, text=True, capture_output=True, timeout=30)
+        if failure:
+            passed = run.returncode != 0 and 'getentropy failed.' in run.stderr and not run.stdout
+        else:
+            try:
+                passed = run.returncode == 0 and json.loads(run.stdout) == dict(kind='entropy-probe', filled=512, guards=True)
+            except ValueError:
+                passed = False
+        results.append(dict(failure_injected=failure, command=command,
+                            artifact_sha256=sha256(executable), returncode=run.returncode,
+                            stdout=run.stdout, stderr=run.stderr, passed=passed))
+    return dict(tested=True, library_sha256=sha256(library),
+                passed=all(result['passed'] for result in results), results=results)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--dry-run', action='store_true')
+    options = parser.parse_args()
+    if options.jobs < 1:
+        parser.error('--jobs must be positive')
+    pin = json.loads((ROOT / 'upstream.json').read_text())['deno']
+    work = ROOT / 'build/ape-quickjs'
+    source = work / 'source'
+    target_directory = ROOT / 'target/ape-quickjs'
+    # Zstd's supported C backend avoids an empty Linux-assembly object under
+    # Cosmopolitan. This selects an existing dependency feature, not a stub.
+    selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs,zstd/no_asm']
+    command = ['cargo', '+' + pin['rust'], 'build', *selection, '--target', TARGET,
+               '--target-dir', str(target_directory), '--jobs', str(options.jobs),
+               '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false']
+    plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command)
+    if options.dry_run:
+        print(json.dumps(plan, indent=2))
+        return 0
+    work.mkdir(parents=True, exist_ok=True)
+    if (work / 'build.log').exists():
+        import time
+        (work / 'build.log').rename(work / ('build-' + str(time.time_ns()) + '.log'))
+    # The experiment's result file always describes this attempt, never an old one.
+    result_path = work / 'result.json'
+    result_path.unlink(missing_ok=True)
+    archive = download(pin['url'], pin['sha256'], ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz")
+    patches = sorted((ROOT / 'patches/quickjs').glob('*.patch'))
+    prepare_source(archive, pin, source, patches)
+    cmake_sources, dependency_provenance = dependency_sources(source, work)
+    toolchain = bootstrap_cosmocc()
+    host_environment, host_pin = bootstrap_libclang()
+    environment = compiler_environment(build_environment(os.environ))
+    environment.update(host_environment)
+    prefix = str(toolchain / 'bin/x86_64-unknown-cosmo-')
+    c_flags = '-I' + str(ROOT / 'c_src/compat/include') + ' -D_COSMO_SOURCE'
+    # cc-rs target-specific variables leave host build dependencies native.
+    environment.update({
+        'CC_x86_64_unknown_linux_musl': prefix + 'cc',
+        'CXX_x86_64_unknown_linux_musl': prefix + 'c++',
+        'AR_x86_64_unknown_linux_musl': prefix + 'ar',
+        'CFLAGS_x86_64_unknown_linux_musl': c_flags,
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER': str(ROOT / 'scripts/ape_link.py'),
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS':
+            '--cfg tokio_unstable --cfg rustix_use_libc -C relocation-model=static -C no-redzone=yes',
+        # Same CPU permits investigating the snapshot, but its actual validity
+        # still needs runtime tests; this bypass is recorded, not hidden.
+        'DENO_SKIP_CROSS_BUILD_CHECK': '1',
+        'DENO_COM_LINK_CONFIG': str(work / 'link-config.json'),
+        # AWS-LC's generated Linux assembly can preprocess to empty objects
+        # under Cosmopolitan. Its CMake backend supports omitting assembly;
+        # use the real portable C crypto implementations for this debug probe.
+        'AWS_LC_SYS_NO_ASM_x86_64_unknown_linux_musl': '1',
+        'AWS_LC_SYS_CMAKE_BUILDER_x86_64_unknown_linux_musl': '1',
+    })
+    wrappers = work / 'wrappers'
+    wrappers.mkdir(exist_ok=True)
+    cmake = shutil.which('cmake')
+    if cmake is None:
+        raise ValueError('cmake is required')
+    # v8x invokes CMake directly for WAMR and ignores cc-rs target variables.
+    # Adapt only its target build, using a static compile test (no APE launch).
+    cmake_wrapper = wrappers / 'cmake'
+    cmake_wrapper.write_text('#!' + sys.executable + '\n' +
+        'import os,sys\n' +
+        'args=sys.argv[1:]\n' +
+        f'if {TARGET!r} in os.getcwd() and args and not args[0].startswith("--"):\n' +
+        f'    overrides={cmake_sources!r}\n' +
+        '    redirected=False\n' +
+        '    for i,arg in enumerate(args):\n' +
+        '        key=os.path.basename(arg)\n' +
+        '        if os.path.isabs(arg) and key in overrides:\n' +
+        '            args[i]=overrides[key]\n' +
+        '            redirected=True\n' +
+        '    if redirected: args=["--fresh"]+args\n' +
+        '    args=["-DCMAKE_C_COMPILER=' + prefix + 'cc", "-DCMAKE_ASM_COMPILER=' + prefix + 'cc", '
+        '"-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", ' +
+        repr('-DCMAKE_C_FLAGS=' + c_flags) + ']+args\n' +
+        f'os.execv({cmake!r},[{cmake!r}]+args)\n')
+    cmake_wrapper.chmod(0o755)
+    environment['PATH'] = str(wrappers) + os.pathsep + environment['PATH']
+    # Select libffi's supported dynamic-trampoline path for this target only.
+    # Its Linux static-trampoline source assumes __linux__ at compile time.
+    site = work / 'config.site'
+    site.write_text('case "$host_alias" in\n'
+                    '  x86_64-unknown-linux-musl) enable_exec_static_tramp=no ;;\n'
+                    'esac\n')
+    environment['CONFIG_SITE'] = str(site)
+    (work / 'link-config.json').write_text(json.dumps(dict(toolchain=str(toolchain)), indent=2) + '\n')
+    tree_command = ['cargo', '+' + pin['rust'], 'tree', *selection, '--target', TARGET,
+                    '--edges', 'normal,build', '--prefix', 'none', '--format', '{p} [{f}]']
+    tree = subprocess.run(tree_command, cwd=source, env=environment, capture_output=True, text=True, check=True)
+    verify_backend(tree.stdout)
+    (work / 'dependencies.txt').write_text(tree.stdout)
+    inputs = dict(plan, source_pin=pin, patches={str(p.relative_to(ROOT)): sha256(p) for p in patches},
+                  dependency_sources=dependency_provenance,
+                  c_compatibility={str(p.relative_to(ROOT)): sha256(p)
+                                   for p in (ROOT / 'c_src/compat').rglob('*') if p.is_file()},
+                  host_tool_pin=host_pin, toolchain=json.loads((ROOT / 'upstream.json').read_text())['cosmocc'],
+                  overrides={k: environment[k] for k in environment if k.startswith(('CC_x86', 'CXX_x86', 'AR_x86', 'CFLAGS_x86', 'CARGO_TARGET_', 'DENO_', 'AWS_LC_', 'CONFIG_SITE', 'LIBCLANG_', 'BINDGEN_'))})
+    (work / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
+    print('Attempting full QuickJS Deno integration; log: ' + str(work / 'build.log'), flush=True)
+    prior_links = set((work / 'links').glob('*.json'))
+    with (work / 'build.log').open('w') as output:
+        result = subprocess.run(command, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT)
+    candidate = target_directory / TARGET / 'debug/deno'
+    report = dict(kind=plan['kind'], build_returncode=result.returncode,
+                  link_attempts=len(set((work / 'links').glob('*.json')) - prior_links),
+                  published=False, reason='Experimental Linux libc ABI needs translation and runtime verification')
+    report['entropy_probe'] = probe_entropy(work, toolchain, target_directory, environment)
+    status = result.returncode
+    if result.returncode == 0:
+        if not report['entropy_probe'].get('passed'):
+            status = 1
+        report.update(candidate=str(candidate), candidate_sha256=sha256(candidate))
+        # A successful link is only a candidate. Run the actual CLI before
+        # considering any broader claim; the Linux ABI remains an audited gap.
+        loader = str(toolchain / 'bin/ape-x86_64.elf')
+        try:
+            version = subprocess.run([loader, str(candidate), '--version'], text=True,
+                                     capture_output=True, timeout=30)
+            report['runtime_version'] = dict(returncode=version.returncode,
+                                             stdout=version.stdout, stderr=version.stderr)
+            if version.returncode != 0 or not version.stdout.startswith('deno ' + pin['version']):
+                status = 1
+            else:
+                smoke = subprocess.run([sys.executable, str(ROOT / 'scripts/smoke.py'), '--',
+                                        loader, str(candidate)], text=True, capture_output=True,
+                                       timeout=600)
+                (work / 'smoke.log').write_text(smoke.stdout + smoke.stderr)
+                report['smoke_returncode'] = smoke.returncode
+                status = status or smoke.returncode
+        except subprocess.TimeoutExpired:
+            report['runtime_timeout'] = True
+            status = 1
+    else:
+        report['failure_tail'] = (work / 'build.log').read_text(errors='replace')[-14000:]
+    result_path.write_text(json.dumps(report, indent=2) + '\n')
+    print(json.dumps(report, indent=2))
+    return status
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print('Runtime integration attempt failed: ' + str(error), file=sys.stderr)
+        if getattr(error, 'stderr', None):
+            print(error.stderr, file=sys.stderr)
+        sys.exit(1)
