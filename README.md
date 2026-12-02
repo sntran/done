@@ -5,63 +5,133 @@ built with [Cosmopolitan Libc](https://github.com/jart/cosmopolitan), following
 [BEAM.com](https://github.com/sntran/BEAM.com) and
 [tailwind.com](https://github.com/sntran/tailwind.com).
 
-**Status: port bootstrap. There is no working `deno.com` executable yet.**
-The intended result is one file for Linux, macOS, Windows and the BSDs,
-on x86_64 and aarch64. These are targets, not verified platforms.
+**QuickJS-first port in progress. Native Deno works; there is no working
+portable Deno executable yet.**
 
-The starting point is the upstream Deno CLI and runtime. Deno 2.9.8 has
-both V8 and an optional QuickJS backend; the engine choice for this port
-is still open. Neither backend has been built with Cosmopolitan here.
+The upstream Deno 2.9.8 CLI and runtime build with their optional QuickJS
+backend. The native Linux x86_64 binary passes seventeen behavior checks,
+including with its source directory hidden. A separate QuickJS engine-only
+APE passes on Linux and Windows. The Rust/runtime integration still needs platform work.
+Linux, macOS, Windows, BSD and aarch64 support for the same Deno executable
+are goals, not verified platforms. V8 is reserved for a later backend.
 
-## What works today
+## Build and test native Deno
 
-- A source pin to Deno 2.9.8, including its exact commit and archive SHA-256.
-- Source download with digest verification and safe archive extraction.
-- Seventeen behavior checks that accept an explicit runtime executable:
-  TypeScript, modules, arguments, promises, timers, filesystem and
-  environment permissions, loopback HTTP, subprocesses, Node builtins,
-  WebAssembly, exceptions and exit status.
-
-The checks pass against the installed upstream Deno **2.6.10 on Linux
-x86_64**. This validates the test baseline only. It does not establish
-compatibility with 2.9.8 or portability of a new executable.
-
-## Start development
-
-Source setup needs Python 3.12 or later and network access:
+The exercised build host is Debian on Linux x86_64 (WSL2). It needs Python
+3.12 or later, Rustup, a C/C++ compiler, CMake, Git, `dpkg-deb`, and a host
+LLVM 19 shared library (`libLLVM.so.19.1`). Allow tens of GiB for Cargo caches
+and build outputs. The build downloads pinned libclang and its resource
+headers into the project; it does not install system packages.
 
 ```sh
-python3 scripts/fetch.py
+rustup toolchain install 1.95.0 --profile minimal
+make native
+make verify-native
+make verify-native-relocated
 ```
 
-The pin is in [upstream.json](upstream.json). Downloads and extracted
-source stay under `build/`, outside version control. A repeated fetch
-verifies the archive and preserves an existing source directory, including
-any local changes; it does not revalidate that directory.
+`verify-native-relocated` copies the built binary, then uses Linux user and
+mount namespaces to hide its source directory while running the same suite.
+It needs `unshare` and `mount`; the mounts exist only in the child namespace.
+`make smoke-native` runs the suite without provenance or namespace checks.
 
-Run the baseline against an installed Deno:
+`make native` produces `build/native-quickjs/deno` and records its source pin,
+patches, dependency selection, compiler, build environment and SHA-256 in
+`build/native-quickjs/build.json`. This is an unoptimized host-native binary,
+not an APE. The default is `--no-default-features --features quickjs` with a
+locked dependency graph; `ENGINE=v8` fails explicitly.
+
+The build derives source from a verified archive and tracked patches. It
+preserves an existing build tree's mtimes only after comparing every file,
+symlink, directory and permission with that freshly derived source. Modified
+or additional build-source files cause replacement. Make porting changes in
+[patches/](patches/), not only in the ignored build tree.
+
+Use `HOST_TOOLS=system` if you supply your own libclang and resource headers.
+The checked-in bootstrap targets Linux x86_64 and relies on the host's LLVM
+shared-library dependency; it is not a complete hermetic build toolchain.
+
+## Test the portable engine
 
 ```sh
+make probe
+make verify-probe
+```
+
+This builds `build/engine-probe/quickjs-engine-probe.com` from the exact
+QuickJS-ng 0.15.1 sources in Deno's locked v8x crate, using checked Cosmocc
+4.0.2. The probe checks evaluation, exceptions and cyclic garbage collection,
+and reports the operating system it actually runs on. It is not the Deno
+CLI, the Rust engine facade or the WebAssembly runtime.
+
+The patched QuickJS sources reference Rust integration callbacks. The
+C-only probe supplies boundaries that terminate with exit 70 if those
+callbacks are reached; it implements no fake snapshots, debugger or locale
+behavior. Those boundaries are never linked into the Deno build.
+
+Under WSL, compiler tools are locally converted to Linux ELF with Cosmocc's
+bundled `assimilate`, and probes run through its explicit APE loader. No
+system binfmt or WSL interoperability setting is changed.
+
+`make verify-probe-windows` runs the same bytes through Windows from WSL.
+The final two checks passed with detected OS `windows` and the same SHA-256
+as Linux. Earlier attempts were blocked by Device Guard; that execution gate
+was intermittent. A zero exit code alone is never accepted: the verifier
+also requires the expected JSON, detected OS and unchanged artifact hash.
+
+## Runtime integration
+
+```sh
+rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+make audit-abi
+make probe-rust
+make ape-attempt
+```
+
+Run `make probe` first to prepare the checked Cosmopolitan tools. `audit-abi`
+compiles Rust-musl object data and a separate Cosmopolitan program, then
+compares their actual structure layouts. It currently reports incompatible
+signal and pthread layouts and no Cosmopolitan epoll header. A successful
+audit command means measurements completed, not that the ABIs match.
+
+`probe-rust` links an ordinary Rust main through the integration adapter.
+Entry and threading work on Linux, but its signal-action round-trip loses
+`SA_RESTART`, so that diagnostic exits unsuccessfully. The libc bridge is
+not implemented yet.
+
+`ape-attempt` builds the real upstream CLI for the Rust musl target, compiling
+its C dependencies with Cosmopolitan and preserving Rust's generated entry
+point. It writes commands, logs and its result under `build/ape-quickjs/`.
+It reaches the final CLI link, which currently fails on thirteen missing
+platform APIs, including epoll/eventfd, inotify and `waitid`. It does not
+publish a `deno.com` binary. Passing the linker would still require translating
+the Rust/Linux libc ABI and verifying actual runtime behavior.
+
+See [porting details](docs/PORTING.md), [validation evidence](docs/VALIDATION.md)
+and the [implementation plan](docs/superpowers/plans/2026-12-01-quickjs-port.md).
+
+## Behavioral coverage
+
+The seventeen checks cover TypeScript, relative ES modules, arguments,
+promises, timers, denied and granted filesystem/environment/network access,
+loopback HTTP, denied and granted subprocesses, Node Buffer/crypto/path,
+execution of an exported WebAssembly function, exceptions and exit status.
+They use a fresh cache, a temporary directory and no remote imports. This
+is a baseline, not a full Deno conformance suite.
+
+```sh
+make test                    # build orchestration contracts
 python3 scripts/smoke.py -- deno
 ```
 
-Once the port produces a binary, run the same tests against it:
-
-```sh
-python3 scripts/smoke.py -- sh /absolute/path/to/deno.com
-```
-
-Tests run in a temporary directory with a fresh Deno cache and no remote
-imports. HTTP uses loopback only. Permission tests use `deno run`, since
-upstream `deno eval` implicitly grants permissions. Each case has a timeout;
-any failure makes the runner exit unsuccessfully.
-
-See [the porting plan](docs/PORTING.md) for the remaining work and its
-acceptance criteria.
+`deno --version` still labels its engine version as V8: v8x deliberately
+exposes the compatibility version. The resolved dependency graph and linked
+QuickJS symbols establish the actual backend.
 
 ## License
 
-The original code in this repository uses [Apache-2.0](LICENSE).
-Deno and other dependencies retain their own licenses. Downloaded upstream
-source includes Deno's MIT license. A distributable executable must also
-include the notices and license texts of everything linked into it.
+Original code in this repository uses [Apache-2.0](LICENSE). Deno, QuickJS,
+Cosmopolitan and other dependencies retain their own licenses in the checked
+source inputs. Distribution is not prepared: a release must collect the
+notices and license texts for every linked dependency and disable upstream
+self-upgrade behavior that could replace this port with an OS-specific Deno.

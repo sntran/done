@@ -8,6 +8,13 @@
 
 **Tech stack:** Pinned Deno 2.9.8, Rust, v8x/QuickJS, Cosmopolitan, Python build/test scripts.
 
+**Execution result (2026-12-02):** The native and engine milestones are verified.
+The full target compiles through Deno's CLI but its final link fails on thirteen
+platform APIs. The plan's conditional blocker-reporting path is complete;
+the larger goal of a working portable Deno runtime remains incomplete.
+The same QuickJS engine-probe bytes pass on Linux and in two final Windows
+checks; earlier Windows attempts encountered an intermittent Device Guard gate.
+
 The user selected QuickJS and initially requested an Executor and Auditor;
 the latest instruction replaces that review cycle with direct execution.
 The existing porting design supplies the larger roadmap. Work in the current
@@ -53,30 +60,37 @@ The standalone engine probe can proceed while the host-native Deno build
 compiles: its inputs are the locked v8x source and verified Cosmopolitan
 toolchain. It has its own review gate and cannot satisfy Task 1's Deno tests.
 
-- [ ] Inspect the sibling projects' Rust static-library bridge and verify the
+- [x] Inspect the sibling projects' Rust static-library bridge and verify the
   Cosmopolitan toolchain checksum before executing downloaded tools.
-- [ ] Build a minimal QuickJS engine probe with Cosmopolitan to isolate engine
+- [x] Build a minimal QuickJS engine probe with Cosmopolitan to isolate engine
   ABI issues from Deno's runtime. Exercise evaluation, exceptions and GC.
   Label this artifact as a probe, never as a working Deno runtime.
-- [ ] Attempt the upstream Deno runtime/CLI link with the smallest required
+- [x] Attempt the upstream Deno runtime/CLI link with the smallest required
   source changes. Audit Rust libc layouts, raw syscalls, Tokio/Mio dispatch,
   snapshots and native dependencies as failures are encountered.
-- [ ] Run the smoke suite on the produced APE if the link succeeds. Diagnose
-  actual failures; never disable permission checks just to pass tests.
-- [ ] Record exact blockers with reproducible commands if runtime integration
+- [x] Assess the conditional APE smoke gate: final linking failed, so no Deno
+  APE exists to run. Native, engine and Rust-entry probes do not satisfy it.
+- [x] Record exact blockers with reproducible commands if runtime integration
   is prevented by an unresolved dependency or platform incompatibility.
-- [ ] Review specification compliance and code quality; repair findings before commit.
+- [x] Review specification compliance and code quality; repair findings before commit.
+
+The final link is missing `epoll_create1`, `epoll_ctl`, `epoll_wait`, `eventfd`,
+three inotify functions, `if_nametoindex`, `recvmmsg`, `setxattr`, `lsetxattr`,
+`waitid` and `__libc_current_sigrtmax`. A separate real Rust `sigaction` test
+loses `SA_RESTART` despite successful calls. [Validation](../../VALIDATION.md)
+and [porting details](../../PORTING.md) record commands and evidence. The
+patched AWS-LC library passes both normal and injected-failure entropy tests.
 
 ## Task 3: Evidence and handoff
 
 Files: `README.md`, `docs/PORTING.md`, concise build instructions and evidence.
 
-- [ ] Replace the open engine choice with the selected QuickJS-first design.
-- [ ] Document only commands that have been exercised, exact artifacts and
+- [x] Replace the open engine choice with the selected QuickJS-first design.
+- [x] Document only commands that have been exercised, exact artifacts and
   hashes, engine selection, source availability requirements and known limits.
-- [ ] Separate host-native Deno, a QuickJS APE probe, a Deno APE, and execution
+- [x] Separate host-native Deno, a QuickJS APE probe, a Deno APE, and execution
   on other operating systems/CPUs. Mark untested scopes explicitly.
-- [ ] Independently rerun meaningful checks, inspect all diffs, resolve review
+- [x] Independently rerun meaningful checks, inspect all diffs, resolve review
   findings, and commit coherent changes locally. Report incomplete goals plainly.
 
 ## Review gates
