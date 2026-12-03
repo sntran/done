@@ -28,9 +28,20 @@ OFFICIAL_RUNTIME_BLOCKER = (
 )
 
 
-def require_official_deno():
-    """Remove this gate only with a tested official-engine facade replacement."""
-    raise ValueError(OFFICIAL_RUNTIME_BLOCKER)
+def require_official_deno(backend=None):
+    """A Cargo feature named quickjs alone is not evidence of the engine input."""
+    if not backend or backend.get('distribution') != 'official':
+        raise ValueError(OFFICIAL_RUNTIME_BLOCKER)
+
+
+def prepare_official_backend(work):
+    from official_runtime import prepare_backend
+    return prepare_backend(work)
+
+
+def verify_official_inputs(provenance):
+    from official_runtime import verify_backend_inputs
+    verify_backend_inputs(provenance)
 
 
 def sha256(path):
@@ -143,6 +154,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', choices=['quickjs', 'v8'], default='quickjs')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--optimize', action='store_true', help='optimize Rust code for size')
     parser.add_argument('--host-tools', choices=['system', 'pinned'], default='system',
                         help='optionally bootstrap pinned Debian libclang and resource headers')
     parser.add_argument('--dry-run', action='store_true', help='print the build plan without fetching or compiling')
@@ -160,23 +172,30 @@ def main():
     selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs']
     command = cargo + ['build', *selection, '--jobs', str(options.jobs), '--target-dir', str(target),
                        '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false']
+    if options.optimize:
+        command += ['--config', 'profile.dev.opt-level="z"', '--config', 'profile.dev.codegen-units=1',
+                    '--config', 'profile.dev.debug-assertions=false']
     plan = {'engine': 'quickjs', 'kind': 'host-native', 'command': command,
             'source': str(source), 'artifact': str(artifact), 'host_tools': options.host_tools,
-            'blocked': OFFICIAL_RUNTIME_BLOCKER}
+            'engine_distribution': 'official', 'bootstrap': 'embedded-sources',
+            'optimization': 'size' if options.optimize else 'development'}
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
 
-    require_official_deno()
     work.mkdir(parents=True, exist_ok=True)
     # A failed attempt must not leave a previous output looking like this result.
     artifact.unlink(missing_ok=True)
     (work / 'build.json').unlink(missing_ok=True)
     subprocess.run([sys.executable, str(ROOT / 'scripts/fetch.py')], check=True)
-    patches = sorted((ROOT / 'patches/quickjs').glob('*.patch'))
+    patches = [*sorted((ROOT / 'patches/quickjs').glob('*.patch')),
+               *sorted((ROOT / 'patches/official-deno').glob('*.patch'))]
     archive = ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz"
     prepare_source(archive, pin, source, patches)
+    engine_environment, engine_provenance = prepare_official_backend(work)
+    require_official_deno(engine_provenance)
     environment = build_environment(os.environ)
+    environment.update(engine_environment)
     host_tool_pin = None
     if options.host_tools == 'pinned':
         from bootstrap import bootstrap_libclang
@@ -196,6 +215,7 @@ def main():
     with log.open('w') as output:
         subprocess.run(command, cwd=source, env=environment, stdout=output,
                        stderr=subprocess.STDOUT, check=True)
+    verify_official_inputs(engine_provenance)
     if sha256(source / 'Cargo.lock') != lock_hash:
         raise ValueError('Cargo.lock changed during locked build')
     candidate = target / 'debug' / artifact.name
@@ -206,6 +226,7 @@ def main():
     # failed rustc query must not leave a binary that appears to be a success.
     rustc = subprocess.check_output(['rustc', '+' + pin['rust'], '-vV'], text=True, env=environment)
     metadata = dict(plan, source_pin=pin, patches={str(p.relative_to(ROOT)): sha256(p) for p in patches},
+                    official_engine=engine_provenance,
                     lock_sha256=lock_hash, dependencies_sha256=sha256(work / 'dependencies.txt'),
                     artifact_sha256=sha256(candidate), rustc=rustc, version=version.stdout,
                     host_tool_pin=host_tool_pin, build_environment={key: environment[key]

@@ -73,6 +73,7 @@ def main():
         inputs = json.loads((work / 'inputs.json').read_text())
         manifest = dict(product='done.com', name='dOne', pronunciation='The One',
                         stage='development', engine='quickjs', verified_platforms=['linux-x86_64'],
+                        engine_distribution='official', quickjs=inputs['quickjs'],
                         sha256=digest, bytes=exported.stat().st_size, source_hidden=options.hide_source,
                         deno=inputs['source_pin'], cosmocc=inputs['toolchain'], smoke_checks=len(checks))
         (exported.parent / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

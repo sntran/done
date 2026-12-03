@@ -1,0 +1,105 @@
+--- a/cli/Cargo.toml
++++ b/cli/Cargo.toml
+@@ -28,7 +28,7 @@
+ # The dependency named `v8` is the deno_v8 facade, retained under the existing
+ # crate name so the engine integration does not require source-level churn.
+ v8 = ["__runtime_defaults", "deno_core/v8", "v8/v8"]
+-quickjs = ["__runtime_defaults", "deno_core/quickjs", "v8/quickjs"]
++quickjs = ["__vendored_zlib_ng", "deno_core/quickjs", "v8/quickjs", "deno_snapshots/disable", "deno_runtime/quickjs"]
+ __runtime_defaults = ["upgrade", "__vendored_zlib_ng"]
+ # A feature that enables heap profiling with dhat on Linux.
+ # 1. Compile with `cargo build --profile=release-with-debug --features=dhat-heap`
+--- a/runtime/Cargo.toml
++++ b/runtime/Cargo.toml
+@@ -20,6 +20,8 @@
+ hmr = ["transpile"]
+ snapshot = ["transpile"]
+ transpile = ["deno_ast"]
++# Official QuickJS starts from embedded sources rather than NG snapshots.
++quickjs = ["deno_core/quickjs", "transpile"]
+ 
+ [lints.rust]
+ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
+--- a/libs/core/extensions.rs
++++ b/libs/core/extensions.rs
+@@ -997,7 +997,7 @@
+     $(with_specifier $s2:literal)?
+     $(= $config:tt)?
+   ),* $(,)?) => {
+-    $crate::__extension_include_js_files_inner!(mode=loaded, name=$name, dir=$crate::__extension_root_dir!($($dir)?), $([
++    $crate::__extension_include_js_files_detect!(name=$name, dir=$crate::__extension_root_dir!($($dir)?), $([
+       // These entries will be parsed in __extension_include_js_files_inner
+       $s1 $(with_specifier $s2)? $(= $config)?
+     ]),*)
+@@ -1024,10 +1024,20 @@
+ /// final binary. With a startup snapshot, the source is reachable via the
+ /// snapshot bytes (for `esm`/`js`) or the residual lazy table emitted by the
+ /// snapshot build (for `lazy_loaded_*`).
++#[cfg(not(feature = "quickjs"))]
+ #[doc(hidden)]
+ #[macro_export]
+ macro_rules! __extension_include_js_files_detect {
+   ($($rest:tt)*) => { $crate::__extension_include_js_files_inner!(mode=loaded, $($rest)*) };
++}
++
++// Official QuickJS boots from bundled sources. This also covers lazy Node
++// and web modules so relocated binaries never read the build checkout.
++#[cfg(feature = "quickjs")]
++#[doc(hidden)]
++#[macro_export]
++macro_rules! __extension_include_js_files_detect {
++  ($($rest:tt)*) => { $crate::__extension_include_js_files_inner!(mode=included, $($rest)*) };
+ }
+ 
+ /// This is the core of the [`include_js_files!`] and [`include_lazy_loaded_js_files`] macros. The first
+--- a/runtime/shared.rs
++++ b/runtime/shared.rs
+@@ -57,9 +57,15 @@
+       // 99_main.js is the snapshot's ESM entry point; its source is loaded
+       // from disk only during snapshot creation, so we don't duplicate it in
+       // the final binary's `.rodata`.
++      #[cfg(not(feature = "quickjs"))]
+       ext.esm_files.to_mut().push(ExtensionFileSource::loaded_during_snapshot(
+         "ext:runtime_main/js/99_main.js",
+         concat!(env!("CARGO_MANIFEST_DIR"), "/js/99_main.js"),
++      ));
++      #[cfg(feature = "quickjs")]
++      ext.esm_files.to_mut().push(ExtensionFileSource::new(
++        "ext:runtime_main/js/99_main.js",
++        deno_core::ascii_str_include!(concat!(env!("CARGO_MANIFEST_DIR"), "/js/99_main.js")),
+       ));
+       ext.esm_entry_point = Some("ext:runtime_main/js/99_main.js");
+     }
+--- a/cli/tsc/js.rs
++++ b/cli/tsc/js.rs
+@@ -369,6 +369,10 @@
+     extensions,
+     create_params: create_isolate_create_params(&crate::sys::CliSys::default()),
+     startup_snapshot: deno_snapshots::CLI_SNAPSHOT,
++    #[cfg(feature = "quickjs")]
++    extension_transpiler: Some(Rc::new(|specifier, source| {
++      deno_runtime::transpile::maybe_transpile_source(specifier, source)
++    })),
+     extension_code_cache,
+     // The TSC isolate shares CLI_SNAPSHOT, which under node-defer leaves
+     // node:process (and the rest of node's `lazy_loaded_esm` set) outside
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -637,3 +637,6 @@
+ opt-level = 3
+ [profile.release.package.twox-hash]
+ opt-level = 3
++
++[patch.crates-io]
++v8x = { path = "../v8x" }
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -11276,8 +11276,6 @@
+ [[package]]
+ name = "v8x"
+ version = "149.4.0-rc.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3701ffb3692a24808503d17f758b0a3f688d2c451779247982566b5941033e63"
+ dependencies = [
+  "bindgen 0.70.1",
+  "bitflags 2.9.3",

@@ -41,7 +41,11 @@ class BuildCommandTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['host_tools'], 'pinned')
 
     def test_full_build_refuses_the_locked_quickjs_ng_backend(self):
-        result = self.invoke()
+        # The source-based build is allowed only after official preparation;
+        # the guard itself must reject an unqualified Cargo feature selection.
+        runner = ('import runpy; m=runpy.run_path(' + repr(str(ROOT / 'scripts/build.py')) + '); '
+                  'm["require_official_deno"]()')
+        result = subprocess.run([sys.executable, '-c', runner], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Full Deno builds are disabled', result.stderr)
         self.assertIn('QuickJS-ng', result.stderr)
@@ -98,7 +102,9 @@ class BuildCommandTests(unittest.TestCase):
             # Exercise failure/publication handling independently of the
             # official-engine migration gate, with synthetic Cargo outputs.
             runner = ('import runpy; m=runpy.run_path(' + repr(str(root / 'scripts/build.py')) + '); '
-                      'm["main"].__globals__["require_official_deno"]=lambda:None; m["main"]()')
+                      'm["main"].__globals__["prepare_official_backend"]=lambda work: ({}, {"distribution":"official"}); '
+                      'm["main"].__globals__["verify_official_inputs"]=lambda provenance:None; '
+                      'm["main"]()')
             result = subprocess.run([sys.executable, '-c', runner],
                                     text=True, capture_output=True,
                                     env=dict(os.environ, FAIL_AT=failure, PATH=str(bindir) + os.pathsep + os.environ['PATH']))

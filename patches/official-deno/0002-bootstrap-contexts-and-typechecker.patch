@@ -1,0 +1,51 @@
+--- a/cli/lsp/tsc.rs
++++ b/cli/lsp/tsc.rs
+@@ -5903,6 +5903,10 @@
+     extensions,
+     create_params: create_isolate_create_params(&crate::sys::CliSys::default()),
+     startup_snapshot: deno_snapshots::CLI_SNAPSHOT,
++    #[cfg(feature = "quickjs")]
++    extension_transpiler: Some(Rc::new(|specifier, source| {
++      deno_runtime::transpile::maybe_transpile_source(specifier, source)
++    })),
+     inspector: has_inspector_server,
+     // See cli/tsc/js.rs: the LSP TSC isolate shares CLI_SNAPSHOT and needs
+     // the residual lazy-ESM/JS sources for node:* lookups (e.g. `process`).
+--- a/ext/node/ops/vm.rs
++++ b/ext/node/ops/vm.rs
+@@ -757,7 +757,7 @@
+   let scope = std::pin::pin!(v8::EscapableHandleScope::new(scope));
+   let scope = &mut scope.init();
+ 
+-  let context = if mode == ContextInitMode::UseSnapshot {
++  let snapshot_context = if mode == ContextInitMode::UseSnapshot {
+     v8::Context::from_snapshot(
+       scope,
+       VM_CONTEXT_INDEX,
+@@ -766,8 +766,14 @@
+         ..Default::default()
+       },
+     )
+-    .unwrap()
+   } else {
++    None
++  };
++  let context = if let Some(context) = snapshot_context {
++    context
++  } else {
++    // Official QuickJS bootstraps without a startup snapshot. Node VM
++    // contexts still need their template and embedder slots initialized.
+     let ctx = v8::Context::new(
+       scope,
+       v8::ContextOptions {
+--- a/runtime/ops/bootstrap.rs
++++ b/runtime/ops/bootstrap.rs
+@@ -59,7 +59,7 @@
+     };
+ 
+     Self {
+-      ts_version: "n/a".to_owned(),
++      ts_version: option_env!("DENO_TYPESCRIPT_VERSION").unwrap_or("n/a").to_owned(),
+       v8_version: deno_core::v8::VERSION_STRING,
+       target,
+     }

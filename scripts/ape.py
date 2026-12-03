@@ -17,8 +17,8 @@ import sys
 import tomllib
 
 from bootstrap import ROOT, bootstrap_cosmocc, bootstrap_libclang, compiler_environment, download, sha256
-from build import (OFFICIAL_RUNTIME_BLOCKER, build_environment, prepare_source,
-                   require_official_deno, verify_backend)
+from build import (build_environment, prepare_official_backend, prepare_source,
+                   require_official_deno, verify_backend, verify_official_inputs)
 
 TARGET = 'x86_64-unknown-linux-musl'
 
@@ -85,6 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--optimize', action='store_true', help='optimize Rust code for size')
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error('--jobs must be positive')
@@ -104,12 +105,16 @@ def main():
                '--target-dir', str(target_directory), '--jobs', str(options.jobs),
                '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false',
                '--', '-C', 'link-arg=--done-com-inputs=' + link_identity]
+    if options.optimize:
+        command[command.index('--'):command.index('--')] = [
+            '--config', 'profile.dev.opt-level="z"', '--config', 'profile.dev.codegen-units=1',
+            '--config', 'profile.dev.debug-assertions=false']
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command,
-                blocked=OFFICIAL_RUNTIME_BLOCKER)
+                engine_distribution='official', bootstrap='embedded-sources',
+                optimization='size' if options.optimize else 'development')
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
-    require_official_deno()
     work.mkdir(parents=True, exist_ok=True)
     if (work / 'build.log').exists():
         import time
@@ -119,13 +124,17 @@ def main():
     result_path.unlink(missing_ok=True)
     archive = download(pin['url'], pin['sha256'], ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz")
     patches = (sorted((ROOT / 'patches/quickjs').glob('*.patch'))
-               + sorted((ROOT / 'patches/portable').glob('*.patch')))
+               + sorted((ROOT / 'patches/portable').glob('*.patch'))
+               + sorted((ROOT / 'patches/official-deno').glob('*.patch')))
     prepare_source(archive, pin, source, patches)
+    engine_environment, engine_provenance = prepare_official_backend(work)
+    require_official_deno(engine_provenance)
     cmake_sources, dependency_provenance = dependency_sources(source, work)
     toolchain = bootstrap_cosmocc()
     host_environment, host_pin = bootstrap_libclang()
     environment = compiler_environment(build_environment(os.environ))
     environment.update(host_environment)
+    environment.update(engine_environment)
     prefix = str(toolchain / 'bin/x86_64-unknown-cosmo-')
     c_flags = '-I' + str(ROOT / 'c_src/compat/include') + ' -D_COSMO_SOURCE'
     # cc-rs target-specific variables leave host build dependencies native.
@@ -192,6 +201,7 @@ def main():
     verify_backend(tree.stdout)
     (work / 'dependencies.txt').write_text(tree.stdout)
     inputs = dict(plan, source_pin=pin, patches={str(p.relative_to(ROOT)): sha256(p) for p in patches},
+                  quickjs=engine_provenance,
                   dependency_sources=dependency_provenance,
                   c_compatibility={str(p.relative_to(ROOT)): sha256(p)
                                    for p in (ROOT / 'c_src/compat').rglob('*') if p.is_file()},
@@ -202,8 +212,11 @@ def main():
     prior_links = set((work / 'links').glob('*.json'))
     with (work / 'build.log').open('w') as output:
         result = subprocess.run(command, cwd=source, env=environment, stdout=output, stderr=subprocess.STDOUT)
+    if result.returncode == 0:
+        verify_official_inputs(engine_provenance)
     candidate = target_directory / TARGET / 'debug/deno'
     report = dict(kind=plan['kind'], build_returncode=result.returncode,
+                  engine_distribution='official', official_engine=engine_provenance,
                   link_attempts=len(set((work / 'links').glob('*.json')) - prior_links),
                   published=False, reason='Linux bring-up; non-Linux ABI and platform support remains incomplete')
     report['entropy_probe'] = probe_entropy(work, toolchain, target_directory, environment)
