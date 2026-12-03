@@ -4,12 +4,14 @@
  * other operating systems explicitly until callback translation is added. */
 #include <cosmo.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef __x86_64__
 #error "The Rust ABI bridge currently implements x86_64 only"
@@ -192,4 +194,29 @@ int deno_rs_pthread_create(pthread_t *thread, const void *opaque,
   pthread_attr_t *value = attribute(opaque);
   if (opaque && !value) return EINVAL;
   return pthread_create(thread, value, entry, argument);
+}
+
+/* /proc/self/exe names the external APE loader. Cosmopolitan keeps the
+ * loaded program's actual path, including when the loader is explicit. */
+static ssize_t executable_link(char *buffer, size_t size) {
+  if (!size) { errno = EINVAL; return -1; }
+  const char *name = GetProgramExecutableName();
+  if (!name || !*name) { errno = ENOENT; return -1; }
+  size_t length = strlen(name);
+  if (length > size) length = size;
+  memcpy(buffer, name, length);
+  return length; /* readlink does not append a NUL byte */
+}
+
+static int executable_path(const char *path) {
+  return !strcmp(path, "/proc/self/exe") || !strcmp(path, "/proc/thread-self/exe");
+}
+
+ssize_t deno_rs_readlink(const char *path, char *buffer, size_t size) {
+  return executable_path(path) ? executable_link(buffer, size) : readlink(path, buffer, size);
+}
+
+ssize_t deno_rs_readlinkat(int dir, const char *path, char *buffer, size_t size) {
+  return executable_path(path) ? executable_link(buffer, size) :
+      readlinkat(dir == -100 ? AT_FDCWD : dir, path, buffer, size);
 }

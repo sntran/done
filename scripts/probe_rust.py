@@ -34,7 +34,7 @@ def main():
     # Separate these tiny diagnostic builds by all linker inputs, not just rustc.
     identity = hashlib.sha256((config.read_text() + ''.join(sha256(ROOT / path) for path in
         ['scripts/ape_link.py', 'scripts/rust_bridge.py', 'c_src/rust_abi.c',
-         'c_src/linux_runtime.c'])).encode()).hexdigest()[:16]
+         'c_src/linux_runtime.c', 'c_src/ape_exec.c'])).encode()).hexdigest()[:16]
     target = work / 'target' / identity
     environment = compiler_environment(build_environment(os.environ))
     environment['DENO_COM_LINK_CONFIG'] = str(config)
@@ -49,15 +49,19 @@ def main():
     with (work / 'build.log').open('w') as output:
         subprocess.run(command, env=environment, stdout=output, stderr=subprocess.STDOUT, check=True)
     shutil.copy2(target / 'x86_64-unknown-linux-musl/debug/rust-entry', artifact)
+    with artifact.open('rb') as program:
+        if program.read(6) != b'MZqFpD':
+            raise ValueError('Rust entry diagnostic is not an APE')
     report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'],
                   artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
-    cases = [([], 'answer'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
+    cases = [([], 'answer'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
                              (['--signal-delivery'], 'delivery'), (['--signal-mask'], 'mask'),
                              (['--pthread'], 'attributes')]
     if not options.unbridged:
+        cases.append((['--self-spawn'], 'self_spawn'))
         cases += [(['--platform-' + case], 'platform') for case in
-                  ['reactor', 'watch', 'udp', 'xattr', 'wait', 'contention']]
+                  ['reactor', 'watch', 'udp', 'xattr', 'wait', 'contention', 'command']]
     for arguments, field in cases:
         run = [str(toolchain / 'bin/ape-x86_64.elf'), str(artifact), *arguments]
         result = subprocess.run(run, text=True, capture_output=True, timeout=30)
@@ -65,7 +69,7 @@ def main():
             data = json.loads(result.stdout)
         except ValueError:
             data = {}
-        expected = 42 if field in ('answer', 'thread') else True
+        expected = str(artifact) if field == 'executable' else 42 if field in ('answer', 'thread') else True
         good = result.returncode == 0 and data.get('kind') == 'rust-entry-probe' and data.get(field) == expected
         report['runs'].append(dict(command=run, returncode=result.returncode,
                                   stdout=result.stdout, stderr=result.stderr, passed=good))

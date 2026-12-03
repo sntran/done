@@ -5,15 +5,17 @@ built with [Cosmopolitan Libc](https://github.com/jart/cosmopolitan), following
 [BEAM.com](https://github.com/sntran/BEAM.com) and
 [tailwind.com](https://github.com/sntran/tailwind.com).
 
-**QuickJS-first port in progress. Native Deno works; there is no working
-portable Deno executable yet.**
+**QuickJS-first port in progress. The Cosmopolitan-linked Deno APE works on
+Linux x86_64; cross-OS runtime support remains incomplete.**
 
 The upstream Deno 2.9.8 CLI and runtime build with their optional QuickJS
 backend. The native Linux x86_64 binary passes seventeen behavior checks,
-including with its source directory hidden. A separate QuickJS engine-only
-APE passes on Linux and Windows. The Rust/runtime integration still needs platform work.
-Linux, macOS, Windows, BSD and aarch64 support for the same Deno executable
-are goals, not verified platforms. V8 is reserved for a later backend.
+including with its source directory hidden. The actual Deno APE also passes
+those seventeen checks on Linux, including from a relocated copy with the
+source hidden. A separate QuickJS engine-only APE passes on Linux and Windows.
+Windows currently blocks the Deno APE before startup through Application
+Control; other OSes and aarch64 still need runtime adapters and validation.
+V8 is reserved for a later backend.
 
 ## Build and test native Deno
 
@@ -87,6 +89,8 @@ rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
 make audit-abi
 make probe-rust
 make ape-attempt
+make verify-ape
+make verify-ape-relocated
 ```
 
 Run `make probe` first to prepare the checked Cosmopolitan tools. `audit-abi`
@@ -96,9 +100,10 @@ signal and pthread layouts and no Cosmopolitan epoll header. A successful
 audit command means measurements completed, not that the ABIs match.
 
 `probe-rust` links an ordinary Rust main through the integration adapter.
-Its Linux x86_64 bridge passes thirteen checks covering entry, threading,
-unwinding, signal flags/delivery/masks, pthread buffer guards, reactor/wake,
-watching, UDP, xattrs, child waiting and lock contention.
+Its Linux x86_64 bridge passes sixteen checks covering entry, executable
+discovery, APE self-spawning, threading, unwinding, signal flags/delivery/masks,
+pthread buffer guards, reactor/wake, watching, UDP, xattrs, child waiting,
+lock contention and subprocess environment/output.
 `python3 scripts/probe_rust.py --unbridged` retains the failing
 direct-ABI control. Signal callbacks on other OSes and the wider runtime ABI
 remain unimplemented. See [the bridge notes](docs/RUST-ABI.md).
@@ -106,10 +111,24 @@ remain unimplemented. See [the bridge notes](docs/RUST-ABI.md).
 `ape-attempt` builds the real upstream CLI for the Rust musl target, compiling
 its C dependencies with Cosmopolitan and preserving Rust's generated entry
 point. It writes commands, logs and its result under `build/ape-quickjs/`.
-It reaches the final CLI link, which currently fails on thirteen missing
-platform APIs, including epoll/eventfd, inotify and `waitid`. It does not
-publish a `deno.com` binary. Passing the linker would still require translating
-the Rust/Linux libc ABI and verifying actual runtime behavior.
+It links an APE and runs the actual seventeen-case suite. `verify-ape` checks
+its recorded identity and exports the verified local Linux bring-up artifact
+to `build/ape-quickjs/deno.com`. `verify-ape-relocated` reruns the suite from
+a copy with the source hidden. No release is published.
+
+On the exercised WSL host, run the artifact with its explicit Linux loader:
+
+```sh
+build/toolchains/cosmocc-4.0.2-patched.6/bin/ape-x86_64.elf \
+  build/ape-quickjs/deno.com eval 'console.log(6 * 7)'
+```
+
+The process bridge preserves that interpreter for explicit APE child paths,
+so self-spawning works without changing WSL's global executable handlers.
+This is a development build: Linux-specific kernel adapters remain, and the
+upstream updater is not supported for this artifact. `make verify-ape-windows`
+records Windows startup/evaluation checks; the current host blocks startup
+through Application Control. It does not establish Windows runtime support.
 
 See [porting details](docs/PORTING.md), [validation evidence](docs/VALIDATION.md)
 and the [implementation plan](docs/superpowers/plans/2026-12-01-quickjs-port.md).

@@ -16,6 +16,53 @@ struct Guarded<T> {
 fn main() {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        Some("--exec-path") => {
+            let executable = std::env::current_exe().unwrap();
+            let mut bytes = [0xa5u8; 5];
+            let length = unsafe { libc::readlink(c"/proc/self/exe".as_ptr(), bytes.as_mut_ptr().cast(), 3) };
+            assert_eq!(length, 3);
+            assert_eq!(&bytes[..3], &executable.as_os_str().as_encoded_bytes()[..3]);
+            assert_eq!(&bytes[3..], &[0xa5, 0xa5]);
+            println!("{{\"kind\":\"rust-entry-probe\",\"executable\":\"{}\"}}", executable.display());
+        }
+        #[cfg(feature = "runtime")]
+        Some("--self-child") => {
+            println!("self-child:{}", std::env::args().nth(2).unwrap());
+            std::process::exit(23);
+        }
+        #[cfg(feature = "runtime")]
+        Some("--self-noexec") => {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = std::env::current_exe().unwrap();
+            let permissions = std::fs::metadata(&executable).unwrap().permissions();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let result = std::process::Command::new(&executable).arg("--self-child").output();
+            std::fs::set_permissions(&executable, permissions).unwrap();
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+            println!("execute-denied");
+        }
+        #[cfg(feature = "runtime")]
+        Some("--self-spawn") => {
+            use std::os::unix::process::CommandExt;
+            let executable = std::env::current_exe().unwrap();
+            for force_fork in [false, true] {
+                let mut command = std::process::Command::new(&executable);
+                command.args(["--self-child", "two words"]);
+                if force_fork {
+                    unsafe { command.pre_exec(|| Ok(())); }
+                }
+                let result = command.output().unwrap();
+                assert_eq!(result.status.code(), Some(23), "{}", String::from_utf8_lossy(&result.stderr));
+                assert_eq!(result.stdout, b"self-child:two words\n");
+            }
+            let copy = std::env::temp_dir().join(format!("deno-com-exec-{}.com", std::process::id()));
+            std::fs::copy(&executable, &copy).unwrap();
+            let result = std::process::Command::new(&copy).arg("--self-noexec").output().unwrap();
+            std::fs::remove_file(copy).unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert_eq!(result.stdout, b"execute-denied\n");
+            println!("{{\"kind\":\"rust-entry-probe\",\"self_spawn\":true}}");
+        }
         Some("--unwind") => {
             std::panic::set_hook(Box::new(|_| {}));
             let local = std::panic::catch_unwind(|| panic!("expected local panic"));

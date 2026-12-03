@@ -1,22 +1,73 @@
 # Validation: QuickJS-first port
 
 Verified on 2026-12-02, on Linux x86_64 under WSL2. Results apply to the
-specific artifacts below. There is no working portable Deno executable.
+specific artifacts below. The Deno APE works on Linux x86_64; cross-OS
+runtime support remains incomplete.
 
 | Check | Result |
 | --- | --- |
-| Build orchestration and mixed-archive contracts | 21/21 pass |
+| Build orchestration and mixed-archive contracts | 25/25 pass |
 | Native Deno 2.9.8 with QuickJS | 17/17 smoke checks pass |
 | Copied native Deno with its source hidden | Same 17/17 pass |
 | Focused upstream module and snapshot cases | 4 passed individually |
 | QuickJS C engine APE on Linux | Evaluation, exceptions and cyclic GC pass |
 | Same engine APE on Windows | Two final strict checks pass; earlier Device Guard blocks |
 | Compiler-generated Rust entry APE on Linux | Entry and thread checks pass |
-| Bridged Rust ABI diagnostics on Linux x86_64 | 6/6 pass: entry, thread, flags, delivery, masks and pthread guards |
-| Direct Rust ABI control | Signal flags, full mask initialization and pthread buffer guards fail |
+| Bridged Rust ABI/platform diagnostics on Linux x86_64 | 16/16 pass; scope below |
+| Direct Rust ABI control | Executable lookup, signal flags, full masks and pthread guards fail |
 | Direct Rust-musl/Cosmopolitan layout compatibility | Fails for signals/pthread attributes |
 | Patched AWS-LC entropy backend | Buffer fill and failure-path checks pass |
-| Full Deno/Cosmopolitan target build | Compiles to final link; fails on 13 platform symbols |
+| Full Deno/Cosmopolitan APE on Linux | Builds, identifies as APE, 17/17 smoke checks pass |
+| Relocated Deno APE with its source hidden | Same 17/17 pass |
+| Focused Deno signal and filesystem-watcher checks | 2/2 pass on Linux |
+| Same Deno APE on Windows | Application Control blocks creation of the process |
+
+## Deno APE on Linux
+
+```sh
+make ape-attempt
+make verify-ape
+make verify-ape-relocated
+make verify-ape-windows
+```
+
+The first three commands pass on the exercised Linux x86_64 WSL2 host.
+The Windows command currently fails before process startup with
+`An Application Control policy has blocked this file`.
+
+Verified local artifact: `build/ape-quickjs/deno.com` (253,106,812 bytes),
+exported after runtime verification. SHA-256:
+
+```text
+d964eefdfa58576ed3783190f505c39aff5564af723980129a4456edbe24763e
+```
+
+The candidate has `MZqFpD` APE magic. Its exact bytes pass all seventeen
+behavior checks, including allowed/denied permissions, HTTP/fetch,
+self-spawning, Node crypto and execution of a WebAssembly export. A copied
+artifact passes the same suite with the complete Deno build source mounted
+out of view in a private namespace. Both verifiers confirm the original hash
+remains unchanged. The host source directory remains visible afterward.
+
+Two additional JavaScript checks exercise Deno's public APIs directly:
+`addSignalListener` receives a self-sent `SIGUSR1` and the listener is removed;
+`watchFs` reports creation of the requested temporary file and the watcher
+closes. Both pass with bounded timeouts. Their complete JavaScript sources
+and outputs are recorded in `platform-validation.json`. This is focused
+Linux coverage, not full signal/watcher conformance.
+
+The successful link uses the patched toolchain, scoped Rust ABI adapters and
+real Linux kernel implementations of the thirteen formerly missing APIs.
+The artifact still needs non-Linux backends; its Windows policy block is
+not the only remaining portability gate.
+
+Earlier extensionless Rust links were ELF files, even though linked against
+Cosmopolitan. The adapter now requests a `.com` output, validates the format
+and returns the APE bytes to Cargo. The first true APE passed 16/17 Linux
+checks; WSL dispatched its self-spawned child to Windows. The process bridge
+now preserves the running Linux interpreter and checks execute permission.
+Both Rust spawn paths and the actual Deno subprocess case pass. No global
+WSL executable-handler setting was changed.
 
 ## Native Deno
 
@@ -128,10 +179,13 @@ flag is lost because the layouts differ:
 ```
 
 This remains the result of the `--unbridged` control. `make probe-rust` now
-uses the initial bridge and passes all six Linux x86_64 checks, including
-real signal delivery and a pthread attribute buffer-overflow guard. The
+uses the bridge and passes all sixteen Linux x86_64 checks, including
+real signal delivery, a pthread attribute buffer-overflow guard, unwinding,
+epoll/eventfd readiness, inotify, UDP batch receive, interface lookup,
+extended attributes, child waiting, contended mutexes, executable discovery,
+APE self-spawning and subprocess environment/output. The
 bridged artifact SHA-256 is
-`f1442bca9922178cbb7a9e66965e1eb2b650209fe5baa8ae48c49bad04d09dfa`.
+`8fe78e774aee6ae6d6749cafd21413767b430e6089da34ad889610ed6a8862ad`.
 See [bridge scope and verification](RUST-ABI.md).
 
 The structure measurements independently report 152 versus
@@ -147,12 +201,12 @@ SIGABRT, without returning data. This checks the selected backend's interface
 and failure behavior, not statistical randomness quality. The integration
 driver records these checks in its result when the library is available.
 
-`make ape-attempt` compiled the real target CLI and attempted one final link.
-It exited 101 because Cosmopolitan lacks thirteen required symbols covering
+The initial final-link failure involved thirteen missing symbols covering
 epoll/eventfd, inotify, network helpers, extended attributes, `waitid` and
 the real-time signal limit. [The exact list](PORTING.md#observed-final-link-failure)
-and full local linker argument records identify the remaining platform work.
-No executable was published, so no Deno APE runtime tests are claimed.
+remains useful for identifying the backend work. The current Linux backend
+supplies them, and the target passes its actual runtime suite. No release is
+published and no cross-OS runtime result is claimed.
 
 Build orchestration tests check locked QuickJS-only selection, rejected
 backends, verified source derivation, patch application, failure cleanup,
@@ -166,9 +220,13 @@ Generated logs and provenance remain outside version control under `build/`:
 - `core-module-test-mods.log`, `core-module-additional.json`
 - `engine-probe/probe.json`, `linux-verification.json`, `windows-verification.json`
 - `abi-probe/result.json`, `rust-entry-probe/result.json`
+- `rust-entry-probe/direct-result.json`, `rust-entry-probe/rust-bridge/bridge.json`
 - `ape-quickjs/inputs.json`, `build.log`, `result.json`, and link argument records
+- `ape-quickjs/rust-bridge/bridge.json`
+- `ape-quickjs/ape-validation.json`, `ape-relocated-validation.json`, `windows-validation.json`
+- `ape-quickjs/platform-validation.json`
 
-No native Deno APE, release package, cross-platform runtime support, npm/JSR
+No release package, cross-platform runtime support, npm/JSR
 resolution, TLS validation, complete upstream conformance or deployment is
 claimed. The engine probe and Rust-entry probe cannot substitute for those
 acceptance gates.

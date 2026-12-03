@@ -19,6 +19,8 @@ SYMBOLS = (
     'syscall', '__libc_current_sigrtmax', 'epoll_create1', 'epoll_ctl', 'epoll_wait',
     'eventfd', 'if_nametoindex', 'inotify_add_watch', 'inotify_init1', 'inotify_rm_watch',
     'lsetxattr', 'recvmmsg', 'setxattr', 'waitid',
+    'readlink', 'readlinkat',
+    'execve', 'execvp', 'execvpe', 'posix_spawn', 'posix_spawnp',
 )
 
 
@@ -32,12 +34,31 @@ def rewrite(path, cache, ar, objcopy):
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     flags = [f'--redefine-sym={name}=deno_rs_{name}' for name in SYMBOLS]
+    # Scan one archive at a time and stream its symbols. Most Rust dependencies
+    # do not call these APIs; copying and rebuilding all their members is costly.
+    relevant = set()
+    if path.suffix == '.rlib':
+        nm = Path(ar).with_name(Path(ar).name[:-2] + 'nm')
+        with tempfile.TemporaryFile(mode='w+t') as errors:
+            with subprocess.Popen([str(nm), '-A', '--undefined-only', str(path)],
+                                  text=True, stdout=subprocess.PIPE, stderr=errors) as process:
+                for line in process.stdout:
+                    context, separator, symbol_line = line.rpartition(':')
+                    if separator and symbol_line.split() and symbol_line.split()[-1] in SYMBOLS:
+                        member = context.rsplit(':', 1)[-1]
+                        if member.endswith('.rcgu.o'):
+                            relevant.add(member)
+                if process.wait():
+                    errors.seek(0)
+                    raise ValueError('Cannot inspect Rust archive: ' + errors.read())
+        if not relevant:
+            return path
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         work = Path(temporary)
         output = work / path.name
         if path.suffix == '.rlib':
             members = subprocess.check_output([str(ar), 't', str(path)], text=True).splitlines()
-            rust = [name for name in members if name.endswith('.rcgu.o')]
+            rust = [name for name in members if name in relevant]
             if len(rust) != len(set(rust)):
                 raise ValueError('Duplicate Rust archive members: ' + str(path))
             shutil.copyfile(path, output)
@@ -66,7 +87,7 @@ def rewrite(path, cache, ar, objcopy):
 def prepare(arguments, toolchain, work, environment):
     """Build the bridge and substitute checked copies of Rust linker inputs."""
     work.mkdir(parents=True, exist_ok=True)
-    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c']
+    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c', ROOT / 'c_src/ape_exec.c']
     bridges = []
     for source in sources:
         bridge = work / (source.stem + '.o')

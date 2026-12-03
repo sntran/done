@@ -8,10 +8,12 @@
 
 **Tech stack:** Pinned Deno 2.9.8, Rust, v8x/QuickJS, Cosmopolitan, Python build/test scripts.
 
-**Execution result (2026-12-02):** The native and engine milestones are verified.
-The full target compiles through Deno's CLI but its final link fails on thirteen
-platform APIs. The plan's conditional blocker-reporting path is complete;
-the larger goal of a working portable Deno runtime remains incomplete.
+**Execution result (2026-12-02):** The native, engine and Linux APE runtime
+milestones are verified. The owner's patched Cosmopolitan release is pinned.
+The full Deno APE passes all seventeen checks on Linux, also from a relocated
+copy with its source hidden. Sixteen Rust ABI/platform diagnostics pass.
+The larger goal of a cross-OS Deno runtime remains incomplete: Windows
+Application Control blocks its startup, and non-Linux adapters still need work.
 The same QuickJS engine-probe bytes pass on Linux and in two final Windows
 checks; earlier Windows attempts encountered an intermittent Device Guard gate.
 
@@ -68,17 +70,21 @@ toolchain. It has its own review gate and cannot satisfy Task 1's Deno tests.
 - [x] Attempt the upstream Deno runtime/CLI link with the smallest required
   source changes. Audit Rust libc layouts, raw syscalls, Tokio/Mio dispatch,
   snapshots and native dependencies as failures are encountered.
-- [x] Assess the conditional APE smoke gate: final linking failed, so no Deno
-  APE exists to run. Native, engine and Rust-entry probes do not satisfy it.
+- [x] Pass the actual Deno APE smoke gate on Linux: all seventeen checks pass,
+  including from a relocated copy with the source directory hidden. Keep
+  native, engine, ABI diagnostics and cross-OS acceptance separate.
 - [x] Record exact blockers with reproducible commands if runtime integration
   is prevented by an unresolved dependency or platform incompatibility.
 - [x] Review specification compliance and code quality; repair findings before commit.
 
-The final link is missing `epoll_create1`, `epoll_ctl`, `epoll_wait`, `eventfd`,
+The initial final link was missing `epoll_create1`, `epoll_ctl`, `epoll_wait`, `eventfd`,
 three inotify functions, `if_nametoindex`, `recvmmsg`, `setxattr`, `lsetxattr`,
 `waitid` and `__libc_current_sigrtmax`. A separate real Rust `sigaction` test
-loses `SA_RESTART` despite successful calls. [Validation](../../VALIDATION.md)
-and [porting details](../../PORTING.md) record commands and evidence. The
+loses `SA_RESTART` despite successful direct calls. The Rust-only bridge and
+real Linux backend repair those boundaries. The adapter now emits a real
+APE and preserves the current Linux loader for APE children under WSL.
+[Validation](../../VALIDATION.md) and [porting details](../../PORTING.md)
+record commands and evidence. The
 patched AWS-LC library passes both normal and injected-failure entropy tests.
 
 ## Task 3: Evidence and handoff

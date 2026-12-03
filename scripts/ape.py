@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Attempt the real upstream Deno CLI with Rust musl objects and Cosmopolitan.
 
-This is a diagnostic integration build. It does not publish deno.com: the
-Linux-to-Cosmopolitan libc ABI bridge must be implemented and verified first.
+This is a Linux bring-up build with scoped Rust ABI adapters. It does not
+publish a release; non-Linux ABI and platform backends remain incomplete.
 Host build scripts and snapshot generation retain their native compilers.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -93,9 +94,15 @@ def main():
     # Zstd's supported C backend avoids an empty Linux-assembly object under
     # Cosmopolitan. This selects an existing dependency feature, not a stub.
     selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs,zstd/no_asm']
-    command = ['cargo', '+' + pin['rust'], 'build', *selection, '--target', TARGET,
+    toolchain_pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
+    link_inputs = [ROOT / 'scripts/ape_link.py', ROOT / 'scripts/rust_bridge.py',
+                   *sorted((ROOT / 'c_src').glob('*.c'))]
+    link_identity = hashlib.sha256((json.dumps(toolchain_pin, sort_keys=True) +
+        ''.join(sha256(path) for path in link_inputs)).encode()).hexdigest()
+    command = ['cargo', '+' + pin['rust'], 'rustc', *selection, '--bin', 'deno', '--target', TARGET,
                '--target-dir', str(target_directory), '--jobs', str(options.jobs),
-               '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false']
+               '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false',
+               '--', '-C', 'link-arg=--deno-com-inputs=' + link_identity]
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command)
     if options.dry_run:
         print(json.dumps(plan, indent=2))
@@ -156,7 +163,10 @@ def main():
         '        if os.path.isabs(arg) and key in overrides:\n' +
         '            args[i]=overrides[key]\n' +
         '            redirected=True\n' +
-        '    if redirected: args=["--fresh"]+args\n' +
+        # A changed compiler makes CMake discard its cache and rerun configure,
+        # losing command-line options such as DISABLE_GO in that second pass.
+        # Start each target configure fresh while retaining generated objects.
+        '    args=["--fresh"]+args\n' +
         '    args=["-DCMAKE_C_COMPILER=' + prefix + 'cc", "-DCMAKE_ASM_COMPILER=' + prefix + 'cc", '
         '"-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", ' +
         repr('-DCMAKE_C_FLAGS=' + c_flags) + ']+args\n' +
@@ -170,7 +180,9 @@ def main():
                     '  x86_64-unknown-linux-musl) enable_exec_static_tramp=no ;;\n'
                     'esac\n')
     environment['CONFIG_SITE'] = str(site)
-    (work / 'link-config.json').write_text(json.dumps(dict(toolchain=str(toolchain)), indent=2) + '\n')
+    (work / 'link-config.json').write_text(json.dumps(dict(toolchain=str(toolchain),
+        rust_bridge=True, inputs_sha256=link_identity,
+        link_input_hashes={str(p): sha256(p) for p in link_inputs}), indent=2) + '\n')
     tree_command = ['cargo', '+' + pin['rust'], 'tree', *selection, '--target', TARGET,
                     '--edges', 'normal,build', '--prefix', 'none', '--format', '{p} [{f}]']
     tree = subprocess.run(tree_command, cwd=source, env=environment, capture_output=True, text=True, check=True)
@@ -190,13 +202,16 @@ def main():
     candidate = target_directory / TARGET / 'debug/deno'
     report = dict(kind=plan['kind'], build_returncode=result.returncode,
                   link_attempts=len(set((work / 'links').glob('*.json')) - prior_links),
-                  published=False, reason='Experimental Linux libc ABI needs translation and runtime verification')
+                  published=False, reason='Linux bring-up; non-Linux ABI and platform support remains incomplete')
     report['entropy_probe'] = probe_entropy(work, toolchain, target_directory, environment)
     status = result.returncode
     if result.returncode == 0:
+        with candidate.open('rb') as program:
+            if program.read(6) != b'MZqFpD':
+                raise ValueError('Runtime candidate is not an APE')
         if not report['entropy_probe'].get('passed'):
             status = 1
-        report.update(candidate=str(candidate), candidate_sha256=sha256(candidate))
+        report.update(candidate=str(candidate), candidate_sha256=sha256(candidate), artifact_format='ape-x86_64')
         # A successful link is only a candidate. Run the actual CLI before
         # considering any broader claim; the Linux ABI remains an audited gap.
         loader = str(toolchain / 'bin/ape-x86_64.elf')

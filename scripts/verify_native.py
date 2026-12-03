@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the smoke suite against the exact native artifact in its provenance."""
+"""Run smoke checks against a recorded native or Linux APE runtime artifact."""
 
 import argparse
 import json
@@ -16,19 +16,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hide-source', action='store_true',
                         help='copy the binary and hide its source in a private Linux mount namespace')
+    parser.add_argument('--ape', action='store_true', help='verify the recorded Cosmopolitan runtime candidate')
     options = parser.parse_args()
-    work = ROOT / 'build/native-quickjs'
-    metadata = json.loads((work / 'build.json').read_text())
-    artifact = work / 'deno'
+    work = ROOT / ('build/ape-quickjs' if options.ape else 'build/native-quickjs')
+    metadata = json.loads((work / ('result.json' if options.ape else 'build.json')).read_text())
+    artifact = Path(metadata['candidate']) if options.ape else work / 'deno'
+    source = str(work / 'source') if options.ape else metadata['source']
+    runtime = []
+    if options.ape:
+        if metadata['build_returncode'] or metadata.get('smoke_returncode') != 0:
+            raise ValueError('APE candidate has not passed its integration checks')
+        with artifact.open('rb') as program:
+            if program.read(6) != b'MZqFpD':
+                raise ValueError('Runtime candidate is not an APE')
+        inputs = json.loads((work / 'inputs.json').read_text())
+        runtime = [str(ROOT / 'build/toolchains' / ('cosmocc-' + inputs['toolchain']['version']) / 'bin/ape-x86_64.elf')]
     digest = sha256(artifact)
-    if digest != metadata['artifact_sha256']:
-        raise ValueError('Native binary differs from its build provenance')
+    if digest != metadata['candidate_sha256' if options.ape else 'artifact_sha256']:
+        raise ValueError('Runtime binary differs from its build provenance')
     smoke = str(ROOT / 'scripts/smoke.py')
     with tempfile.TemporaryDirectory(prefix='native-validation-', dir=ROOT / 'build') as temporary:
         if options.hide_source:
             if not shutil.which('unshare') or not shutil.which('mount'):
                 raise ValueError('Source isolation requires Linux unshare and mount')
-            copy = shutil.copy2(artifact, temporary + '/deno')
+            copy = shutil.copy2(artifact, temporary + ('/deno.com' if options.ape else '/deno'))
             if sha256(artifact) != sha256(Path(copy)):
                 raise ValueError('Relocated binary differs from the original')
             child = (
@@ -36,21 +47,30 @@ def main():
                 'subprocess.run(["mount","--make-rprivate","/"],check=True)\n'
                 'subprocess.run(["mount","-t","tmpfs","tmpfs",sys.argv[1]],check=True)\n'
                 'if os.listdir(sys.argv[1]): raise SystemExit("source was not hidden")\n'
-                'raise SystemExit(subprocess.run([sys.executable,sys.argv[2],"--",sys.argv[3]]).returncode)\n'
+                'raise SystemExit(subprocess.run([sys.executable,sys.argv[2],"--",*sys.argv[3:]]).returncode)\n'
             )
             command = ['unshare', '--user', '--map-root-user', '--mount', sys.executable,
-                       '-c', child, metadata['source'], smoke, copy]
+                       '-c', child, source, smoke, *runtime, copy]
         else:
-            command = [sys.executable, smoke, '--', str(artifact)]
+            command = [sys.executable, smoke, '--', *runtime, str(artifact)]
         result = subprocess.run(command, text=True, capture_output=True, timeout=600)
     unchanged = sha256(artifact) == digest
     checks = [line for line in result.stdout.splitlines() if line.startswith(('ok ', 'not ok '))]
     passed = result.returncode == 0 and unchanged and bool(checks) and all(line.startswith('ok ') for line in checks)
-    label = 'relocated' if options.hide_source else 'native'
+    exported = None
+    if options.ape and passed:
+        exported = work / 'deno.com'
+        shutil.copy2(artifact, exported)
+        if sha256(exported) != digest:
+            exported.unlink()
+            raise ValueError('Exported APE differs from its verified candidate')
+    label = ('ape-relocated' if options.hide_source else 'ape') if options.ape else ('relocated' if options.hide_source else 'native')
     report = dict(kind=label, artifact_sha256=digest, smoke_sha256=sha256(ROOT / 'scripts/smoke.py'),
                   returncode=result.returncode, unchanged=unchanged, passed=passed,
                   checks=len(checks), stdout=result.stdout, stderr=result.stderr,
                   source_hidden=options.hide_source and bool(checks))
+    if exported:
+        report['artifact'] = str(exported)
     (work / (label + '-validation.json')).write_text(json.dumps(report, indent=2) + '\n')
     print(result.stdout, end='')
     print(result.stderr, end='', file=sys.stderr)

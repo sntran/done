@@ -3,10 +3,11 @@
 ## Current result
 
 The upstream Deno 2.9.8 CLI and runtime build and run with QuickJS on Linux
-x86_64. Seventeen smoke checks pass from the built artifact and from a copy
-whose source directory is hidden. The engine-only APE also runs on Linux.
-The same engine-only artifact also passes on Windows. A working Deno APE
-has not been produced. See [validation](VALIDATION.md).
+x86_64. Both the native build and the actual Cosmopolitan-linked APE pass
+seventeen smoke checks, including from relocated copies with their source
+directories hidden. The same engine-only APE also passes on Windows. The
+Deno APE is blocked before startup by Windows Application Control, and its
+non-Linux runtime adapters remain incomplete. See [validation](VALIDATION.md).
 
 [upstream.json](../upstream.json) pins Deno commit
 `fe7ed012d92c642fd8e5607ac5a45d517538b5c5`, Rust 1.95.0 and Cosmocc
@@ -19,8 +20,8 @@ An [audit of the owner's Cosmopolitan fork](COSMOPOLITAN-FORK.md) identifies
 reusable platform fixes in 4.0.2-patched.6. Release-level probes confirm
 that it still lacks the thirteen public APIs below and reproduces the Rust
 direct signal ABI failure. The build pins now select that complete patched
-release. An [initial Rust bridge](RUST-ABI.md) repairs the measured signal
-and pthread boundaries for Linux x86_64 diagnostic programs.
+release. The [Rust bridge](RUST-ABI.md) repairs the measured signal and pthread
+boundaries and supplies Linux bring-up implementations of the missing APIs.
 
 ## Native baseline
 
@@ -62,6 +63,19 @@ A [link adapter](../scripts/ape_link.py) records the final rustc arguments and
 replaces the musl CRT/libc selection with Cosmopolitan's CRT and libraries.
 It retains unknown libraries so missing dependencies fail visibly. There is
 no private Rust initialization call or unstable compiler bootstrap bypass.
+
+The adapter redirects only Rust objects' selected libc references, preserving
+native C archive members. Only 24 of the recorded 742 Rust inputs needed
+translation in the successful runtime link. Cargo's final rustc invocation
+contains a fingerprint of the external linker inputs, and the adapter rejects
+source changes made after preflight. Target CMake configuration starts fresh
+to avoid losing options when switching compiler paths.
+
+The cross compiler emits APE only for output filenames ending in `.com` or
+`.exe`. The adapter therefore links to a temporary `.com`, checks its APE
+magic and returns those bytes under Rust's requested output name. Earlier
+extensionless links were Cosmopolitan-linked ELF files; their Linux results
+did not establish APE packaging.
 
 C compiler and archive overrides are target-specific: host build scripts and
 snapshot generators stay native. The target Rust flags select rustix's libc
@@ -122,13 +136,21 @@ setxattr
 waitid
 ```
 
-This is the current runtime-integration blocker. The complete original and
-translated linker arguments are preserved in `build/ape-quickjs/links/`;
-`result.json` records build exit 101, one final link attempt, no published
-artifact and both passing entropy checks. Deno APE smoke tests could not run
-because no Deno APE was produced. The next implementation needs real reactor,
-waker, watcher and libc/platform adapters, alongside the proven signal-layout
-translation requirement. Empty success functions cannot satisfy these APIs.
+This was the initial integration blocker. The Linux bring-up backend now
+supplies these operations through real kernel calls behind Rust-specific
+entry points. It checks the runtime OS and returns `ENOSYS` elsewhere; it
+does not implement portable epoll, inotify or process waiting. `result.json`
+now records a successful APE link, version output, passing entropy checks
+and all seventeen passing Deno checks. Full original and translated linker
+arguments remain under `build/ape-quickjs/links/`.
+
+The source-independent verification exports `build/ape-quickjs/deno.com`
+after checking the candidate hash and rerunning the actual suite. The APE
+interpreter is selected explicitly on WSL. Rust executable discovery uses
+Cosmopolitan's program path rather than the external loader's `/proc/self/exe`.
+Rust exec/spawn adapters preserve the current Linux interpreter for explicit
+APE paths, argv and execute-permission checks. This repairs the self-spawn
+failure caused by WSL's Windows MZ handler without changing global settings.
 
 ## ABI and event-loop gates
 
@@ -157,13 +179,17 @@ The direct Rust-entry control demonstrates an actual ABI failure: setting
 and querying `SA_RESTART` both return success, but the Rust caller reads back
 zero flags. The initial bridge passes that case, actual signal delivery,
 full-width signal masks and pthread attribute buffer guards on Linux x86_64.
-Its six diagnostic checks do not certify the wider runtime libc boundary.
+Its sixteen diagnostic cases and the Deno smoke suite establish the exercised
+Linux boundary, not complete libc conformance.
 
 Tokio/Mio compile their Linux reactor for this Rust target. Cosmopolitan
-4.0.2 removed its epoll API, so a compatible event-loop backend is required.
+4.0.2 removed its public epoll API. The Linux bring-up backend currently uses
+the real Linux epoll/eventfd operations. A portable event-loop backend is
+still required for other OSes.
 Forcing rustix's libc backend removes that crate's inline Linux syscall path;
 it does not translate direct `libc::syscall` uses in Rust std or native
-libraries. The sibling tailwind.com bridge supports a much smaller surface
+libraries. The current Linux syscall adapter services Rust's direct syscall
+path only on Linux. The sibling tailwind.com bridge supports a smaller surface
 and intentionally rejects most syscalls, which cannot satisfy Deno's I/O,
 workers, signals and process behavior.
 
@@ -174,9 +200,12 @@ suite, then upstream tests for each affected subsystem. No permission check
 may be weakened to obtain a passing result.
 
 The baseline does not establish registry resolution, TLS certificates,
-workers, WebSocket, filesystem watching, FFI, N-API, WebGPU, type checking or
-`deno compile` behavior. Native addon loading and executable discovery need
-explicit platform handling. The optional upstream updater is still present
+workers, WebSocket, full filesystem-watcher semantics, FFI, N-API, WebGPU,
+type checking or `deno compile` behavior. Two additional Deno-level Linux
+checks pass for a delivered/removed `SIGUSR1` listener and a `watchFs` create
+event. They do not establish every signal or watcher operation.
+Native addon loading and non-Linux executable
+discovery need explicit platform handling. The optional upstream updater is still present
 in the native baseline; a distribution must prevent it from replacing an APE
 with an OS-specific upstream release.
 

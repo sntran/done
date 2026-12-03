@@ -11,6 +11,19 @@ from rust_bridge import rewrite
 
 
 class RustBridgeTests(unittest.TestCase):
+    def test_native_calls_alone_do_not_trigger_archive_translation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            for member, body in [('rust.rcgu.o', 'int rust_entry(void) { return 42; }'),
+                                 ('native.o', 'extern int sigaction(int,void*,void*); int native_entry(void) {return sigaction(1,0,0);}')]:
+                subprocess.run(['cc', '-x', 'c', '-c', '-o', str(work / member), '-'],
+                               input=body, text=True, check=True)
+            archive = work / 'native-calls.rlib'
+            subprocess.run(['ar', 'crs', str(archive), str(work / 'rust.rcgu.o'), str(work / 'native.o')], check=True)
+            original = archive.read_bytes()
+            self.assertEqual(rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), archive)
+            self.assertEqual(archive.read_bytes(), original)
+
     def test_mixed_archive_adapts_only_rust_members_and_preserves_source(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)

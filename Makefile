@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := native
-.PHONY: fetch native verify-native verify-native-relocated ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools
+.PHONY: fetch native verify-native verify-native-relocated verify-ape verify-ape-relocated verify-ape-windows ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools
 
 PYTHON ?= python3
 DENO ?= deno
@@ -18,6 +18,15 @@ verify-native:
 
 verify-native-relocated:
 	$(PYTHON) scripts/verify_native.py --hide-source
+
+verify-ape:
+	$(PYTHON) scripts/verify_native.py --ape
+
+verify-ape-relocated:
+	$(PYTHON) scripts/verify_native.py --ape --hide-source
+
+verify-ape-windows:
+	$(PYTHON) scripts/verify_windows.py
 
 ape-attempt:
 	$(PYTHON) scripts/ape.py --jobs $(JOBS)

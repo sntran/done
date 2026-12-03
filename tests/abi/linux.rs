@@ -11,6 +11,7 @@ pub fn run(case: &str) {
         "xattr" => xattr(),
         "wait" => wait(),
         "contention" => contention(),
+        "command" => command(),
         _ => panic!("unknown platform case: {case}"),
     }
 }
@@ -128,4 +129,25 @@ fn contention() {
     }).collect();
     for thread in threads { thread.join().unwrap(); }
     assert_eq!(*counter.lock().unwrap(), 40000);
+    let lock = Mutex::new(false);
+    let condition = std::sync::Condvar::new();
+    let (guard, timeout) = condition.wait_timeout(lock.lock().unwrap(),
+        std::time::Duration::from_millis(10)).unwrap();
+    assert!(!*guard);
+    assert!(timeout.timed_out());
+}
+
+fn command() {
+    let path = directory("command");
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$DENO_COM_PROBE\"; exit 23"])
+        .env_clear().env("DENO_COM_PROBE", "two words")
+        .current_dir(&path).output().unwrap();
+    assert_eq!(output.status.code(), Some(23));
+    assert_eq!(output.stdout, b"two words");
+    assert!(output.stderr.is_empty());
+    std::os::unix::fs::symlink("relative-target", path.join("link")).unwrap();
+    assert_eq!(std::fs::read_link(path.join("link")).unwrap(), std::path::Path::new("relative-target"));
+    std::fs::remove_file(path.join("link")).unwrap();
+    std::fs::remove_dir(path).unwrap();
 }
