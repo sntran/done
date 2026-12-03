@@ -40,6 +40,12 @@ class BuildCommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['host_tools'], 'pinned')
 
+    def test_full_build_refuses_the_locked_quickjs_ng_backend(self):
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Full Deno builds are disabled', result.stderr)
+        self.assertIn('QuickJS-ng', result.stderr)
+
     def test_v8_is_reserved_and_fails_before_a_build(self):
         result = self.invoke('--engine', 'v8', '--dry-run')
         self.assertNotEqual(result.returncode, 0)
@@ -89,7 +95,11 @@ class BuildCommandTests(unittest.TestCase):
             rustc = bindir / 'rustc'
             rustc.write_text('#!/bin/sh\necho intentional metadata failure >&2\nexit 9\n')
             rustc.chmod(0o755)
-            result = subprocess.run([sys.executable, str(root / 'scripts/build.py')],
+            # Exercise failure/publication handling independently of the
+            # official-engine migration gate, with synthetic Cargo outputs.
+            runner = ('import runpy; m=runpy.run_path(' + repr(str(root / 'scripts/build.py')) + '); '
+                      'm["main"].__globals__["require_official_deno"]=lambda:None; m["main"]()')
+            result = subprocess.run([sys.executable, '-c', runner],
                                     text=True, capture_output=True,
                                     env=dict(os.environ, FAIL_AT=failure, PATH=str(bindir) + os.pathsep + os.environ['PATH']))
             self.assertNotEqual(result.returncode, 0)

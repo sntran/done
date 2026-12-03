@@ -1,5 +1,9 @@
 # Running dOne
 
+These are regression inputs for the full Deno port. The commands below
+describe the retired QuickJS-ng prototype and are currently gated pending
+the [official QuickJS migration](../docs/OFFICIAL-QUICKJS.md).
+
 From the project root, after `make ape-attempt verify-ape`:
 
 ```sh

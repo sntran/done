@@ -1,5 +1,11 @@
 # Validation: QuickJS-first port
 
+> **Historical QuickJS-ng results:** On 2026-12-02 the project switched to
+> official Bellard QuickJS only. The full Deno runtime described below
+> is retired pending the facade/snapshot port; its build, export and run
+> commands are gated. The current engine-only probe uses official QuickJS.
+> See [current migration status](OFFICIAL-QUICKJS.md).
+
 Verified on 2026-12-02, on Linux x86_64 under WSL2. Results apply to the
 specific artifacts below. The Deno APE works on Linux x86_64; cross-OS
 runtime support remains incomplete.

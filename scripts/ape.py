@@ -17,7 +17,8 @@ import sys
 import tomllib
 
 from bootstrap import ROOT, bootstrap_cosmocc, bootstrap_libclang, compiler_environment, download, sha256
-from build import build_environment, prepare_source, verify_backend
+from build import (OFFICIAL_RUNTIME_BLOCKER, build_environment, prepare_source,
+                   require_official_deno, verify_backend)
 
 TARGET = 'x86_64-unknown-linux-musl'
 
@@ -103,10 +104,12 @@ def main():
                '--target-dir', str(target_directory), '--jobs', str(options.jobs),
                '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false',
                '--', '-C', 'link-arg=--done-com-inputs=' + link_identity]
-    plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command)
+    plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command,
+                blocked=OFFICIAL_RUNTIME_BLOCKER)
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
+    require_official_deno()
     work.mkdir(parents=True, exist_ok=True)
     if (work / 'build.log').exists():
         import time

@@ -20,6 +20,9 @@ def main():
     options = parser.parse_args()
     work = ROOT / ('build/ape-quickjs' if options.ape else 'build/native-quickjs')
     metadata = json.loads((work / ('result.json' if options.ape else 'build.json')).read_text())
+    # Historical QuickJS-ng results must never be exported as official QuickJS.
+    if metadata.get('engine_distribution') != 'official':
+        raise ValueError('This is a historical QuickJS-ng runtime. Official QuickJS Deno integration is unfinished.')
     artifact = Path(metadata['candidate']) if options.ape else work / 'deno'
     source = str(work / 'source') if options.ape else metadata['source']
     runtime = []

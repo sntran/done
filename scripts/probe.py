@@ -47,12 +47,18 @@ def main():
                     'exceptions': True, 'gc': True, 'os': 'linux'}
         if json.loads(result.stdout) != expected:
             raise ValueError('Engine probe returned an unexpected result')
+        snapshot = subprocess.run(linux_command + ['--snapshot-closure'], text=True,
+                                  capture_output=True, timeout=30, env=environment)
+        if snapshot.returncode != 78 or 'unsupported object class' not in snapshot.stderr:
+            raise ValueError('Official-engine closure snapshot boundary changed: ' + snapshot.stderr)
         metadata = dict(plan, engine_pin=engine_pin, cosmocc=json.loads((ROOT / 'upstream.json').read_text())['cosmocc'],
                         command=command, artifact_sha256=sha256(pending), linux_result=expected,
                         linux_execution_command=linux_command,
                         linux_run_command=[str(cosmocc / 'bin/ape-x86_64.elf'), str(artifact)],
                         host_tool_format='ELF x86_64 via bundled assimilate -e -x -c',
                         bytes=pending.stat().st_size, official_sources_unmodified=True,
+                        closure_snapshot=dict(supported=False, returncode=snapshot.returncode,
+                                              stderr=snapshot.stderr),
                         probe_source_sha256=sha256(ROOT / 'c_src/quickjs_probe.c'))
         (work / 'probe.json.partial').write_text(json.dumps(metadata, indent=2) + '\n')
         pending.replace(artifact)

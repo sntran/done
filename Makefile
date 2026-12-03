@@ -1,4 +1,4 @@
-.DEFAULT_GOAL := native
+.DEFAULT_GOAL := probe
 .PHONY: fetch native verify-native verify-native-relocated verify-ape verify-ape-relocated verify-ape-windows ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools clean run
 
 PYTHON ?= python3
@@ -42,6 +42,10 @@ host-tools:
 
 probe:
 	$(PYTHON) scripts/probe.py
+
+.PHONY: audit-engine
+audit-engine:
+	$(PYTHON) scripts/audit_engine.py
 
 verify-probe:
 	$(PYTHON) scripts/verify_probe.py

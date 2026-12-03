@@ -1,5 +1,10 @@
 # Windows launch and runtime status
 
+> **Engine migration:** The runtime findings below concern the retired
+> QuickJS-ng prototype. The current official QuickJS engine-only probe passes
+> on Windows with the same bytes as Linux; the official-engine Deno runtime
+> is still pending. See [migration status](OFFICIAL-QUICKJS.md).
+
 The observed launch-policy block and the port's missing runtime adapters are
 separate gates. The current rebuilt artifact gets past the first gate on both
 tested paths; Windows is not yet a supported dOne runtime.

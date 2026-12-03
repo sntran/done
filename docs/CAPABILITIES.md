@@ -1,5 +1,11 @@
 # What dOne can run today
 
+> **Historical QuickJS-ng results:** On 2026-12-02 the project switched to
+> official Bellard QuickJS only. The full Deno runtime described below
+> is retired pending the facade/snapshot port; its build, export and run
+> commands are gated. The current engine-only probe uses official QuickJS.
+> See [current migration status](OFFICIAL-QUICKJS.md).
+
 Verified on Linux x86_64 under WSL2 on 2026-12-02 with the actual
 `dist/done.com` APE. The launcher selects its Linux interpreter; commands and
 the `Deno` JavaScript namespace retain upstream names.

@@ -20,6 +20,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
+OFFICIAL_RUNTIME_BLOCKER = (
+    'The pinned Deno/v8x backend embeds QuickJS-ng. Full Deno builds are disabled '
+    'until its FFI and snapshots are ported to official QuickJS. '
+    'Use make probe verify-probe for the official engine, or make audit-engine '
+    'for the integration gaps.'
+)
+
+
+def require_official_deno():
+    """Remove this gate only with a tested official-engine facade replacement."""
+    raise ValueError(OFFICIAL_RUNTIME_BLOCKER)
+
 
 def sha256(path):
     with path.open('rb') as source:
@@ -149,11 +161,13 @@ def main():
     command = cargo + ['build', *selection, '--jobs', str(options.jobs), '--target-dir', str(target),
                        '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false']
     plan = {'engine': 'quickjs', 'kind': 'host-native', 'command': command,
-            'source': str(source), 'artifact': str(artifact), 'host_tools': options.host_tools}
+            'source': str(source), 'artifact': str(artifact), 'host_tools': options.host_tools,
+            'blocked': OFFICIAL_RUNTIME_BLOCKER}
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
 
+    require_official_deno()
     work.mkdir(parents=True, exist_ok=True)
     # A failed attempt must not leave a previous output looking like this result.
     artifact.unlink(missing_ok=True)

@@ -1,5 +1,11 @@
 # QuickJS-first done.com implementation plan
 
+> **Historical QuickJS-ng results:** On 2026-12-02 the project switched to
+> official Bellard QuickJS only. The full Deno runtime described below
+> is retired pending the facade/snapshot port; its build, export and run
+> commands are gated. The current engine-only probe uses official QuickJS.
+> See [current migration status](../OFFICIAL-QUICKJS.md).
+
 > **Execution:** The user superseded SDD on 2026-12-02: execute directly through the plan, committing verified slices as work progresses. Keep evidence for each completed step.
 
 **Goal:** Build upstream Deno with its QuickJS backend and establish a reproducible path to a Cosmopolitan executable, keeping V8 available as a later backend.

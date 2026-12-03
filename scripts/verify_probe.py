@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from bootstrap import ROOT, sha256
+from quickjs import engine_pin
 
 
 def main():
@@ -17,6 +18,8 @@ def main():
     work = ROOT / 'build/engine-probe'
     artifact = work / 'quickjs-engine-probe.com'
     provenance = json.loads((work / 'probe.json').read_text())
+    if provenance.get('engine_pin') != engine_pin():
+        raise ValueError('Engine probe was not built with the currently pinned official QuickJS')
     digest = sha256(artifact)
     if digest != provenance['artifact_sha256']:
         raise ValueError('Engine probe differs from its build provenance')
