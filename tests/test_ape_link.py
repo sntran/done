@@ -34,7 +34,7 @@ class LinkAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.translate(arguments), arguments)
 
     def test_external_input_marker_is_not_forwarded_to_cosmocc(self):
-        self.assertEqual(adapter.translate(['main.rcgu.o', '--deno-com-inputs=abc']), ['main.rcgu.o'])
+        self.assertEqual(adapter.translate(['main.rcgu.o', '--done-com-inputs=abc']), ['main.rcgu.o'])
 
     def test_extensionless_rust_output_uses_ape_emitting_compiler_suffix(self):
         arguments, requested, pending = adapter.ape_output(['main.rcgu.o', '-o', '/target/deno'])
@@ -50,9 +50,9 @@ class LinkAdapterTests(unittest.TestCase):
             config = work / 'config.json'
             config.write_text(json.dumps(dict(toolchain=str(work / 'missing'),
                 inputs_sha256='expected', link_input_hashes={str(source): '0' * 64})))
-            environment = dict(os.environ, DENO_COM_LINK_CONFIG=str(config))
+            environment = dict(os.environ, DONE_COM_LINK_CONFIG=str(config))
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/ape_link.py'),
-                '--deno-com-inputs=expected'], env=environment, text=True, capture_output=True)
+                '--done-com-inputs=expected'], env=environment, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Link inputs changed during compilation', result.stderr)
 

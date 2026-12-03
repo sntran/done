@@ -39,7 +39,7 @@ def main():
         if options.hide_source:
             if not shutil.which('unshare') or not shutil.which('mount'):
                 raise ValueError('Source isolation requires Linux unshare and mount')
-            copy = shutil.copy2(artifact, temporary + ('/deno.com' if options.ape else '/deno'))
+            copy = shutil.copy2(artifact, temporary + ('/done.com' if options.ape else '/deno'))
             if sha256(artifact) != sha256(Path(copy)):
                 raise ValueError('Relocated binary differs from the original')
             child = (
@@ -59,11 +59,20 @@ def main():
     passed = result.returncode == 0 and unchanged and bool(checks) and all(line.startswith('ok ') for line in checks)
     exported = None
     if options.ape and passed:
-        exported = work / 'deno.com'
-        shutil.copy2(artifact, exported)
-        if sha256(exported) != digest:
-            exported.unlink()
+        exported = ROOT / 'dist/done.com'
+        exported.parent.mkdir(exist_ok=True)
+        pending = exported.with_name('.done.com.partial')
+        shutil.copy2(artifact, pending)
+        if sha256(pending) != digest:
+            pending.unlink()
             raise ValueError('Exported APE differs from its verified candidate')
+        pending.replace(exported)
+        inputs = json.loads((work / 'inputs.json').read_text())
+        manifest = dict(product='done.com', name='dOne', pronunciation='The One',
+                        stage='development', engine='quickjs', verified_platforms=['linux-x86_64'],
+                        sha256=digest, bytes=exported.stat().st_size, source_hidden=options.hide_source,
+                        deno=inputs['source_pin'], cosmocc=inputs['toolchain'], smoke_checks=len(checks))
+        (exported.parent / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     label = ('ape-relocated' if options.hide_source else 'ape') if options.ape else ('relocated' if options.hide_source else 'native')
     report = dict(kind=label, artifact_sha256=digest, smoke_sha256=sha256(ROOT / 'scripts/smoke.py'),
                   returncode=result.returncode, unchanged=unchanged, passed=passed,

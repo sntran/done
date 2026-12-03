@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := native
-.PHONY: fetch native verify-native verify-native-relocated verify-ape verify-ape-relocated verify-ape-windows ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools
+.PHONY: fetch native verify-native verify-native-relocated verify-ape verify-ape-relocated verify-ape-windows ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools clean run
 
 PYTHON ?= python3
 DENO ?= deno
@@ -57,3 +57,9 @@ smoke-native:
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
+
+clean:
+	$(PYTHON) scripts/clean.py --apply
+
+run:
+	$(PYTHON) scripts/run.py $(ARGS)

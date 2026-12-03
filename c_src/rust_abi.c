@@ -34,7 +34,7 @@ static int linux_signals(void) {
   return 0;
 }
 
-int deno_rs_sigaction(int sig, const struct rs_sigaction *act,
+int done_rs_sigaction(int sig, const struct rs_sigaction *act,
                       struct rs_sigaction *old) {
   if (!linux_signals()) return -1;
   struct sigaction native = {0}, previous = {0};
@@ -55,12 +55,12 @@ int deno_rs_sigaction(int sig, const struct rs_sigaction *act,
   return result;
 }
 
-int deno_rs_sigemptyset(struct rs_sigset *set) {
+int done_rs_sigemptyset(struct rs_sigset *set) {
   memset(set, 0, sizeof(*set));
   return 0;
 }
 
-int deno_rs_sigfillset(struct rs_sigset *set) {
+int done_rs_sigfillset(struct rs_sigset *set) {
   memset(set, 0, sizeof(*set));
   /* musl reserves signal numbers 32 and 33 for its threading runtime. */
   set->bits[0] = UINT64_MAX & ~(UINT64_C(3) << 31);
@@ -73,24 +73,24 @@ static int valid_signal(int sig) {
   return 0;
 }
 
-int deno_rs_sigaddset(struct rs_sigset *set, int sig) {
+int done_rs_sigaddset(struct rs_sigset *set, int sig) {
   if (!valid_signal(sig)) return -1;
   set->bits[0] |= UINT64_C(1) << (sig - 1);
   return 0;
 }
 
-int deno_rs_sigdelset(struct rs_sigset *set, int sig) {
+int done_rs_sigdelset(struct rs_sigset *set, int sig) {
   if (!valid_signal(sig)) return -1;
   set->bits[0] &= ~(UINT64_C(1) << (sig - 1));
   return 0;
 }
 
-int deno_rs_sigismember(const struct rs_sigset *set, int sig) {
+int done_rs_sigismember(const struct rs_sigset *set, int sig) {
   if (!valid_signal(sig)) return -1;
   return (set->bits[0] >> (sig - 1)) & 1;
 }
 
-int deno_rs_sigprocmask(int how, const struct rs_sigset *set, struct rs_sigset *old) {
+int done_rs_sigprocmask(int how, const struct rs_sigset *set, struct rs_sigset *old) {
   if (!linux_signals()) return -1;
   sigset_t native = set ? set->bits[0] : 0, previous = 0;
   int result = sigprocmask(how, set ? &native : NULL, old ? &previous : NULL);
@@ -101,14 +101,14 @@ int deno_rs_sigprocmask(int how, const struct rs_sigset *set, struct rs_sigset *
   return result;
 }
 
-int deno_rs_pthread_sigmask(int how, const struct rs_sigset *set, struct rs_sigset *old) {
+int done_rs_pthread_sigmask(int how, const struct rs_sigset *set, struct rs_sigset *old) {
   int previous = errno;
-  int result = deno_rs_sigprocmask(how, set, old) ? errno : 0;
+  int result = done_rs_sigprocmask(how, set, old) ? errno : 0;
   errno = previous;
   return result;
 }
 
-int deno_rs_sigpending(struct rs_sigset *set) {
+int done_rs_sigpending(struct rs_sigset *set) {
   if (!linux_signals()) return -1;
   sigset_t native;
   int result = sigpending(&native);
@@ -119,7 +119,7 @@ int deno_rs_sigpending(struct rs_sigset *set) {
   return result;
 }
 
-int deno_rs_sigsuspend(const struct rs_sigset *set) {
+int done_rs_sigsuspend(const struct rs_sigset *set) {
   if (!linux_signals()) return -1;
   sigset_t native = set->bits[0];
   return sigsuspend(&native);
@@ -137,7 +137,7 @@ static pthread_attr_t *attribute(const void *opaque) {
   return box.magic == RS_ATTR_MAGIC ? box.value : NULL;
 }
 
-int deno_rs_pthread_attr_init(void *opaque) {
+int done_rs_pthread_attr_init(void *opaque) {
   pthread_attr_t *value = malloc(sizeof(*value));
   if (!value) return ENOMEM;
   int result = pthread_attr_init(value);
@@ -148,7 +148,7 @@ int deno_rs_pthread_attr_init(void *opaque) {
   return 0;
 }
 
-int deno_rs_pthread_attr_destroy(void *opaque) {
+int done_rs_pthread_attr_destroy(void *opaque) {
   pthread_attr_t *value = attribute(opaque);
   if (!value) return EINVAL;
   int result = pthread_attr_destroy(value);
@@ -157,12 +157,12 @@ int deno_rs_pthread_attr_destroy(void *opaque) {
 }
 
 #define ATTR_GET(name, type) \
-int deno_rs_pthread_attr_get##name(const void *opaque, type *out) { \
+int done_rs_pthread_attr_get##name(const void *opaque, type *out) { \
   pthread_attr_t *value = attribute(opaque); \
   return value ? pthread_attr_get##name(value, out) : EINVAL; \
 }
 #define ATTR_SET(name, type) \
-int deno_rs_pthread_attr_set##name(void *opaque, type input) { \
+int done_rs_pthread_attr_set##name(void *opaque, type input) { \
   pthread_attr_t *value = attribute(opaque); \
   return value ? pthread_attr_set##name(value, input) : EINVAL; \
 }
@@ -171,25 +171,25 @@ ATTR_GET(guardsize, size_t)
 ATTR_SET(stacksize, size_t)
 ATTR_SET(guardsize, size_t)
 
-int deno_rs_pthread_attr_getstack(const void *opaque, void **address, size_t *size) {
+int done_rs_pthread_attr_getstack(const void *opaque, void **address, size_t *size) {
   pthread_attr_t *value = attribute(opaque);
   return value ? pthread_attr_getstack(value, address, size) : EINVAL;
 }
 
-int deno_rs_pthread_attr_setstack(void *opaque, void *address, size_t size) {
+int done_rs_pthread_attr_setstack(void *opaque, void *address, size_t size) {
   pthread_attr_t *value = attribute(opaque);
   return value ? pthread_attr_setstack(value, address, size) : EINVAL;
 }
 
-int deno_rs_pthread_getattr_np(pthread_t thread, void *opaque) {
-  int result = deno_rs_pthread_attr_init(opaque);
+int done_rs_pthread_getattr_np(pthread_t thread, void *opaque) {
+  int result = done_rs_pthread_attr_init(opaque);
   if (result) return result;
   result = pthread_getattr_np(thread, attribute(opaque));
-  if (result) deno_rs_pthread_attr_destroy(opaque);
+  if (result) done_rs_pthread_attr_destroy(opaque);
   return result;
 }
 
-int deno_rs_pthread_create(pthread_t *thread, const void *opaque,
+int done_rs_pthread_create(pthread_t *thread, const void *opaque,
                            void *(*entry)(void *), void *argument) {
   pthread_attr_t *value = attribute(opaque);
   if (opaque && !value) return EINVAL;
@@ -212,11 +212,11 @@ static int executable_path(const char *path) {
   return !strcmp(path, "/proc/self/exe") || !strcmp(path, "/proc/thread-self/exe");
 }
 
-ssize_t deno_rs_readlink(const char *path, char *buffer, size_t size) {
+ssize_t done_rs_readlink(const char *path, char *buffer, size_t size) {
   return executable_path(path) ? executable_link(buffer, size) : readlink(path, buffer, size);
 }
 
-ssize_t deno_rs_readlinkat(int dir, const char *path, char *buffer, size_t size) {
+ssize_t done_rs_readlinkat(int dir, const char *path, char *buffer, size_t size) {
   return executable_path(path) ? executable_link(buffer, size) :
       readlinkat(dir == -100 ? AT_FDCWD : dir, path, buffer, size);
 }

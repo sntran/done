@@ -6,21 +6,23 @@ runtime support remains incomplete.
 
 | Check | Result |
 | --- | --- |
-| Build orchestration and mixed-archive contracts | 25/25 pass |
+| Build orchestration, cleanup and mixed-archive contracts | 28/28 pass |
 | Native Deno 2.9.8 with QuickJS | 17/17 smoke checks pass |
 | Copied native Deno with its source hidden | Same 17/17 pass |
 | Focused upstream module and snapshot cases | 4 passed individually |
 | QuickJS C engine APE on Linux | Evaluation, exceptions and cyclic GC pass |
 | Same engine APE on Windows | Two final strict checks pass; earlier Device Guard blocks |
 | Compiler-generated Rust entry APE on Linux | Entry and thread checks pass |
-| Bridged Rust ABI/platform diagnostics on Linux x86_64 | 16/16 pass; scope below |
+| Bridged Rust ABI/platform diagnostics on Linux x86_64 | 17/17 pass; scope below |
+| Rust random/HashMap probe on Windows | Pass from a native Windows folder |
 | Direct Rust ABI control | Executable lookup, signal flags, full masks and pthread guards fail |
 | Direct Rust-musl/Cosmopolitan layout compatibility | Fails for signals/pthread attributes |
 | Patched AWS-LC entropy backend | Buffer fill and failure-path checks pass |
 | Full Deno/Cosmopolitan APE on Linux | Builds, identifies as APE, 17/17 smoke checks pass |
 | Relocated Deno APE with its source hidden | Same 17/17 pass |
 | Focused Deno signal and filesystem-watcher checks | 2/2 pass on Linux |
-| Same Deno APE on Windows | Application Control blocks creation of the process |
+| Same Deno APE on Windows | Both native-folder and share-path launches reach Tokio backend failure |
+| Additional Linux capability examples | 12 checks pass: CLI tools, HTTPS, npm, JSR, HTTP and task identity |
 
 ## Deno APE on Linux
 
@@ -32,14 +34,16 @@ make verify-ape-windows
 ```
 
 The first three commands pass on the exercised Linux x86_64 WSL2 host.
-The Windows command currently fails before process startup with
-`An Application Control policy has blocked this file`.
+The Windows command copies to a native Windows temp folder and now reaches a
+Tokio runtime-construction failure. The current artifact's `--wsl-share`
+check reaches the same failure; the earlier build was policy-blocked.
+See [the Windows findings](WINDOWS.md).
 
-Verified local artifact: `build/ape-quickjs/deno.com` (253,106,812 bytes),
+Verified local artifact: `dist/done.com` (253,106,812 bytes),
 exported after runtime verification. SHA-256:
 
 ```text
-d964eefdfa58576ed3783190f505c39aff5564af723980129a4456edbe24763e
+d8143f0cb38bbbda37462c2ba38d58bf744d5b273a2838b7c7687cfa4b4fc381
 ```
 
 The candidate has `MZqFpD` APE magic. Its exact bytes pass all seventeen
@@ -58,8 +62,8 @@ Linux coverage, not full signal/watcher conformance.
 
 The successful link uses the patched toolchain, scoped Rust ABI adapters and
 real Linux kernel implementations of the thirteen formerly missing APIs.
-The artifact still needs non-Linux backends; its Windows policy block is
-not the only remaining portability gate.
+The artifact still needs non-Linux backends. Native-folder Windows launch
+and portable random generation now pass their gates, but the reactor fails.
 
 Earlier extensionless Rust links were ELF files, even though linked against
 Cosmopolitan. The adapter now requests a `.com` output, validates the format
@@ -179,13 +183,13 @@ flag is lost because the layouts differ:
 ```
 
 This remains the result of the `--unbridged` control. `make probe-rust` now
-uses the bridge and passes all sixteen Linux x86_64 checks, including
+uses the bridge and passes all seventeen Linux x86_64 checks, including
 real signal delivery, a pthread attribute buffer-overflow guard, unwinding,
 epoll/eventfd readiness, inotify, UDP batch receive, interface lookup,
 extended attributes, child waiting, contended mutexes, executable discovery,
-APE self-spawning and subprocess environment/output. The
+APE self-spawning, subprocess environment/output and portable RNG dispatch. The
 bridged artifact SHA-256 is
-`8fe78e774aee6ae6d6749cafd21413767b430e6089da34ad889610ed6a8862ad`.
+`18c262db22472cb4436ed5f86b2a7e6f2b84a588f1c1a333cac5c9021a766cf4`.
 See [bridge scope and verification](RUST-ABI.md).
 
 The structure measurements independently report 152 versus
@@ -216,8 +220,8 @@ They are separate from execution tests.
 Generated logs and provenance remain outside version control under `build/`:
 
 - `native-quickjs/build.json`, `native-validation.json`, `relocated-validation.json`
-- `core-module-test.log`
-- `core-module-test-mods.log`, `core-module-additional.json`
+- `history/core-module-test.log`
+- `history/core-module-test-mods.log`, `history/core-module-additional.json`
 - `engine-probe/probe.json`, `linux-verification.json`, `windows-verification.json`
 - `abi-probe/result.json`, `rust-entry-probe/result.json`
 - `rust-entry-probe/direct-result.json`, `rust-entry-probe/rust-bridge/bridge.json`
@@ -225,8 +229,9 @@ Generated logs and provenance remain outside version control under `build/`:
 - `ape-quickjs/rust-bridge/bridge.json`
 - `ape-quickjs/ape-validation.json`, `ape-relocated-validation.json`, `windows-validation.json`
 - `ape-quickjs/platform-validation.json`
+- `capabilities.json`, `windows-audit/`
 
-No release package, cross-platform runtime support, npm/JSR
-resolution, TLS validation, complete upstream conformance or deployment is
-claimed. The engine probe and Rust-entry probe cannot substitute for those
-acceptance gates.
+No release package, cross-platform runtime support, full npm/JSR compatibility,
+certificate-policy conformance, complete upstream conformance or deployment
+is claimed. The [additional capability checks](CAPABILITIES.md) establish
+specific successful registry and HTTPS use cases, not all those acceptance gates.

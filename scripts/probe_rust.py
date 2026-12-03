@@ -37,7 +37,7 @@ def main():
          'c_src/linux_runtime.c', 'c_src/ape_exec.c'])).encode()).hexdigest()[:16]
     target = work / 'target' / identity
     environment = compiler_environment(build_environment(os.environ))
-    environment['DENO_COM_LINK_CONFIG'] = str(config)
+    environment['DONE_COM_LINK_CONFIG'] = str(config)
     environment['CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER'] = str(ROOT / 'scripts/ape_link.py')
     environment['CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS'] = '-C relocation-model=static -C no-redzone=yes'
     command = ['cargo', '+' + pins['deno']['rust'], 'build', '--locked', '--offline',
@@ -55,7 +55,7 @@ def main():
     report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'],
                   artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
-    cases = [([], 'answer'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
+    cases = [([], 'answer'), (['--random'], 'random'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
                              (['--signal-delivery'], 'delivery'), (['--signal-mask'], 'mask'),
                              (['--pthread'], 'attributes')]
     if not options.unbridged:

@@ -1,19 +1,21 @@
-# QuickJS-first deno.com implementation plan
+# QuickJS-first done.com implementation plan
 
 > **Execution:** The user superseded SDD on 2026-12-02: execute directly through the plan, committing verified slices as work progresses. Keep evidence for each completed step.
 
 **Goal:** Build upstream Deno with its QuickJS backend and establish a reproducible path to a Cosmopolitan executable, keeping V8 available as a later backend.
 
-**Architecture:** Retain upstream Deno's CLI, runtime and engine facade. Select QuickJS through upstream Cargo features. Separate a host-native baseline from the Cosmopolitan target; neither a stock Deno binary nor a standalone QuickJS shell counts as deno.com.
+**Architecture:** Retain upstream Deno's CLI, runtime and engine facade. Select QuickJS through upstream Cargo features. Separate a host-native baseline from the Cosmopolitan target; neither a stock Deno binary nor a standalone QuickJS shell counts as done.com.
 
 **Tech stack:** Pinned Deno 2.9.8, Rust, v8x/QuickJS, Cosmopolitan, Python build/test scripts.
 
 **Execution result (2026-12-02):** The native, engine and Linux APE runtime
 milestones are verified. The owner's patched Cosmopolitan release is pinned.
 The full Deno APE passes all seventeen checks on Linux, also from a relocated
-copy with its source hidden. Sixteen Rust ABI/platform diagnostics pass.
+copy with its source hidden. Seventeen Rust ABI/platform diagnostics pass.
 The larger goal of a cross-OS Deno runtime remains incomplete: Windows
-Application Control blocks its startup, and non-Linux adapters still need work.
+Earlier Application Control blocks no longer reproduce for the current
+artifact on either tested path; both reach a Tokio backend failure.
+Non-Linux adapters still need work.
 The same QuickJS engine-probe bytes pass on Linux and in two final Windows
 checks; earlier Windows attempts encountered an intermittent Device Guard gate.
 
@@ -83,7 +85,7 @@ three inotify functions, `if_nametoindex`, `recvmmsg`, `setxattr`, `lsetxattr`,
 loses `SA_RESTART` despite successful direct calls. The Rust-only bridge and
 real Linux backend repair those boundaries. The adapter now emits a real
 APE and preserves the current Linux loader for APE children under WSL.
-[Validation](../../VALIDATION.md) and [porting details](../../PORTING.md)
+[Validation](../VALIDATION.md) and [porting details](../PORTING.md)
 record commands and evidence. The
 patched AWS-LC library passes both normal and injected-failure entropy tests.
 

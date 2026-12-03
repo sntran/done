@@ -16,7 +16,7 @@ SYMBOLS = (
     'pthread_attr_setguardsize', 'pthread_attr_getstack', 'pthread_attr_getstacksize',
     'pthread_attr_getguardsize', 'pthread_attr_setstack', 'pthread_getattr_np',
     'pthread_create',
-    'syscall', '__libc_current_sigrtmax', 'epoll_create1', 'epoll_ctl', 'epoll_wait',
+    'syscall', 'getrandom', '__libc_current_sigrtmax', 'epoll_create1', 'epoll_ctl', 'epoll_wait',
     'eventfd', 'if_nametoindex', 'inotify_add_watch', 'inotify_init1', 'inotify_rm_watch',
     'lsetxattr', 'recvmmsg', 'setxattr', 'waitid',
     'readlink', 'readlinkat',
@@ -33,7 +33,7 @@ def rewrite(path, cache, ar, objcopy):
     if destination.exists():
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    flags = [f'--redefine-sym={name}=deno_rs_{name}' for name in SYMBOLS]
+    flags = [f'--redefine-sym={name}=done_rs_{name}' for name in SYMBOLS]
     # Scan one archive at a time and stream its symbols. Most Rust dependencies
     # do not call these APIs; copying and rebuilding all their members is costly.
     relevant = set()

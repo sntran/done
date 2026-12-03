@@ -35,13 +35,13 @@ class RustBridgeTests(unittest.TestCase):
             subprocess.run(['ar', 'crs', str(archive), str(work / 'rust.rcgu.o'), str(work / 'native.o')], check=True)
             before = archive.read_bytes()
             translated = rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy'))
-            for member, expected in [('rust.rcgu.o', 'deno_rs_sigaction'), ('native.o', 'sigaction')]:
+            for member, expected in [('rust.rcgu.o', 'done_rs_sigaction'), ('native.o', 'sigaction')]:
                 content = subprocess.check_output(['ar', 'p', str(translated), member])
                 obj = work / ('check-' + member)
                 obj.write_bytes(content)
                 symbols = subprocess.check_output(['nm', '-u', str(obj)], text=True).split()
                 self.assertIn(expected, symbols)
-                self.assertNotIn('sigaction' if expected.startswith('deno_') else 'deno_rs_sigaction', symbols)
+                self.assertNotIn('sigaction' if expected.startswith('done_') else 'done_rs_sigaction', symbols)
             self.assertEqual(archive.read_bytes(), before)
             self.assertEqual(rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), translated)
 

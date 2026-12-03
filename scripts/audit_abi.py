@@ -21,11 +21,11 @@ def main():
                     '--manifest-path', str(ROOT / 'tests/abi/Cargo.toml'), '--lib',
                     '--target', 'x86_64-unknown-linux-musl', '--target-dir', str(work / 'target'),
                     '--', '--emit=obj'], check=True, env=environment)
-    objects = list((work / 'target/x86_64-unknown-linux-musl/debug/deps').glob('deno_com_abi_probe-*.o'))
+    objects = list((work / 'target/x86_64-unknown-linux-musl/debug/deps').glob('done_com_abi_probe-*.o'))
     if len(objects) != 1:
         raise ValueError('Expected exactly one Rust ABI probe object')
     subprocess.run([str(toolchain / 'bin/x86_64-unknown-cosmo-objcopy'),
-                    '-O', 'binary', '--only-section=.deno_com_abi', str(objects[0]),
+                    '-O', 'binary', '--only-section=.done_com_abi', str(objects[0]),
                     str(work / 'rust-layout.bin')], check=True, env=environment)
     rust = struct.unpack('<8Q', (work / 'rust-layout.bin').read_bytes())
     executable = work / 'cosmo-layout.com'

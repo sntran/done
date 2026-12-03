@@ -23,7 +23,7 @@ def translate(arguments):
     crt = {'crt1.o', 'Scrt1.o', 'rcrt1.o', 'crti.o', 'crtn.o', 'crtbegin.o', 'crtend.o',
            'crtbeginS.o', 'crtendS.o', 'crtbeginT.o'}
     for argument in arguments:
-        if argument.startswith('--deno-com-inputs='):
+        if argument.startswith('--done-com-inputs='):
             continue
         if argument in replaced or argument in {'-pie', '-static-pie', '-Wl,-Bstatic', '-Wl,-Bdynamic', '-nodefaultlibs'}:
             continue
@@ -49,11 +49,11 @@ def ape_output(arguments):
 
 
 def main():
-    path = Path(os.environ.get('DENO_COM_LINK_CONFIG', ROOT / 'build/ape-quickjs/link-config.json'))
+    path = Path(os.environ.get('DONE_COM_LINK_CONFIG', ROOT / 'build/ape-quickjs/link-config.json'))
     config = json.loads(path.read_text())
     if config.get('inputs_sha256'):
         from bootstrap import sha256
-        marker = '--deno-com-inputs=' + config['inputs_sha256']
+        marker = '--done-com-inputs=' + config['inputs_sha256']
         if marker not in sys.argv[1:]:
             raise ValueError('Rust link inputs differ from the integration configuration')
         if not config.get('link_input_hashes') or any(

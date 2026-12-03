@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Verify version and evaluation of the recorded runtime candidate on Windows."""
 
+import argparse
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from bootstrap import ROOT, sha256
 
@@ -37,6 +39,9 @@ def run_windows(artifact, arguments):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--wsl-share', action='store_true', help='also reproduce execution from the WSL network share')
+    options = parser.parse_args()
     work = ROOT / 'build/ape-quickjs'
     metadata = json.loads((work / 'result.json').read_text())
     artifact = Path(metadata['candidate'])
@@ -48,22 +53,31 @@ def main():
             raise ValueError('Runtime candidate is not an APE')
     if not shutil.which('powershell.exe') or not shutil.which('wslpath'):
         raise ValueError('Windows verification currently requires WSL and PowerShell')
-    copy = work / 'windows-candidate.com'
-    shutil.copy2(artifact, copy)
-    runs = []
-    for arguments, expected in [(['--version'], metadata['runtime_version']['stdout']),
-                                (['eval', 'console.log(6 * 7)'], '42\n')]:
-        run = run_windows(copy, arguments)
-        stdout = run.get('stdout', '').replace('\r\n', '\n')
-        run['passed'] = bool(run.get('started') and not run.get('timed_out') and
-                             run['runner_returncode'] == 0 and run.get('exit') == 0 and stdout == expected)
-        runs.append(run)
-        if not run['passed']:
-            break
-    unchanged = sha256(artifact) == digest and sha256(copy) == digest
+    if options.wsl_share:
+        parent = work
+    else:
+        windows_temp = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive',
+            '-Command', '$env:TEMP'], cwd='/mnt/c/WINDOWS', text=True).strip()
+        parent = Path(subprocess.check_output(['wslpath', '-u', windows_temp], text=True).strip())
+    with tempfile.TemporaryDirectory(prefix='done-com-check-', dir=parent) as temporary:
+        copy = Path(temporary) / 'done.com'
+        shutil.copy2(artifact, copy)
+        runs = []
+        for arguments, expected in [(['--version'], metadata['runtime_version']['stdout']),
+                                    (['eval', 'console.log(6 * 7)'], '42\n')]:
+            run = run_windows(copy, arguments)
+            stdout = (run.get('stdout') or '').replace('\r\n', '\n')
+            run['passed'] = bool(run.get('started') and not run.get('timed_out') and
+                                 run['runner_returncode'] == 0 and run.get('exit') == 0 and stdout == expected)
+            runs.append(run)
+            if not run['passed']:
+                break
+        unchanged = sha256(artifact) == digest and sha256(copy) == digest
     report = dict(platform='windows', artifact_sha256=digest, unchanged=unchanged,
+                  location='wsl-share' if options.wsl_share else 'windows-local',
                   runs=runs, passed=unchanged and len(runs) == 2 and all(x['passed'] for x in runs))
-    (work / 'windows-validation.json').write_text(json.dumps(report, indent=2) + '\n')
+    name = 'windows-share-validation.json' if options.wsl_share else 'windows-validation.json'
+    (work / name).write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return 0 if report['passed'] else 1
 

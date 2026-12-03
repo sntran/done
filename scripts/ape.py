@@ -102,7 +102,7 @@ def main():
     command = ['cargo', '+' + pin['rust'], 'rustc', *selection, '--bin', 'deno', '--target', TARGET,
                '--target-dir', str(target_directory), '--jobs', str(options.jobs),
                '--config', 'profile.dev.debug=0', '--config', 'profile.dev.incremental=false',
-               '--', '-C', 'link-arg=--deno-com-inputs=' + link_identity]
+               '--', '-C', 'link-arg=--done-com-inputs=' + link_identity]
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command)
     if options.dry_run:
         print(json.dumps(plan, indent=2))
@@ -137,7 +137,7 @@ def main():
         # Same CPU permits investigating the snapshot, but its actual validity
         # still needs runtime tests; this bypass is recorded, not hidden.
         'DENO_SKIP_CROSS_BUILD_CHECK': '1',
-        'DENO_COM_LINK_CONFIG': str(work / 'link-config.json'),
+        'DONE_COM_LINK_CONFIG': str(work / 'link-config.json'),
         # AWS-LC's generated Linux assembly can preprocess to empty objects
         # under Cosmopolitan. Its CMake backend supports omitting assembly;
         # use the real portable C crypto implementations for this debug probe.

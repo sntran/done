@@ -16,6 +16,17 @@ struct Guarded<T> {
 fn main() {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        Some("--random") => unsafe {
+            let mut bytes = [0xa5u8; 514];
+            let direct = libc::getrandom(bytes.as_mut_ptr().add(1).cast(), 512, 0);
+            let syscall = libc::syscall(libc::SYS_getrandom, bytes.as_mut_ptr().add(1), 512usize, 4u32);
+            let mut map = std::collections::HashMap::new();
+            map.insert("answer", 42);
+            let passed = direct == 512 && syscall == 512 && bytes[0] == 0xa5 && bytes[513] == 0xa5 &&
+                bytes[1..513].iter().any(|&x| x != 0xa5) && map["answer"] == 42;
+            println!("{{\"kind\":\"rust-entry-probe\",\"random\":{passed}}}");
+            if !passed { std::process::exit(1); }
+        },
         Some("--exec-path") => {
             let executable = std::env::current_exe().unwrap();
             let mut bytes = [0xa5u8; 5];
@@ -55,7 +66,7 @@ fn main() {
                 assert_eq!(result.status.code(), Some(23), "{}", String::from_utf8_lossy(&result.stderr));
                 assert_eq!(result.stdout, b"self-child:two words\n");
             }
-            let copy = std::env::temp_dir().join(format!("deno-com-exec-{}.com", std::process::id()));
+            let copy = std::env::temp_dir().join(format!("done-com-exec-{}.com", std::process::id()));
             std::fs::copy(&executable, &copy).unwrap();
             let result = std::process::Command::new(&copy).arg("--self-noexec").output().unwrap();
             std::fs::remove_file(copy).unwrap();

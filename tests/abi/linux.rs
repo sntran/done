@@ -43,7 +43,7 @@ fn reactor() { unsafe {
 } }
 
 fn directory(case: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("deno-com-{case}-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("done-com-{case}-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     path
 }
@@ -96,7 +96,7 @@ fn xattr() { unsafe {
     let file = path.join("attribute");
     std::fs::write(&file, b"data").unwrap();
     let name = CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
-    let key = c"user.deno_com_probe";
+    let key = c"user.done_com_probe";
     assert_eq!(libc::setxattr(name.as_ptr(), key.as_ptr(), b"first".as_ptr().cast(), 5, 1), 0);
     assert_eq!(libc::lsetxattr(name.as_ptr(), key.as_ptr(), b"next".as_ptr().cast(), 4, 2), 0);
     let mut buffer = [0u8; 16];
@@ -140,8 +140,8 @@ fn contention() {
 fn command() {
     let path = directory("command");
     let output = std::process::Command::new("/bin/sh")
-        .args(["-c", "printf '%s' \"$DENO_COM_PROBE\"; exit 23"])
-        .env_clear().env("DENO_COM_PROBE", "two words")
+        .args(["-c", "printf '%s' \"$DONE_COM_PROBE\"; exit 23"])
+        .env_clear().env("DONE_COM_PROBE", "two words")
         .current_dir(&path).output().unwrap();
     assert_eq!(output.status.code(), Some(23));
     assert_eq!(output.stdout, b"two words");

@@ -7,12 +7,12 @@
 #include <stdlib.h>
 #include "quickjs.h"
 
-_Noreturn void deno_com_probe_host_hook_unavailable(const char *name) {
+_Noreturn void done_com_probe_host_hook_unavailable(const char *name) {
   fprintf(stderr, "engine-probe: unavailable v8x host integration: %s\n", name);
   exit(70);
 }
 
-#define UNAVAILABLE() deno_com_probe_host_hook_unavailable(__func__)
+#define UNAVAILABLE() done_com_probe_host_hook_unavailable(__func__)
 
 void v82jsc_coverage_function(const void *key, const char *function_name,
     const char *filename, const char *source, size_t source_len, int line, int column) {

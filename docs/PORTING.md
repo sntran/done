@@ -6,8 +6,9 @@ The upstream Deno 2.9.8 CLI and runtime build and run with QuickJS on Linux
 x86_64. Both the native build and the actual Cosmopolitan-linked APE pass
 seventeen smoke checks, including from relocated copies with their source
 directories hidden. The same engine-only APE also passes on Windows. The
-Deno APE is blocked before startup by Windows Application Control, and its
-non-Linux runtime adapters remain incomplete. See [validation](VALIDATION.md).
+Deno APE now launches from both the WSL share and a native Windows folder,
+then reaches a Tokio runtime-construction failure; non-Linux adapters remain
+incomplete. See [Windows findings](WINDOWS.md) and [validation](VALIDATION.md).
 
 [upstream.json](../upstream.json) pins Deno commit
 `fe7ed012d92c642fd8e5607ac5a45d517538b5c5`, Rust 1.95.0 and Cosmocc
@@ -112,7 +113,7 @@ The optional glibc `malloc_trim` optimizations are guarded by `target_env =
 The driver records its input pins, compatibility-header hashes, environment,
 dependency graph, compiler logs and result under `build/ape-quickjs/`. Logs
 from previous attempts are preserved with timestamped filenames. The driver
-never promotes an experimental candidate to a distributable `deno.com`.
+never promotes an experimental candidate to a distributable `done.com`.
 
 ### Observed final link failure
 
@@ -144,7 +145,7 @@ now records a successful APE link, version output, passing entropy checks
 and all seventeen passing Deno checks. Full original and translated linker
 arguments remain under `build/ape-quickjs/links/`.
 
-The source-independent verification exports `build/ape-quickjs/deno.com`
+The source-independent verification exports `dist/done.com` and its manifest
 after checking the candidate hash and rerunning the actual suite. The APE
 interpreter is selected explicitly on WSL. Rust executable discovery uses
 Cosmopolitan's program path rather than the external loader's `/proc/self/exe`.
@@ -179,7 +180,7 @@ The direct Rust-entry control demonstrates an actual ABI failure: setting
 and querying `SA_RESTART` both return success, but the Rust caller reads back
 zero flags. The initial bridge passes that case, actual signal delivery,
 full-width signal masks and pthread attribute buffer guards on Linux x86_64.
-Its sixteen diagnostic cases and the Deno smoke suite establish the exercised
+Its seventeen diagnostic cases and the Deno smoke suite establish the exercised
 Linux boundary, not complete libc conformance.
 
 Tokio/Mio compile their Linux reactor for this Rust target. Cosmopolitan
@@ -189,7 +190,8 @@ still required for other OSes.
 Forcing rustix's libc backend removes that crate's inline Linux syscall path;
 it does not translate direct `libc::syscall` uses in Rust std or native
 libraries. The current Linux syscall adapter services Rust's direct syscall
-path only on Linux. The sibling tailwind.com bridge supports a smaller surface
+path only on Linux, except that random generation uses Cosmopolitan's portable
+API on other OSes. The sibling tailwind.com bridge supports a smaller surface
 and intentionally rejects most syscalls, which cannot satisfy Deno's I/O,
 workers, signals and process behavior.
 
@@ -199,8 +201,11 @@ A link is not a supported runtime. Any candidate must run the actual smoke
 suite, then upstream tests for each affected subsystem. No permission check
 may be weakened to obtain a passing result.
 
-The baseline does not establish registry resolution, TLS certificates,
-workers, WebSocket, full filesystem-watcher semantics, FFI, N-API, WebGPU,
+Additional capability checks now establish fresh npm/JSR imports, a basic
+trusted HTTPS request, type checking, tests, formatting, linting and task
+self-execution on Linux; see [current capabilities](CAPABILITIES.md).
+The baseline does not establish full registry compatibility, certificate-policy
+conformance, workers, WebSocket, full filesystem-watcher semantics, FFI, N-API, WebGPU,
 type checking or `deno compile` behavior. Two additional Deno-level Linux
 checks pass for a delivered/removed `SIGUSR1` listener and a `watchFs` create
 event. They do not establish every signal or watcher operation.

@@ -2,7 +2,7 @@
 """Behavior checks against an explicit Deno command, with no remote imports.
 
 Usage: python3 scripts/smoke.py -- deno
-       python3 scripts/smoke.py -- sh /absolute/path/to/deno.com
+       python3 scripts/smoke.py -- sh /absolute/path/to/done.com
 
 Passing on upstream Deno validates the baseline only, not the portable port.
 """
@@ -34,7 +34,7 @@ def main():
     # Resolve local script/binary arguments before changing the working directory.
     command[1:] = [str(Path(a).resolve()) if Path(a).is_file() else a for a in command[1:]]
 
-    with tempfile.TemporaryDirectory(prefix="deno-com-smoke-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="done-com-smoke-") as temporary:
         work = Path(temporary)
         (work / "fixture.txt").write_text("fixture\n")
         (work / "dependency.ts").write_text("export const double = (n: number): number => n * 2;\n")
@@ -46,7 +46,7 @@ def main():
         # No inherited DENO_* switches, cache, or project configuration.
         env = {k: v for k, v in os.environ.items() if not k.startswith("DENO_")}
         env.update(DENO_DIR=str(work / "cache"), DENO_NO_UPDATE_CHECK="1", NO_COLOR="1",
-                   DENO_COM_TEST_VALUE="allowed")
+                   DONE_COM_TEST_VALUE="allowed")
 
         def execute(args):
             return subprocess.run(command + args, cwd=work, env=env,
@@ -82,8 +82,8 @@ def main():
         case("file access granted", "console.log((await Deno.readTextFile('fixture.txt')).trim());", "fixture\n", ["--allow-read=fixture.txt"])
         case("write access denied", "try { Deno.writeTextFileSync('output.txt', 'bad'); throw Error('permission bypass'); }" + denial, "denied\n")
         case("file write and read", "await Deno.writeTextFile('output.txt', 'written'); console.log(await Deno.readTextFile('output.txt'));", "written\n", ["--allow-write=output.txt", "--allow-read=output.txt"])
-        case("environment denied", "try { Deno.env.get('DENO_COM_TEST_VALUE'); throw Error('permission bypass'); }" + denial, "denied\n")
-        case("environment granted", "console.log(Deno.env.get('DENO_COM_TEST_VALUE'));", "allowed\n", ["--allow-env=DENO_COM_TEST_VALUE"])
+        case("environment denied", "try { Deno.env.get('DONE_COM_TEST_VALUE'); throw Error('permission bypass'); }" + denial, "denied\n")
+        case("environment granted", "console.log(Deno.env.get('DONE_COM_TEST_VALUE'));", "allowed\n", ["--allow-env=DONE_COM_TEST_VALUE"])
         case("network denied", "try { Deno.listen({hostname:'127.0.0.1',port:0}); throw Error('permission bypass'); }" + denial, "denied\n")
         case("HTTP server and fetch", """
           const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} },
@@ -119,7 +119,7 @@ def main():
           console.log(instance.exports.answer());
         """, "42\n")
         case("exit status", "Deno.exit(23);", "", status=23)
-        case("uncaught exception", "throw new Error('deno-com-expected-error');", "", status=1)
+        case("uncaught exception", "throw new Error('done-com-expected-error');", "", status=1)
 
         print(f"1..{len(cases)}")
         failures = 0
@@ -129,7 +129,7 @@ def main():
                                         capture_output=True, text=True, timeout=options.timeout)
                 good = result.returncode == status and result.stdout == expected
                 if name == "uncaught exception":
-                    good = good and "deno-com-expected-error" in result.stderr
+                    good = good and "done-com-expected-error" in result.stderr
                 details = {"status": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
             except subprocess.TimeoutExpired:
                 good, details = False, {"error": f"timeout after {options.timeout}s"}

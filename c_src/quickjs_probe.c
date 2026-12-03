@@ -6,11 +6,11 @@
 #include <string.h>
 #include "quickjs.h"
 
-_Noreturn void deno_com_probe_host_hook_unavailable(const char *name);
+_Noreturn void done_com_probe_host_hook_unavailable(const char *name);
 
 int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--test-unsupported-hook") == 0)
-    deno_com_probe_host_hook_unavailable("self-test");
+    done_com_probe_host_hook_unavailable("self-test");
   if (argc != 1) return 2;
   JSRuntime *runtime = JS_NewRuntime();
   if (!runtime) return 1;

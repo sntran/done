@@ -7,7 +7,7 @@ Rust's 56-byte allocation. It preserves Rust's generated entry point and
 normal standard-library initialization.
 
 The [link integration](../scripts/rust_bridge.py) copies Rust objects and
-rewrites a specific list of libc symbols to `deno_rs_` names. Within mixed
+rewrites a specific list of libc symbols to `done_rs_` names. Within mixed
 archives, it rewrites only `.rcgu.o` members, preserving native C objects and
 Rust metadata. It does not modify Cargo's archives or the Rust sysroot.
 The cache key includes source bytes, the symbol list and adapter code.
@@ -26,7 +26,8 @@ The [Linux bring-up backend](../c_src/linux_runtime.c) supplies the thirteen
 previously missing public APIs through Rust-specific entry points calling
 the real Linux kernel. It also routes Rust std's raw syscalls, including
 contended futex waits. The backend checks `IsLinux()` before issuing any
-kernel call and returns `ENOSYS` elsewhere. It establishes Linux runtime
+kernel call and returns `ENOSYS` elsewhere, except for random generation,
+which routes through Cosmopolitan's portable RNG on other OSes. It establishes Linux runtime
 bring-up, not portable epoll, inotify or process support.
 
 ## Verification
@@ -37,11 +38,12 @@ make probe-rust
 python3 scripts/probe_rust.py --unbridged
 ```
 
-Sixteen bridged checks pass on Linux x86_64 with the patched toolchain:
+Seventeen bridged checks pass on Linux x86_64 with the patched toolchain:
 
 | Check | Bridged | Direct ABI control |
 | --- | --- | --- |
 | Normal Rust entry returns 42 | Pass | Pass |
+| Guarded random fills through libc and syscall paths, plus HashMap seeding | Pass | Direct control is historical |
 | Executable discovery identifies the loaded APE, with readlink truncation guards | Pass | Fail |
 | APE self-spawn through both spawn paths, argv and execute-permission checks | Pass | Not linked in control |
 | Thread spawn/join returns 42 | Pass | Pass |

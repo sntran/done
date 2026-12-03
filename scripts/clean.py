@@ -13,6 +13,9 @@ def obsolete(root):
     build = root / 'build'
     pin = json.loads((root / 'upstream.json').read_text())['cosmocc']['version']
     paths = [build / name for name in ['fork-audit', 'auditor', 'native-relocation', 'upstream']]
+    # Old experimental exports predate the single deliverable under dist/.
+    paths += [build / 'ape-quickjs' / name for name in
+              ['deno.com', 'done.com', 'deno-linux-bringup.com', 'windows-candidate.com']]
     paths += [p for p in (build / 'toolchains').glob('cosmocc-*') if p.name != 'cosmocc-' + pin]
     paths += [p for p in (build / 'downloads').glob('cosmocc-*.zip') if p.name != 'cosmocc-' + pin + '.zip']
     for profile in ['ape-quickjs', 'rust-entry-probe']:

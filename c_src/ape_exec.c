@@ -70,29 +70,29 @@ static void interpreter_arguments(char **out, char *loader, const char *path, ch
     interpreter_arguments(arguments, loader, path, argv); \
   }
 
-int deno_rs_execve(const char *path, char *const argv[], char *const envp[]) {
+int done_rs_execve(const char *path, char *const argv[], char *const envp[]) {
   PREPARE_INTERPRETER(path, argv, 0, -1);
   return execve(selected ? loader : path, selected ? arguments : argv, envp);
 }
 
-int deno_rs_execvp(const char *path, char *const argv[]) {
+int done_rs_execvp(const char *path, char *const argv[]) {
   PREPARE_INTERPRETER(path, argv, 1, -1);
   return selected ? execve(loader, arguments, environ) : execvp(path, argv);
 }
 
-int deno_rs_execvpe(const char *path, char *const argv[], char *const envp[]) {
+int done_rs_execvpe(const char *path, char *const argv[], char *const envp[]) {
   PREPARE_INTERPRETER(path, argv, 1, -1);
   return selected ? execve(loader, arguments, envp) : execvpe(path, argv, envp);
 }
 
-int deno_rs_posix_spawn(int *pid, const char *path, const posix_spawn_file_actions_t *actions,
+int done_rs_posix_spawn(int *pid, const char *path, const posix_spawn_file_actions_t *actions,
                         const posix_spawnattr_t *attributes, char *const argv[], char *const envp[]) {
   PREPARE_INTERPRETER(path, argv, 1, errno);
   return posix_spawn(pid, selected ? loader : path, actions, attributes,
                      selected ? arguments : argv, envp);
 }
 
-int deno_rs_posix_spawnp(int *pid, const char *path, const posix_spawn_file_actions_t *actions,
+int done_rs_posix_spawnp(int *pid, const char *path, const posix_spawn_file_actions_t *actions,
                          const posix_spawnattr_t *attributes, char *const argv[], char *const envp[]) {
   PREPARE_INTERPRETER(path, argv, 1, errno);
   return selected ? posix_spawn(pid, loader, actions, attributes, arguments, envp) :
