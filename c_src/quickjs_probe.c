@@ -6,11 +6,7 @@
 #include <string.h>
 #include "quickjs.h"
 
-_Noreturn void done_com_probe_host_hook_unavailable(const char *name);
-
 int main(int argc, char **argv) {
-  if (argc == 2 && strcmp(argv[1], "--test-unsupported-hook") == 0)
-    done_com_probe_host_hook_unavailable("self-test");
   if (argc != 1) return 2;
   JSRuntime *runtime = JS_NewRuntime();
   if (!runtime) return 1;
@@ -52,7 +48,7 @@ int main(int argc, char **argv) {
   JS_RunGC(runtime);
   JS_ComputeMemoryUsage(runtime, &after);
   if (garbage.obj_count <= before.obj_count || after.obj_count != before.obj_count) goto cleanup;
-  printf("{\"kind\":\"engine-probe\",\"engine\":\"quickjs-ng\",\"evaluation\":42,"
+  printf("{\"kind\":\"engine-probe\",\"engine\":\"quickjs\",\"evaluation\":42,"
          "\"exceptions\":true,\"gc\":true,\"os\":\"%s\"}\n",
          IsWindows() ? "windows" : IsLinux() ? "linux" : "unverified");
   status = 0;

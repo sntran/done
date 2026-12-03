@@ -1,5 +1,10 @@
 # done.com — dOne
 
+**Engine migration:** Official Bellard QuickJS is required. `make probe
+verify-probe` builds and tests the unmodified, pinned official engine. The
+full Deno results below describe the earlier QuickJS-ng experiment; migrating
+the Deno facade and snapshots to official QuickJS is still in progress.
+
 **dOne**, read as **The One**, packages upstream Deno with QuickJS in an
 [Actually Portable Executable](https://justine.lol/ape.html), using
 [sntran's patched Cosmopolitan](https://github.com/sntran/cosmopolitan). It
@@ -57,7 +62,7 @@ Additional checks:
 make test                    # build and archive-boundary contracts
 make probe-rust              # Rust ABI/platform diagnostics
 make audit-abi               # reports differences; not an ABI pass
-make probe verify-probe      # independent QuickJS engine probe
+make probe verify-probe      # unmodified official QuickJS engine probe
 make native verify-native    # host-native QuickJS Deno baseline
 ```
 

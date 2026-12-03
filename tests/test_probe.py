@@ -24,6 +24,10 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(plan['kind'], 'engine-probe')
         self.assertEqual(Path(plan['artifact']).name, 'quickjs-engine-probe.com')
         self.assertEqual(plan['architecture'], 'x86_64')
+        self.assertEqual(plan['engine'], 'quickjs')
+        self.assertEqual(plan['engine_pin']['distribution'], 'official')
+        self.assertEqual(plan['engine_pin']['url'],
+                         'https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz')
 
     def test_compiler_environment_cannot_select_external_cosmopolitan_inputs(self):
         path = ROOT / 'scripts/bootstrap.py'
