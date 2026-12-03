@@ -1,0 +1,771 @@
+--- a/build.rs
++++ b/build.rs
+@@ -38,7 +38,7 @@
+   }
+ }
+ 
+-fn emit_quickjs_cache_tag(manifest_dir: &Path) {
++fn emit_quickjs_cache_tag(_manifest_dir: &Path) {
+   const PRIME: u64 = 0x0000_0100_0000_01B3;
+   const SOURCES: &[&str] = &[
+     "quickjs.c",
+@@ -55,7 +55,7 @@
+     "dtoa.h",
+   ];
+ 
+-  let quickjs_dir = manifest_dir.join("vendor/quickjs-ng");
++  let quickjs_dir = PathBuf::from(env::var_os("DONE_QUICKJS_SOURCE_DIR").expect("DONE_QUICKJS_SOURCE_DIR must point to verified official QuickJS"));
+   let mut hash = 0xcbf2_9ce4_8422_2325u64;
+   for relative in SOURCES {
+     let path = quickjs_dir.join(relative);
+@@ -63,6 +63,13 @@
+       continue;
+     };
+     for byte in relative.bytes().chain(bytes) {
++      hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
++    }
++    println!("cargo:rerun-if-changed={}", path.display());
++  }
++  for path in [PathBuf::from(env::var_os("DONE_QUICKJS_ADAPTER_SOURCE").unwrap()),
++               PathBuf::from(env::var_os("DONE_QUICKJS_ADAPTER_SOURCE").unwrap()).with_file_name("hooks.h")] {
++    for byte in std::fs::read(&path).expect("official adapter source missing") {
+       hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
+     }
+     println!("cargo:rerun-if-changed={}", path.display());
+@@ -164,13 +171,9 @@
+ 
+   // --- QuickJS-ng backend: compile + statically link the vendored sources ---
+   if env::var_os("CARGO_FEATURE_LINK_QUICKJS").is_some() {
+-    // Init the pinned quickjs-ng + WAMR submodules and apply our patches
+-    // (idempotent). Skipped when both engines are driven from prebuilt trees.
+-    if env::var_os("QUICKJS_NG_LIB_DIR").is_none()
+-      || env::var_os("WAMR_LIB_DIR").is_none()
+-    {
+-      setup_vendor(&manifest_dir, "quickjs");
+-    }
++    // The facade requires the checked Bellard source. Never select the NG engine.
++    println!("cargo:rerun-if-env-changed=DONE_QUICKJS_SOURCE_DIR");
++    println!("cargo:rerun-if-env-changed=DONE_QUICKJS_ADAPTER_SOURCE");
+     emit_quickjs_cache_tag(&manifest_dir);
+     build_quickjs(&manifest_dir);
+     // WebAssembly engine: build the vendored WAMR (interpreter-only) static
+@@ -825,63 +828,27 @@
+ }
+ 
+ #[allow(dead_code)]
+-fn build_quickjs(manifest_dir: &std::path::Path) {
+-  // Honor a prebuilt tree first.
+-  if let Some(dir) = env::var_os("QUICKJS_NG_LIB_DIR") {
+-    println!(
+-      "cargo:rustc-link-search=native={}",
+-      PathBuf::from(dir).display()
+-    );
+-    println!("cargo:rustc-link-lib=static=quickjs");
+-    return;
+-  }
+-  let qjs = manifest_dir.join("vendor/quickjs-ng");
+-  let quickjs_c = qjs.join("quickjs.c");
+-  let quickjs_src =
+-    std::fs::read_to_string(&quickjs_c).expect("failed to read quickjs.c");
+-  assert!(
+-    quickjs_src.contains("v82jsc_global_var_obj"),
+-    "QuickJS patch series is missing quickjs-17-global-lexicals.patch"
+-  );
+-  // The four core sources matching upstream CMake `qjs_sources`.
+-  let sources = [
+-    "quickjs.c",
+-    "libregexp.c",
+-    "libunicode.c",
+-    "cutils.c",
+-    "dtoa.c",
+-  ];
++fn build_quickjs(_manifest_dir: &std::path::Path) {
++  let qjs = PathBuf::from(env::var_os("DONE_QUICKJS_SOURCE_DIR")
++    .expect("DONE_QUICKJS_SOURCE_DIR must point to verified official QuickJS"));
++  let adapter = PathBuf::from(env::var_os("DONE_QUICKJS_ADAPTER_SOURCE")
++    .expect("DONE_QUICKJS_ADAPTER_SOURCE must point to the official ABI adapter"));
+   let mut build = cc::Build::new();
+-  build.include(&qjs);
+-  for s in sources {
+-    let p = qjs.join(s);
+-    if p.exists() {
+-      build.file(p);
+-    }
+-  }
+-  build
+-    .define("_GNU_SOURCE", None)
+-    // Real QuickJS ships with NDEBUG; it also drops the JS_FreeRuntime
+-    // gc_obj_list assert so a (temporary) refcount leak doesn't abort.
+-    .define("NDEBUG", None)
++  build.include(&qjs).file(&adapter);
++  for name in ["libregexp.c", "libunicode.c", "cutils.c", "dtoa.c"] {
++    build.file(qjs.join(name));
++  }
++  build.define("_GNU_SOURCE", None)
++    .define("CONFIG_VERSION", "\"2026-06-04\"")
++    .flag_if_supported("-std=gnu11")
++    .flag_if_supported("-fwrapv")
+     .flag_if_supported("-Wno-implicit-fallthrough")
+     .flag_if_supported("-Wno-sign-compare")
+     .flag_if_supported("-Wno-unused-parameter")
+     .flag_if_supported("-Wno-unused-but-set-variable")
+     .flag_if_supported("-Wno-unused-variable")
+-    // Match quickjs-ng's CMake Release configuration.
+     .opt_level(3);
+-  // Mirror upstream quickjs-ng's Windows/MSVC CMake configuration: C11 with
+-  // the (still "experimental") MSVC C11 atomics, and lean windows.h.
+-  if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+-    build
+-      .define("WIN32_LEAN_AND_MEAN", None)
+-      .define("_WIN32_WINNT", "0x0601")
+-      .define("_CRT_SECURE_NO_WARNINGS", None)
+-      .define("_CRT_NONSTDC_NO_DEPRECATE", None)
+-      .flag_if_supported("/std:c11")
+-      .flag_if_supported("/experimental:c11atomics");
+-  }
+   build.compile("quickjs");
+   println!("cargo:rerun-if-changed={}", qjs.display());
+-}
++  println!("cargo:rerun-if-changed={}", adapter.display());
++}
+--- a/src/quickjs/arraybuffer.rs
++++ b/src/quickjs/arraybuffer.rs
+@@ -117,6 +117,7 @@
+ >;
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_NewArrayBuffer"]
+   fn JS_NewArrayBuffer(
+     ctx: *mut JSContext,
+     buf: *mut u8,
+@@ -151,7 +152,9 @@
+     pbyte_length: *mut usize,
+     pbytes_per_element: *mut usize,
+   ) -> JSValue;
++  #[link_name = "done_qjs_JS_GetTypedArrayType"]
+   fn JS_GetTypedArrayType(obj: JSValue) -> i32;
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+ }
+ 
+--- a/src/quickjs/core.rs
++++ b/src/quickjs/core.rs
+@@ -55,6 +55,7 @@
+ pub(crate) type WeakCallback = unsafe extern "C" fn(*const c_void);
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_v82jsc_snapshot_capture_intrinsics"]
+   fn v82jsc_snapshot_capture_intrinsics(ctx: *mut JSContext, registry: JSValue);
+   fn JS_DefinePropertyValueStr(
+     ctx: *mut JSContext,
+@@ -1412,7 +1413,10 @@
+   isolate: *mut RealIsolate,
+   ctx: *mut JSContext,
+ ) {
+-  install_default_globals_inner(isolate, ctx, true, true);
++  // The official backend boots from embedded sources. Intrinsic graph
++  // collection belongs to snapshot creation and is unsupported there.
++  let capture_intrinsics = !isolate.is_null() && iso_state(isolate).is_snapshot_creator;
++  install_default_globals_inner(isolate, ctx, true, capture_intrinsics);
+ }
+ 
+ fn install_snapshot_restore_prerequisites(
+--- a/src/quickjs/function.rs
++++ b/src/quickjs/function.rs
+@@ -46,6 +46,7 @@
+ 
+ unsafe extern "C" {
+ 
++  #[link_name = "done_qjs_JS_NewClassID"]
+   fn JS_NewClassID(rt: *mut JSRuntime, pclass_id: *mut JSClassID) -> JSClassID;
+   fn JS_NewClass(
+     rt: *mut JSRuntime,
+@@ -63,6 +64,7 @@
+   ) -> c_int;
+   fn JS_GetPrototype(ctx: *mut JSContext, obj: JSValue) -> JSValue;
+   fn JS_PreventExtensions(ctx: *mut JSContext, obj: JSValue) -> c_int;
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+ 
+   fn JS_DefinePropertyValueStr(
+@@ -75,6 +77,7 @@
+ 
+   fn JS_ValueToAtom(ctx: *mut JSContext, val: JSValue) -> JSAtom;
+   fn JS_DupAtom(ctx: *mut JSContext, v: JSAtom) -> JSAtom;
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+@@ -108,6 +111,7 @@
+     tab: *mut JSPropertyEnum,
+     len: u32,
+   );
++  #[link_name = "done_qjs_JS_GetLength"]
+   fn JS_GetLength(ctx: *mut JSContext, obj: JSValue, pres: *mut i64) -> c_int;
+   fn JS_AtomToCStringLen(
+     ctx: *mut JSContext,
+@@ -187,6 +191,10 @@
+       flags: c_int,
+     ) -> c_int,
+   >,
++  get_prototype: *const c_void,
++  set_prototype: *const c_void,
++  is_extensible: *const c_void,
++  prevent_extensions: *const c_void,
+ }
+ 
+ #[repr(C)]
+@@ -345,7 +353,7 @@
+ const JS_PROP_HAS_GET_QJS: c_int = 1 << 11;
+ const JS_PROP_HAS_SET_QJS: c_int = 1 << 12;
+ const JS_PROP_HAS_VALUE_QJS: c_int = 1 << 13;
+-const JS_PROP_NO_EXOTIC_QJS: c_int = 1 << 17;
++const JS_PROP_NO_EXOTIC_QJS: c_int = 1 << 16;
+ 
+ struct DispatchEntry {
+   callback: FunctionCallback,
+@@ -2131,6 +2139,8 @@
+   }
+ }
+ 
++unsafe impl Sync for JSClassExoticMethods {}
++
+ static NAMED_HANDLER_EXOTIC: JSClassExoticMethods = JSClassExoticMethods {
+   get_own_property: Some(named_handler_get_own_property),
+   get_own_property_names: Some(named_handler_get_own_property_names),
+@@ -2139,6 +2149,10 @@
+   has_property: None,
+   get_property: Some(named_handler_get_property),
+   set_property: Some(named_handler_set_property),
++  get_prototype: ptr::null(),
++  set_prototype: ptr::null(),
++  is_extensible: ptr::null(),
++  prevent_extensions: ptr::null(),
+ };
+ 
+ unsafe fn throw_termination_exception(ctx: *mut JSContext) -> JSValue {
+@@ -2641,6 +2655,7 @@
+ }
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_ToBigUint64"]
+   fn JS_ToBigUint64(ctx: *mut JSContext, pres: *mut u64, val: JSValue)
+   -> c_int;
+ }
+--- a/src/quickjs/inspector.rs
++++ b/src/quickjs/inspector.rs
+@@ -548,6 +548,7 @@
+     val: JSValue,
+     flags: std::ffi::c_int,
+   ) -> std::ffi::c_int;
++  #[link_name = "done_qjs_JS_TriggerInterrupt"]
+   fn JS_TriggerInterrupt(ctx: *mut JSContext);
+ }
+ 
+--- a/src/quickjs/isolate.rs
++++ b/src/quickjs/isolate.rs
+@@ -16,6 +16,7 @@
+ use std::sync::atomic::Ordering;
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_v82jsc_ensure_error_backtrace"]
+   fn v82jsc_ensure_error_backtrace(ctx: *mut JSContext, error: JSValue);
+ }
+ 
+@@ -652,6 +653,7 @@
+ }
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_SetPromiseHook"]
+   fn JS_SetPromiseHook(
+     rt: *mut JSRuntime,
+     hook: Option<
+@@ -665,6 +667,7 @@
+     >,
+     opaque: *mut c_void,
+   );
++  #[link_name = "done_qjs_JS_SetJobContextHooks"]
+   fn JS_SetJobContextHooks(
+     rt: *mut JSRuntime,
+     capture: Option<
+--- a/src/quickjs/misc.rs
++++ b/src/quickjs/misc.rs
+@@ -80,6 +80,7 @@
+ const HEAP_SNAPSHOT_ARRAY_SAMPLE: u32 = 64;
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_v82jsc_clear_error_backtrace"]
+   fn v82jsc_clear_error_backtrace(ctx: *mut JSContext, error: JSValue);
+   fn JS_GetOwnPropertyNames(
+     ctx: *mut JSContext,
+@@ -88,6 +89,7 @@
+     obj: JSValue,
+     flags: c_int,
+   ) -> c_int;
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+@@ -2120,6 +2122,7 @@
+ }
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+ }
+ 
+--- a/src/quickjs/mod.rs
++++ b/src/quickjs/mod.rs
+@@ -45,7 +45,9 @@
+   static HANDLED_REJECTIONS: AtomicUsize = AtomicUsize::new(0);
+ 
+   unsafe extern "C" {
++    #[link_name = "done_qjs_v82jsc_clear_error_backtrace"]
+     fn v82jsc_clear_error_backtrace(ctx: *mut JSContext, error: JSValue);
++    #[link_name = "done_qjs_v82jsc_ensure_error_backtrace"]
+     fn v82jsc_ensure_error_backtrace(ctx: *mut JSContext, error: JSValue);
+   }
+ 
+@@ -1713,6 +1715,22 @@
+     }
+     rv.set_bool(true);
+     v8::Intercepted::kYes
++  }
++
++  #[test]
++  fn official_source_bootstrap_context_evaluates() {
++    let platform = v8::new_default_platform(0, false).make_shared();
++    v8::V8::initialize_platform(platform);
++    v8::V8::initialize();
++    let isolate = &mut v8::Isolate::new(Default::default());
++    let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++    let scope = &mut scope.init();
++    let context = v8::Context::new(scope, Default::default());
++    let scope = &mut v8::ContextScope::new(scope, context);
++    let code = v8::String::new(scope, "1 + 1").unwrap();
++    let script = v8::Script::compile(scope, code, None).unwrap();
++    let result = script.run(scope).unwrap();
++    assert_eq!(result.to_rust_string_lossy(scope), "2");
+   }
+ 
+   #[test]
+--- a/src/quickjs/module.rs
++++ b/src/quickjs/module.rs
+@@ -63,6 +63,7 @@
+ use crate::support::{MaybeBool, int};
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+@@ -76,7 +77,9 @@
+     flags: int,
+   ) -> int;
+   fn JS_PreventExtensions(ctx: *mut JSContext, obj: JSValue) -> int;
++  #[link_name = "done_qjs_v82jsc_link_module"]
+   fn v82jsc_link_module(ctx: *mut JSContext, module: *mut JSModuleDef) -> int;
++  #[link_name = "done_qjs_v82jsc_set_module_error_backtrace"]
+   fn v82jsc_set_module_error_backtrace(
+     ctx: *mut JSContext,
+     error: JSValue,
+@@ -84,6 +87,7 @@
+     line: int,
+     column: int,
+   );
++  #[link_name = "done_qjs_v82jsc_module_stalled_location"]
+   fn v82jsc_module_stalled_location(
+     module: *mut JSModuleDef,
+     line: *mut int,
+@@ -106,6 +110,7 @@
+ const BC_MAGIC: u32 = 0x5142_4306;
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_v82jsc_mark_skip_next_async_frame"]
+   fn v82jsc_mark_skip_next_async_frame(
+     ctx: *mut JSContext,
+     error: JSValue,
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -30,6 +30,7 @@
+ 
+ unsafe extern "C" {
+   fn JS_ValueToAtom(ctx: *mut JSContext, val: JSValue) -> JSAtom;
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+@@ -42,6 +43,7 @@
+     prop: JSAtom,
+   ) -> c_int;
+   fn JS_GetPrototype(ctx: *mut JSContext, obj: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_SetProperty"]
+   fn JS_SetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+@@ -60,8 +62,10 @@
+     obj: JSValue,
+     proto_val: JSValue,
+   ) -> c_int;
++  #[link_name = "done_qjs_JS_GetLength"]
+   fn JS_GetLength(ctx: *mut JSContext, obj: JSValue, pres: *mut i64) -> c_int;
+   fn JS_ToBool(ctx: *mut JSContext, val: JSValue) -> c_int;
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+   fn JS_GetOwnPropertyNames(
+     ctx: *mut JSContext,
+--- a/src/quickjs/primitive.rs
++++ b/src/quickjs/primitive.rs
+@@ -14,12 +14,14 @@
+ use std::ptr;
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+   fn JS_ToBigInt64(
+     ctx: *mut JSContext,
+     pres: *mut i64,
+     val: JSValue,
+   ) -> std::os::raw::c_int;
++  #[link_name = "done_qjs_JS_ToBigUint64"]
+   fn JS_ToBigUint64(
+     ctx: *mut JSContext,
+     pres: *mut u64,
+--- a/src/quickjs/quickjs_sys.rs
++++ b/src/quickjs/quickjs_sys.rs
+@@ -304,32 +304,43 @@
+ );
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_GetVersion"]
+   pub fn JS_GetVersion() -> *const std::os::raw::c_char;
+   pub fn JS_NewRuntime() -> *mut JSRuntime;
+   pub fn JS_FreeRuntime(rt: *mut JSRuntime);
+   pub fn JS_SetRuntimeOpaque(rt: *mut JSRuntime, opaque: *mut c_void);
+   pub fn JS_GetRuntimeOpaque(rt: *mut JSRuntime) -> *mut c_void;
+   pub fn JS_SetMemoryLimit(rt: *mut JSRuntime, limit: usize);
++  #[link_name = "done_qjs_JS_SetMemoryLimitHandler"]
+   pub fn JS_SetMemoryLimitHandler(
+     rt: *mut JSRuntime,
+     handler: Option<JSMemoryLimitHandler>,
+     opaque: *mut c_void,
+   );
+   pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: usize);
++  #[link_name = "done_qjs_JS_SetCanBlock"]
+   pub fn JS_SetCanBlock(rt: *mut JSRuntime, can_block: bool);
+   pub fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, usage: *mut JSMemoryUsage);
++  #[link_name = "done_qjs_JS_SetSharedArrayBufferFunctions"]
+   pub fn JS_SetSharedArrayBufferFunctions(
+     rt: *mut JSRuntime,
+     sf: *const JSSharedArrayBufferFunctions,
+   );
++  #[link_name = "done_qjs_v82jsc_malloc_size"]
+   pub fn v82jsc_malloc_size(rt: *mut JSRuntime) -> usize;
++  #[link_name = "done_qjs_JS_GetGCThreshold"]
+   pub fn JS_GetGCThreshold(rt: *mut JSRuntime) -> usize;
+   pub fn JS_SetGCThreshold(rt: *mut JSRuntime, gc_threshold: usize);
+   pub fn JS_RunGC(rt: *mut JSRuntime);
++  #[link_name = "done_qjs_JS_ClearKeptObjects"]
+   pub fn JS_ClearKeptObjects(rt: *mut JSRuntime);
++  #[link_name = "done_qjs_v82jsc_new_weak_ref"]
+   pub fn v82jsc_new_weak_ref(ctx: *mut JSContext, target: JSValue) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_weak_ref_is_live"]
+   pub fn v82jsc_weak_ref_is_live(weak_ref: JSValue) -> bool;
++  #[link_name = "done_qjs_v82jsc_weak_ref_target"]
+   pub fn v82jsc_weak_ref_target(weak_ref: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_IsJobPending"]
+   pub fn JS_IsJobPending(rt: *mut JSRuntime) -> bool;
+   pub fn JS_ExecutePendingJob(
+     rt: *mut JSRuntime,
+@@ -345,18 +356,22 @@
+     cb: Option<JSInterruptHandler>,
+     opaque: *mut c_void,
+   );
++  #[link_name = "done_qjs_JS_VisitStackFrames"]
+   pub fn JS_VisitStackFrames(
+     rt: *mut JSRuntime,
+     visitor: Option<JSStackFrameVisitor>,
+     opaque: *mut c_void,
+   );
++  #[link_name = "done_qjs_JS_SetPreciseCoverageEnabled"]
+   pub fn JS_SetPreciseCoverageEnabled(ctx: *mut JSContext, enabled: bool);
+ 
+   // Marks an error value (must be a pending exception) so `try`/`catch` cannot
+   // catch it — the same property QuickJS gives its own interrupt exception. Used
+   // when we synthesize a termination exception from a native callback boundary.
++  #[link_name = "done_qjs_JS_SetUncatchableError"]
+   pub fn JS_SetUncatchableError(ctx: *mut JSContext, val: JSValue);
+ 
++  #[link_name = "done_qjs_JS_NewContext"]
+   pub fn JS_NewContext(rt: *mut JSRuntime) -> *mut JSContext;
+   pub fn JS_NewContextRaw(rt: *mut JSRuntime) -> *mut JSContext;
+   pub fn JS_FreeContext(ctx: *mut JSContext);
+@@ -365,9 +380,13 @@
+   pub fn JS_GetContextOpaque(ctx: *mut JSContext) -> *mut c_void;
+   pub fn JS_GetGlobalObject(ctx: *mut JSContext) -> JSValue;
+ 
++  #[link_name = "done_qjs_JS_FreeValue"]
+   pub fn JS_FreeValue(ctx: *mut JSContext, v: JSValue);
++  #[link_name = "done_qjs_JS_FreeValueRT"]
+   pub fn JS_FreeValueRT(rt: *mut JSRuntime, v: JSValue);
++  #[link_name = "done_qjs_JS_DupValue"]
+   pub fn JS_DupValue(ctx: *mut JSContext, v: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_DupValueRT"]
+   pub fn JS_DupValueRT(rt: *mut JSRuntime, v: JSValue) -> JSValue;
+ 
+   pub fn JS_NewStringLen(
+@@ -376,6 +395,7 @@
+     len: usize,
+   ) -> JSValue;
+   pub fn JS_NewAtomString(ctx: *mut JSContext, str: *const c_char) -> JSValue;
++  #[link_name = "done_qjs_JS_NewSymbol"]
+   pub fn JS_NewSymbol(
+     ctx: *mut JSContext,
+     description: *const c_char,
+@@ -395,6 +415,7 @@
+   pub fn JS_ToFloat64(ctx: *mut JSContext, pres: *mut f64, v: JSValue)
+   -> c_int;
+ 
++  #[link_name = "done_qjs_JS_ToCStringLen2"]
+   pub fn JS_ToCStringLen2(
+     ctx: *mut JSContext,
+     plen: *mut usize,
+@@ -407,6 +428,7 @@
+   pub fn JS_NewObjectClass(ctx: *mut JSContext, class_id: c_int) -> JSValue;
+   pub fn JS_NewArray(ctx: *mut JSContext) -> JSValue;
+ 
++  #[link_name = "done_qjs_JS_NewArrayBuffer"]
+   pub fn JS_NewArrayBuffer(
+     ctx: *mut JSContext,
+     buf: *mut u8,
+@@ -437,9 +459,13 @@
+     pbytes_per_element: *mut usize,
+   ) -> JSValue;
+ 
++  #[link_name = "done_qjs_JS_IsArray"]
+   pub fn JS_IsArray(v: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_IsRegExp"]
+   pub fn JS_IsRegExp(v: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_IsFunction"]
+   pub fn JS_IsFunction(ctx: *mut JSContext, v: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_IsConstructor"]
+   pub fn JS_IsConstructor(ctx: *mut JSContext, v: JSValue) -> bool;
+   pub fn JS_GetPropertyStr(
+     ctx: *mut JSContext,
+@@ -531,12 +557,14 @@
+     eval_flags: c_int,
+   ) -> JSValue;
+   pub fn JS_EvalFunction(ctx: *mut JSContext, fun_obj: JSValue) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_eval_no_side_effect"]
+   pub fn v82jsc_eval_no_side_effect(
+     ctx: *mut JSContext,
+     input: *const c_char,
+     input_len: usize,
+     filename: *const c_char,
+   ) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_eval_repl"]
+   pub fn v82jsc_eval_repl(
+     ctx: *mut JSContext,
+     input: *const c_char,
+@@ -544,6 +572,7 @@
+     filename: *const c_char,
+     eval_flags: c_int,
+   ) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_live_edit_module"]
+   pub fn v82jsc_live_edit_module(
+     ctx: *mut JSContext,
+     filename: *const c_char,
+@@ -580,6 +609,7 @@
+     ctx: *mut JSContext,
+     resolving_funcs: *mut JSValue,
+   ) -> JSValue;
++  #[link_name = "done_qjs_JS_PromiseThen"]
+   pub fn JS_PromiseThen(
+     ctx: *mut JSContext,
+     promise: JSValue,
+@@ -588,7 +618,9 @@
+   ) -> JSValue;
+   pub fn JS_PromiseState(ctx: *mut JSContext, promise: JSValue) -> c_int;
+   pub fn JS_PromiseResult(ctx: *mut JSContext, promise: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_IsPromise"]
+   pub fn JS_IsPromise(v: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_PromiseMarkAsHandled"]
+   pub fn JS_PromiseMarkAsHandled(ctx: *mut JSContext, promise: JSValue);
+   pub fn JS_SetHostPromiseRejectionTracker(
+     rt: *mut JSRuntime,
+@@ -613,45 +645,59 @@
+ 
+   pub fn JS_GetImportMeta(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
+ 
++  #[link_name = "done_qjs_v82jsc_module_is_evaluated"]
+   pub fn v82jsc_module_is_evaluated(m: *mut JSModuleDef)
+   -> std::os::raw::c_int;
++  #[link_name = "done_qjs_v82jsc_module_get_exception"]
+   pub fn v82jsc_module_get_exception(
+     ctx: *mut JSContext,
+     m: *mut JSModuleDef,
+   ) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_module_eval_started"]
+   pub fn v82jsc_module_eval_started(m: *mut JSModuleDef)
+   -> std::os::raw::c_int;
++  #[link_name = "done_qjs_v82jsc_module_is_evaluating_async"]
+   pub fn v82jsc_module_is_evaluating_async(
+     m: *mut JSModuleDef,
+   ) -> std::os::raw::c_int;
++  #[link_name = "done_qjs_v82jsc_has_loaded_module"]
+   pub fn v82jsc_has_loaded_module(
+     ctx: *mut JSContext,
+     name: *const std::os::raw::c_char,
+   ) -> std::os::raw::c_int;
++  #[link_name = "done_qjs_v82jsc_get_loaded_module"]
+   pub fn v82jsc_get_loaded_module(
+     ctx: *mut JSContext,
+     name: *const std::os::raw::c_char,
+   ) -> *mut JSModuleDef;
+ 
++  #[link_name = "done_qjs_JS_SetDynamicImportHook"]
+   pub fn JS_SetDynamicImportHook(fn_: JSV82jscDynImportHook);
++  #[link_name = "done_qjs_JS_SetImportMetaHook"]
+   pub fn JS_SetImportMetaHook(fn_: Option<JSV82jscImportMetaHook>);
++  #[link_name = "done_qjs_v82jsc_mark_import_meta_initialized"]
+   pub fn v82jsc_mark_import_meta_initialized(module: *mut JSModuleDef);
+   pub fn JS_GetModuleNamespace(
+     ctx: *mut JSContext,
+     m: *mut JSModuleDef,
+   ) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_new_module_namespace"]
+   pub fn v82jsc_new_module_namespace(ctx: *mut JSContext) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_module_namespace_set"]
+   pub fn v82jsc_module_namespace_set(
+     ctx: *mut JSContext,
+     namespace: JSValue,
+     name: *const c_char,
+     value: JSValue,
+   ) -> c_int;
++  #[link_name = "done_qjs_v82jsc_global_var_obj"]
+   pub fn v82jsc_global_var_obj(ctx: *mut JSContext) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_heap_objects"]
+   pub fn v82jsc_heap_objects(
+     ctx: *mut JSContext,
+     count: *mut usize,
+   ) -> *mut JSValue;
++  #[link_name = "done_qjs_v82jsc_free_heap_objects"]
+   pub fn v82jsc_free_heap_objects(
+     ctx: *mut JSContext,
+     objects: *mut JSValue,
+@@ -675,21 +721,28 @@
+     val: JSValue,
+   ) -> c_int;
+ 
++  #[link_name = "done_qjs_js_v82jsc_function_kind"]
+   pub fn js_v82jsc_function_kind(v: JSValue) -> std::os::raw::c_int;
++  #[link_name = "done_qjs_v82jsc_adjust_function_line_number"]
+   pub fn v82jsc_adjust_function_line_number(
+     func_obj: JSValue,
+     line_delta: std::os::raw::c_int,
+   );
+ 
++  #[link_name = "done_qjs_js_v82jsc_iterator_preview"]
+   pub fn js_v82jsc_iterator_preview(
+     ctx: *mut JSContext,
+     iter: JSValue,
+     pis_key_value: *mut std::os::raw::c_int,
+   ) -> JSValue;
+ 
++  #[link_name = "done_qjs_JS_IsProxy"]
+   pub fn JS_IsProxy(val: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_GetProxyTarget"]
+   pub fn JS_GetProxyTarget(ctx: *mut JSContext, proxy: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_GetProxyHandler"]
+   pub fn JS_GetProxyHandler(ctx: *mut JSContext, proxy: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_NewProxy"]
+   pub fn JS_NewProxy(
+     ctx: *mut JSContext,
+     target: JSValue,
+@@ -705,12 +758,16 @@
+   // `TryCatch::HasCaught` after a JS `try/catch` swallows a native-callback
+   // exception. (aarch64 zero-extends the byte, so the bug is invisible on the
+   // macOS worker.) Must match the C signature exactly.
++  #[link_name = "done_qjs_JS_HasException"]
+   pub fn JS_HasException(ctx: *mut JSContext) -> bool;
++  #[link_name = "done_qjs_JS_SetPrepareStackTraceCallback"]
+   pub fn JS_SetPrepareStackTraceCallback(
+     ctx: *mut JSContext,
+     callback: JSValue,
+   );
++  #[link_name = "done_qjs_JS_GetPrepareStackTraceCallback"]
+   pub fn JS_GetPrepareStackTraceCallback(ctx: *mut JSContext) -> JSValue;
++  #[link_name = "done_qjs_JS_ResetUncatchableError"]
+   pub fn JS_ResetUncatchableError(ctx: *mut JSContext);
+   pub fn JS_ThrowTypeError(
+     ctx: *mut JSContext,
+@@ -738,6 +795,7 @@
+     ...
+   ) -> JSValue;
+   pub fn JS_ThrowOutOfMemory(ctx: *mut JSContext) -> JSValue;
++  #[link_name = "done_qjs_v82jsc_is_constructor_call"]
+   pub fn v82jsc_is_constructor_call(ctx: *mut JSContext) -> bool;
+ 
+   pub fn JS_NewAtom(ctx: *mut JSContext, str: *const c_char) -> JSAtom;
+--- a/src/quickjs/serializer.rs
++++ b/src/quickjs/serializer.rs
+@@ -57,8 +57,11 @@
+ 
+ unsafe extern "C" {
+   fn JS_IsInstanceOf(ctx: *mut JSContext, val: JSValue, obj: JSValue) -> c_int;
++  #[link_name = "done_qjs_JS_GetTypedArrayType"]
+   fn JS_GetTypedArrayType(obj: JSValue) -> c_int;
++  #[link_name = "done_qjs_JS_IsWeakMap"]
+   fn JS_IsWeakMap(val: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_IsWeakSet"]
+   fn JS_IsWeakSet(val: JSValue) -> bool;
+   fn JS_ValueToAtom(ctx: *mut JSContext, val: JSValue) -> JSAtom;
+   fn JS_GetOwnPropertyNames(
+@@ -68,11 +71,13 @@
+     obj: JSValue,
+     flags: c_int,
+   ) -> c_int;
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+     prop: JSAtom,
+   ) -> JSValue;
++  #[link_name = "done_qjs_JS_SetProperty"]
+   fn JS_SetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+--- a/src/quickjs/snapshot.rs
++++ b/src/quickjs/snapshot.rs
+@@ -122,6 +122,7 @@
+     plen: *mut usize,
+     atom: JSAtom,
+   ) -> *const c_char;
++  #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+     ctx: *mut JSContext,
+     this_obj: JSValue,
+--- a/src/quickjs/value.rs
++++ b/src/quickjs/value.rs
+@@ -35,8 +35,10 @@
+ 
+ unsafe extern "C" {
+ 
++  #[link_name = "done_qjs_JS_IsStrictEqual"]
+   fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
+ 
++  #[link_name = "done_qjs_JS_ToObject"]
+   fn JS_ToObject(ctx: *mut JSContext, val: JSValue) -> JSValue;
+ 
+   fn JS_IsInstanceOf(
+@@ -45,8 +47,10 @@
+     obj: JSValue,
+   ) -> std::os::raw::c_int;
+ 
++  #[link_name = "done_qjs_JS_GetTypedArrayType"]
+   fn JS_GetTypedArrayType(obj: JSValue) -> std::os::raw::c_int;
+ 
++  #[link_name = "done_qjs_JS_IsError"]
+   fn JS_IsError(val: JSValue) -> bool;
+ }
+ 

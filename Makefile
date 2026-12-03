@@ -47,6 +47,13 @@ probe:
 audit-engine:
 	$(PYTHON) scripts/audit_engine.py
 
+.PHONY: test-adapter test-adapter-asan
+test-adapter:
+	$(PYTHON) scripts/test_adapter.py
+
+test-adapter-asan:
+	$(PYTHON) scripts/test_adapter.py --asan
+
 verify-probe:
 	$(PYTHON) scripts/verify_probe.py
 

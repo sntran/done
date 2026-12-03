@@ -1,0 +1,522 @@
+Official QuickJS embedder hooks, plus upstream Bellard semantic fixes:
+- https://github.com/bellard/quickjs/commit/c17f7fc1db6ee691bb73cb3aad82ea4c08ba66b8
+  BigInt.asUintN signed extension.
+- https://github.com/bellard/quickjs/commit/ef661c39dba9158b4464b19323fe3da72b360daa
+  Array destructuring module exports.
+These fixes are backported to the checksummed 2026-06-04 release.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -318,6 +318,23 @@
+ 
+ struct JSRuntime {
+     JSMallocContext malloc_ctx;
++    DonePromiseHook *done_promise_hook;
++    void *done_promise_opaque;
++    DoneCaptureJob *done_capture_job;
++    DoneSetJob *done_set_job;
++    void *done_job_opaque;
++    DoneMemoryLimit *done_memory_limit;
++    void *done_memory_opaque;
++    int done_constructor_call;
++    int done_memory_handler_active;
++    JSValue done_promise_parent;
++    int done_promise_parent_active;
++    int done_building_stack;
++    JSValue done_stack_skip;
++    int done_stack_skip_active;
++    JSValue *done_kept_objects;
++    size_t done_kept_count, done_kept_capacity;
++    JSValue done_uncatchable_error;
+     const char *rt_info;
+ 
+     int atom_hash_size; /* power of two */
+@@ -414,6 +431,8 @@
+                         instruction after the call */
+     int arg_count;
+     int js_mode; /* not supported for C functions */
++    int done_constructor_frame;
++    JSValue done_this_val;
+     /* only used in generators. Current stack pointer value. NULL if
+        the function is running. */
+     JSValue *cur_sp;
+@@ -513,6 +532,7 @@
+ 
+ struct JSContext {
+     JSGCObjectHeader header; /* must come first */
++    JSValue done_prepare_stack;
+     JSRuntime *rt;
+     struct list_head link;
+ 
+@@ -933,6 +953,7 @@
+     BOOL eval_has_exception : 8;
+     JSValue eval_exception;
+     JSValue meta_obj; /* for import.meta */
++    BOOL done_meta_initialized;
+     JSValue private_value; /* private value for C modules */
+ };
+ 
+@@ -940,6 +961,7 @@
+     struct list_head link;
+     JSContext *realm;
+     JSJobFunc *job_func;
++    JSValue done_job_context;
+     int argc;
+     JSValue argv[0];
+ } JSJobEntry;
+@@ -1799,7 +1821,14 @@
+ 
+ void *js_malloc_rt(JSRuntime *rt, size_t size)
+ {
+-    return __js_malloc(&rt->malloc_ctx, size);
++    void *result = __js_malloc(&rt->malloc_ctx, size);
++    if (!result && size && rt->done_memory_limit && !rt->done_memory_handler_active) {
++        rt->done_memory_handler_active = 1;
++        rt->done_memory_limit(rt, rt->done_memory_opaque);
++        rt->done_memory_handler_active = 0;
++        result = __js_malloc(&rt->malloc_ctx, size);
++    }
++    return result;
+ }
+ 
+ void js_free_rt(JSRuntime *rt, void *ptr)
+@@ -1809,7 +1838,14 @@
+ 
+ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
+ {
+-    return __js_realloc(&rt->malloc_ctx, ptr, size);
++    void *result = __js_realloc(&rt->malloc_ctx, ptr, size);
++    if (!result && size && rt->done_memory_limit && !rt->done_memory_handler_active) {
++        rt->done_memory_handler_active = 1;
++        rt->done_memory_limit(rt, rt->done_memory_opaque);
++        rt->done_memory_handler_active = 0;
++        result = __js_realloc(&rt->malloc_ctx, ptr, size);
++    }
++    return result;
+ }
+ 
+ size_t js_malloc_usable_size_rt(JSRuntime *rt, const void *ptr)
+@@ -2275,6 +2311,8 @@
+         return -1;
+     e->realm = JS_DupContext(ctx);
+     e->job_func = job_func;
++    e->done_job_context = rt->done_capture_job ?
++        rt->done_capture_job(ctx, rt->done_job_opaque) : JS_UNDEFINED;
+     e->argc = argc;
+     for(i = 0; i < argc; i++) {
+         e->argv[i] = JS_DupValue(ctx, argv[i]);
+@@ -2317,7 +2355,15 @@
+     e = list_entry(rt->job_list.next, JSJobEntry, link);
+     list_del(&e->link);
+     ctx = e->realm;
++    JSValue done_previous = rt->done_capture_job ?
++        rt->done_capture_job(ctx, rt->done_job_opaque) : JS_UNDEFINED;
++    if (rt->done_set_job)
++        rt->done_set_job(ctx, e->done_job_context, rt->done_job_opaque);
+     res = e->job_func(ctx, e->argc, (JSValueConst *)e->argv);
++    if (rt->done_set_job)
++        rt->done_set_job(ctx, done_previous, rt->done_job_opaque);
++    JS_FreeValue(ctx, done_previous);
++    JS_FreeValue(ctx, e->done_job_context);
+     for(i = 0; i < e->argc; i++)
+         JS_FreeValue(ctx, e->argv[i]);
+     if (JS_IsException(res))
+@@ -2407,12 +2453,15 @@
+     struct list_head *el, *el1;
+     int i;
+ 
++    done_clear_kept(rt);
++    JS_FreeValueRT(rt, rt->done_uncatchable_error);
+     JS_FreeValueRT(rt, rt->current_exception);
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
+         for(i = 0; i < e->argc; i++)
+             JS_FreeValueRT(rt, e->argv[i]);
++        JS_FreeValueRT(rt, e->done_job_context);
+         JS_FreeContext(e->realm);
+         js_free_rt(rt, e);
+     }
+@@ -2598,6 +2647,7 @@
+     ctx = js_mallocz_rt(rt, sizeof(JSContext));
+     if (!ctx)
+         return NULL;
++    ctx->done_prepare_stack = JS_UNDEFINED;
+     js_rc(ctx)->ref_count = 1;
+     add_gc_object(rt, &ctx->header, JS_GC_OBJ_TYPE_JS_CONTEXT);
+ 
+@@ -2725,6 +2775,7 @@
+         JS_MarkValue(rt, JS_MKPTR(JS_TAG_MODULE, m), mark_func);
+     }
+ 
++    JS_MarkValue(rt, ctx->done_prepare_stack, mark_func);
+     JS_MarkValue(rt, ctx->global_obj, mark_func);
+     JS_MarkValue(rt, ctx->global_var_obj, mark_func);
+ 
+@@ -2800,6 +2851,7 @@
+ 
+     js_free_modules(ctx, JS_FREE_MODULE_ALL);
+ 
++    JS_FreeValue(ctx, ctx->done_prepare_stack);
+     JS_FreeValue(ctx, ctx->global_obj);
+     JS_FreeValue(ctx, ctx->global_var_obj);
+ 
+@@ -5966,7 +6018,8 @@
+     p->is_constructor = (cproto == JS_CFUNC_constructor ||
+                          cproto == JS_CFUNC_constructor_magic ||
+                          cproto == JS_CFUNC_constructor_or_func ||
+-                         cproto == JS_CFUNC_constructor_or_func_magic);
++                         cproto == JS_CFUNC_constructor_or_func_magic ||
++                         cproto == JS_CFUNC_done_constructor_or_func_magic_receiver);
+     if (!name)
+         name = "";
+     name_atom = JS_NewAtom(ctx, name);
+@@ -7357,7 +7410,9 @@
+     JSRuntime *rt = ctx->rt;
+     JS_FreeValue(ctx, rt->current_exception);
+     rt->current_exception = obj;
+-    rt->current_exception_is_uncatchable = FALSE;
++    rt->current_exception_is_uncatchable = JS_IsObject(obj) &&
++        JS_VALUE_GET_TAG(rt->done_uncatchable_error) == JS_TAG_OBJECT &&
++        JS_VALUE_GET_OBJ(obj) == JS_VALUE_GET_OBJ(rt->done_uncatchable_error);
+     return JS_EXCEPTION;
+ }
+ 
+@@ -7539,6 +7594,7 @@
+                             const char *filename, int line_num, int col_num,
+                             int backtrace_flags)
+ {
++    int done_original_flags = backtrace_flags;
+     JSStackFrame *sf;
+     JSValue str;
+     DynBuf dbuf;
+@@ -7614,6 +7670,7 @@
+     dbuf_free(&dbuf);
+     JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
+                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    done_prepare_backtrace(ctx, error_obj, filename, line_num, col_num, done_original_flags);
+ }
+ 
+ /* Note: it is important that no exception is returned by this function */
+@@ -17611,6 +17668,8 @@
+     rt->current_stack_frame = sf;
+     ctx = p->u.cfunc.realm; /* change the current realm */
+     sf->js_mode = 0;
++    sf->done_constructor_frame = !!(flags & JS_CALL_FLAG_CONSTRUCTOR);
++    sf->done_this_val = this_obj;
+     sf->cur_func = (JSValue)func_obj;
+     sf->arg_count = argc;
+     arg_buf = argv;
+@@ -17626,8 +17685,14 @@
+     }
+     sf->arg_buf = (JSValue*)arg_buf;
+ 
++    int done_previous_constructor = rt->done_constructor_call;
++    rt->done_constructor_call = !!(flags & JS_CALL_FLAG_CONSTRUCTOR);
+     func = p->u.cfunc.c_function;
+     switch(cproto) {
++    case JS_CFUNC_done_constructor_or_func_magic_receiver:
++        ret_val = func.generic_magic(ctx, this_obj, argc, arg_buf,
++                                     p->u.cfunc.magic);
++        break;
+     case JS_CFUNC_constructor:
+     case JS_CFUNC_constructor_or_func:
+         if (!(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
+@@ -17710,6 +17775,7 @@
+         abort();
+     }
+ 
++    rt->done_constructor_call = done_previous_constructor;
+     rt->current_stack_frame = sf->prev_frame;
+     return ret_val;
+ }
+@@ -17864,6 +17930,8 @@
+         return JS_ThrowStackOverflow(caller_ctx);
+ 
+     sf->js_mode = b->js_mode;
++    sf->done_constructor_frame = !!(flags & JS_CALL_FLAG_CONSTRUCTOR);
++    sf->done_this_val = this_obj;
+     arg_buf = argv;
+     sf->arg_count = argc;
+     sf->cur_func = (JSValue)func_obj;
+@@ -20795,6 +20863,8 @@
+ 
+     sf = &s->frame;
+     sf->js_mode = b->js_mode | JS_MODE_ASYNC;
++    sf->done_constructor_frame = FALSE;
++    sf->done_this_val = this_obj;
+     sf->cur_pc = b->byte_code_buf;
+     sf->arg_buf = (JSValue *)(s + 1);
+     sf->cur_func = JS_DupValue(ctx, func_obj);
+@@ -26584,6 +26654,11 @@
+                         goto var_error;
+                     if (js_define_var(s, var_name, tok))
+                         goto var_error;
++                    if (export_flag) {
++                        if (!add_export_entry(s, s->cur_func->module, var_name, var_name,
++                                              JS_EXPORT_TYPE_LOCAL))
++                            goto var_error;
++                    }
+                     if (need_var_reference(s, tok)) {
+                         /* Must make a reference for proper `with` semantics */
+                         emit_op(s, OP_scope_get_var);
+@@ -30806,6 +30881,8 @@
+         JS_ThrowTypeError(ctx, "import.meta not supported in this context");
+         return JS_EXCEPTION;
+     }
++    if (done_initialize_import_meta(ctx, m) < 0)
++        return JS_EXCEPTION;
+     return JS_GetImportMeta(ctx, m);
+ }
+ 
+@@ -31027,6 +31104,13 @@
+         }
+     }
+ 
++    if (done_dynamic_import) {
++        JSValue function = ctx->rt->current_stack_frame ?
++            ctx->rt->current_stack_frame->cur_func : JS_UNDEFINED;
++        done_dynamic_import(ctx, function, basename_val, specifier_str,
++                            attributes, resolving_funcs);
++        goto done;
++    }
+     args[0] = resolving_funcs[0];
+     args[1] = resolving_funcs[1];
+     args[2] = basename_val;
+@@ -51809,6 +51893,7 @@
+     mr->ref_count = 1;
+     mr->empty = FALSE;
+     if (s->is_weak) {
++        if (done_keep_target(ctx, key) < 0) { js_free(ctx, mr); return NULL; }
+         mr->key = js_weakref_new(ctx, key);
+     } else {
+         mr->key = JS_DupValue(ctx, key);
+@@ -53126,6 +53211,7 @@
+     struct list_head link; /* not used in promise_reaction_job */
+     JSValue resolving_funcs[2];
+     JSValue handler;
++    JSValue done_context;
+ } JSPromiseReactionData;
+ 
+ JSPromiseStateEnum JS_PromiseState(JSContext *ctx, JSValue promise)
+@@ -53153,6 +53239,7 @@
+     JS_FreeValueRT(rt, rd->resolving_funcs[0]);
+     JS_FreeValueRT(rt, rd->resolving_funcs[1]);
+     JS_FreeValueRT(rt, rd->handler);
++    JS_FreeValueRT(rt, rd->done_context);
+     js_free_rt(rt, rd);
+ }
+ 
+@@ -53164,6 +53251,9 @@
+     BOOL is_reject;
+ 
+     assert(argc == 5);
++    JSPromiseFunctionData *done_pfd = JS_GetOpaque(argv[0], JS_CLASS_PROMISE_RESOLVE_FUNCTION);
++    JSValue done_promise = done_pfd ? done_pfd->promise : JS_UNDEFINED;
++    done_promise_hook(ctx, 1, done_promise, JS_UNDEFINED);
+     handler = argv[2];
+     is_reject = JS_ToBool(ctx, argv[3]);
+     arg = argv[4];
+@@ -53194,6 +53284,7 @@
+         res2 = JS_UNDEFINED;
+     }
+     JS_FreeValue(ctx, res);
++    done_promise_hook(ctx, 2, done_promise, JS_UNDEFINED);
+ 
+     return res2;
+ }
+@@ -53218,6 +53309,7 @@
+         return; /* should never happen */
+     set_value(ctx, &s->promise_result, JS_DupValue(ctx, value));
+     s->promise_state = JS_PROMISE_FULFILLED + is_reject;
++    done_promise_hook(ctx, 3, promise, JS_UNDEFINED);
+ #ifdef DUMP_PROMISE
+     printf("fulfill_or_reject_promise: is_reject=%d\n", is_reject);
+ #endif
+@@ -53236,7 +53328,11 @@
+         args[2] = rd->handler;
+         args[3] = JS_NewBool(ctx, is_reject);
+         args[4] = value;
+-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        if (JS_EnqueueJob(ctx, promise_reaction_job, 5, args) == 0) {
++            JSJobEntry *job = list_entry(ctx->rt->job_list.prev, JSJobEntry, link);
++            JS_FreeValue(ctx, job->done_job_context);
++            job->done_job_context = JS_DupValue(ctx, rd->done_context);
++        }
+         list_del(&rd->link);
+         promise_reaction_data_free(ctx->rt, rd);
+     }
+@@ -53437,6 +53533,7 @@
+             JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
+             JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
+             JS_MarkValue(rt, rd->handler, mark_func);
++            JS_MarkValue(rt, rd->done_context, mark_func);
+         }
+     }
+     JS_MarkValue(rt, s->promise_result, mark_func);
+@@ -53466,6 +53563,8 @@
+         init_list_head(&s->promise_reactions[i]);
+     s->promise_result = JS_UNDEFINED;
+     JS_SetOpaque(obj, s);
++    done_promise_hook(ctx, 0, obj, ctx->rt->done_promise_parent_active ?
++                      ctx->rt->done_promise_parent : JS_UNDEFINED);
+     if (js_create_resolving_functions(ctx, args, obj))
+         goto fail;
+     ret = JS_Call(ctx, executor, JS_UNDEFINED, 2, (JSValueConst *)args);
+@@ -53986,6 +54085,8 @@
+         if (!JS_IsFunction(ctx, handler))
+             handler = JS_UNDEFINED;
+         rd->handler = JS_DupValue(ctx, handler);
++        rd->done_context = ctx->rt->done_capture_job ?
++            ctx->rt->done_capture_job(ctx, ctx->rt->done_job_opaque) : JS_UNDEFINED;
+         rd_array[i] = rd;
+     }
+ 
+@@ -54008,7 +54109,11 @@
+         args[2] = rd->handler;
+         args[3] = JS_NewBool(ctx, i);
+         args[4] = s->promise_result;
+-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        if (JS_EnqueueJob(ctx, promise_reaction_job, 5, args) == 0) {
++            JSJobEntry *job = list_entry(ctx->rt->job_list.prev, JSJobEntry, link);
++            JS_FreeValue(ctx, job->done_job_context);
++            job->done_job_context = JS_DupValue(ctx, rd->done_context);
++        }
+         for(i = 0; i < 2; i++)
+             promise_reaction_data_free(ctx->rt, rd_array[i]);
+     }
+@@ -54030,7 +54135,13 @@
+     ctor = JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED);
+     if (JS_IsException(ctor))
+         return ctor;
++    JSValue done_prev_parent = ctx->rt->done_promise_parent;
++    int done_prev_active = ctx->rt->done_promise_parent_active;
++    ctx->rt->done_promise_parent = this_val;
++    ctx->rt->done_promise_parent_active = 1;
+     result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);
++    ctx->rt->done_promise_parent = done_prev_parent;
++    ctx->rt->done_promise_parent_active = done_prev_active;
+     JS_FreeValue(ctx, ctor);
+     if (JS_IsException(result_promise))
+         return result_promise;
+@@ -56063,6 +56174,8 @@
+ {
+     uint64_t bits;
+     JSValue res, a;
++    JSBigInt *p;
++    JSBigIntBuf buf;
+     
+     if (JS_ToIndex(ctx, &bits, argv[0]))
+         return JS_EXCEPTION;
+@@ -56074,13 +56187,18 @@
+         res = __JS_NewShortBigInt(ctx, 0);
+     } else if (JS_VALUE_GET_TAG(a) == JS_TAG_SHORT_BIG_INT) {
+         /* fast case */
++        js_slimb_t sv = JS_VALUE_GET_SHORT_BIG_INT(a);
+         if (bits >= JS_SHORT_BIG_INT_BITS) {
+-            res = a;
++            if (!asIntN && sv < 0) {
++                p = js_bigint_set_short(&buf, a);
++                goto slow_case;
++            } else {
++                res = a;
++            }
+         } else {
+-            uint64_t v;
++            uint64_t v = sv;
+             int shift;
+             shift = 64 - bits;
+-            v = JS_VALUE_GET_SHORT_BIG_INT(a);
+             v = v << shift;
+             if (asIntN)
+                 v = (int64_t)v >> shift;
+@@ -56089,30 +56207,49 @@
+             res = __JS_NewShortBigInt(ctx, v);
+         }
+     } else {
+-        JSBigInt *r, *p = JS_VALUE_GET_PTR(a);
+-        if (bits >= p->len * JS_LIMB_BITS) {
++        JSBigInt *r;
++        p = JS_VALUE_GET_PTR(a);
++        if (bits >= p->len * JS_LIMB_BITS && (asIntN || !js_bigint_sign(p))) {
+             res = a;
+         } else {
+-            int len, shift, i;
++            uint64_t len64;
++            int len, shift, i, l, is_neg;
+             js_limb_t v;
+-            len = (bits + JS_LIMB_BITS - 1) / JS_LIMB_BITS;
++        slow_case:
++            is_neg = js_bigint_sign(p);
++            len64 = (bits + JS_LIMB_BITS - 1) / JS_LIMB_BITS;
++            len = min_int64(len64, INT32_MAX);
+             r = js_bigint_new(ctx, len);
+             if (!r) {
+                 JS_FreeValue(ctx, a);
+                 return JS_EXCEPTION;
+             }
++            /* sign extend */
+             r->len = len;
+-            for(i = 0; i < len - 1; i++)
++            l = min_int(len, p->len);
++            for(i = 0; i < l; i++)
+                 r->tab[i] = p->tab[i];
++            for(i = l; i < len; i++)
++                r->tab[i] = -is_neg;
++
+             shift = (-bits) & (JS_LIMB_BITS - 1);
+             /* 0 <= shift <= JS_LIMB_BITS - 1 */
+-            v = p->tab[len - 1] << shift;
++            v = r->tab[len - 1] << shift;
+             if (asIntN)
+                 v = (js_slimb_t)v >> shift;
+             else
+                 v = v >> shift;
+             r->tab[len - 1] = v;
+-            r = js_bigint_normalize(ctx, r);
++            
++            if (!asIntN) {
++                r = js_bigint_extend(ctx, r, 0);
++                if (!r) {
++                    JS_FreeValue(ctx, a);
++                    return JS_EXCEPTION;
++                }
++            } else {
++                r = js_bigint_normalize(ctx, r);
++            }
+             JS_FreeValue(ctx, a);
+             res = JS_CompactBigInt(ctx, r);
+         }
+@@ -60949,6 +61086,9 @@
+         JS_FreeValue(ctx, obj);
+         return JS_EXCEPTION;
+     }
++    if (done_keep_target(ctx, arg) < 0) {
++        js_free(ctx, wrd); JS_FreeValue(ctx, obj); return JS_EXCEPTION;
++    }
+     wrd->target = js_weakref_new(ctx, arg);
+     wrd->weakref_header.weakref_type = JS_WEAKREF_TYPE_WEAKREF;
+     list_add_tail(&wrd->weakref_header.link, &ctx->rt->weakref_list);
+@@ -60961,8 +61101,10 @@
+     JSWeakRefData *wrd = JS_GetOpaque2(ctx, this_val, JS_CLASS_WEAK_REF);
+     if (!wrd)
+         return JS_EXCEPTION;
+-    if (js_weakref_is_live(wrd->target)) 
++    if (js_weakref_is_live(wrd->target)) {
++        if (done_keep_target(ctx, wrd->target) < 0) return JS_EXCEPTION;
+         return JS_DupValue(ctx, wrd->target);
++    }
+     else
+         return JS_UNDEFINED;
+ }
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1022,6 +1022,8 @@
+     JS_CFUNC_getter_magic,
+     JS_CFUNC_setter_magic,
+     JS_CFUNC_iterator_next,
++    /* Embedder callback: ordinary receiver on call, new.target on construct. */
++    JS_CFUNC_done_constructor_or_func_magic_receiver = 13,
+ } JSCFunctionEnum;
+ 
+ typedef union JSCFunctionType {
