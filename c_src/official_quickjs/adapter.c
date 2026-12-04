@@ -180,8 +180,17 @@ int done_qjs_v82jsc_has_loaded_module(JSContext *ctx, const char *name)
 { return done_qjs_v82jsc_get_loaded_module(ctx, name) != NULL; }
 int done_qjs_v82jsc_link_module(JSContext *ctx, JSModuleDef *m)
 {
+    if (!m) return -1;
+    if (m->status == JS_MODULE_STATUS_LINKED ||
+        m->status == JS_MODULE_STATUS_EVALUATING ||
+        m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
+        m->status == JS_MODULE_STATUS_EVALUATED)
+        return 0;
     JSValue module = JS_MKPTR(JS_TAG_MODULE, m);
     if (JS_ResolveModule(ctx, module) < 0) return -1;
+    /* COMPILE_ONLY leaves func_obj tagged as bytecode. Linking needs a real
+     * closure and its variable references, recursively including dependencies. */
+    if (js_create_module_function(ctx, m) < 0) return -1;
     return js_link_module(ctx, m);
 }
 JSValue done_qjs_v82jsc_new_module_namespace(JSContext *ctx)
@@ -283,8 +292,57 @@ int done_qjs_v82jsc_live_edit_module(JSContext *ctx, const char *filename, JSVal
 { (void)filename; (void)replacement; done_unsupported_value(ctx, "module live editing"); return -1; }
 JSValue done_qjs_js_v82jsc_iterator_preview(JSContext *ctx, JSValue iter, int *kv)
 { (void)iter; if (kv) *kv = 0; return done_unsupported_value(ctx, "iterator inspector preview"); }
+static int done_adjust_bytecode_line(JSFunctionBytecode *b, int delta)
+{
+    if (b->has_debug && b->debug.pc2line_buf) {
+        uint32_t line;
+        int prefix = get_leb128(&line, b->debug.pc2line_buf,
+                               b->debug.pc2line_buf + b->debug.pc2line_len);
+        if (prefix > 0) {
+            /* Official pc2line starts with the zero-based absolute function
+             * line, followed by relative deltas. Shift only that initial LEB;
+             * unsigned wrap also represents definition lines below line one. */
+            uint32_t shifted = line + (uint32_t)delta;
+            uint8_t encoded[5];
+            int length = 0;
+            do {
+                encoded[length] = shifted & 0x7f;
+                shifted >>= 7;
+                if (shifted) encoded[length] |= 0x80;
+                length++;
+            } while (shifted);
+            if (length > prefix && b->debug.pc2line_len > INT32_MAX - (length - prefix)) {
+                JS_ThrowOutOfMemory(b->realm); return -1;
+            }
+            int size = b->debug.pc2line_len - prefix + length;
+            uint8_t *table = js_malloc(b->realm, size);
+            if (!table) return -1;
+            memcpy(table, encoded, length);
+            memcpy(table + length, b->debug.pc2line_buf + prefix,
+                   b->debug.pc2line_len - prefix);
+            js_free(b->realm, b->debug.pc2line_buf);
+            b->debug.pc2line_buf = table;
+            b->debug.pc2line_len = size;
+        }
+    }
+    for (int i = 0; i < b->cpool_count; i++) {
+        JSValue value = b->cpool[i];
+        JSFunctionBytecode *child = NULL;
+        if (JS_VALUE_GET_TAG(value) == JS_TAG_FUNCTION_BYTECODE)
+            child = JS_VALUE_GET_PTR(value);
+        else if (JS_IsObject(value) && js_class_has_bytecode(JS_VALUE_GET_OBJ(value)->class_id))
+            child = JS_VALUE_GET_OBJ(value)->u.func.function_bytecode;
+        if (child && done_adjust_bytecode_line(child, delta) < 0) return -1;
+    }
+    return 0;
+}
 void done_qjs_v82jsc_adjust_function_line_number(JSValue function, int delta)
-{ (void)function; if (delta) done_unsupported("function line adjustment"); }
+{
+    if (!delta || !JS_IsObject(function)) return;
+    JSObject *p = JS_VALUE_GET_OBJ(function);
+    if (js_class_has_bytecode(p->class_id))
+        done_adjust_bytecode_line(p->u.func.function_bytecode, delta);
+}
 JSValue *done_qjs_v82jsc_heap_objects(JSContext *ctx, size_t *count)
 { if (count) *count = 0; done_unsupported_value(ctx, "heap enumeration"); return NULL; }
 void done_qjs_v82jsc_free_heap_objects(JSContext *ctx, JSValue *objects, size_t count)

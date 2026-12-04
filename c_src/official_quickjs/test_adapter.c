@@ -138,6 +138,25 @@ static JSValue terminate_from_native(JSContext *ctx, JSValue receiver,
     return JS_Throw(ctx, error);
 }
 
+static void test_function_line_adjustment(JSContext *ctx, int delta, int expected)
+{
+    const char *source = "(function outer(){\n return function inner(){\n return new Error('line');\n };\n})";
+    JSValue outer = JS_Eval(ctx, source, strlen(source), "line-adjust.js", JS_EVAL_TYPE_GLOBAL);
+    done_qjs_v82jsc_adjust_function_line_number(outer, delta);
+    JSValue inner = JS_Call(ctx, outer, JS_UNDEFINED, 0, NULL);
+    JSValue error = JS_Call(ctx, inner, JS_UNDEFINED, 0, NULL);
+    JSValue stack = JS_GetPropertyStr(ctx, error, "stack");
+    const char *text = JS_ToCString(ctx, stack);
+    char location[64];
+    snprintf(location, sizeof(location), "line-adjust.js:%d:", expected);
+    check(text && strstr(text, location), delta < 0 ?
+          "negative function line offset preserves nested filename and line" :
+          "positive function line offset preserves nested filename and line");
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, stack); JS_FreeValue(ctx, error);
+    JS_FreeValue(ctx, inner); JS_FreeValue(ctx, outer);
+}
+
 static void test_module_bindings(JSContext *ctx, JSValue global)
 {
     /* Regression for Bellard commit ef661c39dba9158b4464b19323fe3da72b360daa. */
@@ -154,6 +173,11 @@ static void test_module_bindings(JSContext *ctx, JSValue global)
         return;
     }
     JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    check(done_qjs_v82jsc_link_module(ctx, definition) == 0 &&
+          definition->status == JS_MODULE_STATUS_LINKED,
+          "compiled module links before evaluation");
+    check(done_qjs_v82jsc_link_module(ctx, definition) == 0,
+          "linking an already linked module is idempotent");
     JSValue result = JS_EvalFunction(ctx, JS_DupValue(ctx, module));
     check(!JS_IsException(result) && JS_PromiseState(ctx, result) == JS_PROMISE_FULFILLED,
           "destructured module evaluates synchronously");
@@ -168,8 +192,12 @@ static void test_module_bindings(JSContext *ctx, JSValue global)
     const char *consumer =
         "import {libPrefix,libSuffix,deep,last} from 'adapter-bindings.js';"
         "globalThis.importedBindings=[libPrefix,libSuffix,deep,last].join(',')";
-    JSValue imported = JS_Eval(ctx, consumer, strlen(consumer), "adapter-consumer.js",
-                                JS_EVAL_TYPE_MODULE);
+    JSValue consumer_module = JS_Eval(ctx, consumer, strlen(consumer), "adapter-consumer.js",
+                                       JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    check(JS_VALUE_GET_TAG(consumer_module) == JS_TAG_MODULE &&
+          done_qjs_v82jsc_link_module(ctx, JS_VALUE_GET_PTR(consumer_module)) == 0,
+          "compiled named importer links before evaluation");
+    JSValue imported = JS_EvalFunction(ctx, consumer_module);
     check(!JS_IsException(imported) && JS_PromiseState(ctx, imported) == JS_PROMISE_FULFILLED,
           "named imports resolve destructured exports");
     test_text(ctx, "globalThis.importedBindings", "lib,dylib,9,42",
@@ -203,6 +231,8 @@ int main(void)
         "&&BigInt.asIntN(width,value)===signed})})",
         "BigInt width conversion wraps negative and limb-aligned values");
     test_module_bindings(ctx, global);
+    test_function_line_adjustment(ctx, -1, 2);
+    test_function_line_adjustment(ctx, 200, 203);
 
     JS_SetPropertyStr(ctx, global, "terminateFromNative",
         JS_NewCFunction(ctx, terminate_from_native, "terminateFromNative", 0));
