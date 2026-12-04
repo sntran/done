@@ -1,0 +1,22 @@
+--- a/cli/args/flags.rs
++++ b/cli/args/flags.rs
+@@ -759,13 +759,17 @@
+ pub fn render_version(long: bool) -> String {
+   if long {
+     debug_assert_eq!(DENO_VERSION_INFO.typescript, deno_snapshots::TS_VERSION);
++    #[cfg(feature = "quickjs")]
++    let engine = format!("quickjs {} (Bellard)", env!("DENO_QUICKJS_VERSION"));
++    #[cfg(not(feature = "quickjs"))]
++    let engine = format!("v8 {}", deno_core::v8::VERSION_STRING);
+     format!(
+-      "deno {} ({}, {}, {})\nv8 {}\ntypescript {}\n",
++      "deno {} ({}, {}, {})\n{}\ntypescript {}\n",
+       DENO_VERSION_INFO.deno,
+       DENO_VERSION_INFO.release_channel.name(),
+       env!("PROFILE"),
+       env!("TARGET"),
+-      deno_core::v8::VERSION_STRING,
++      engine,
+       DENO_VERSION_INFO.typescript,
+     )
+   } else {

@@ -35,15 +35,15 @@ def prepare_backend(work):
     subprocess.run([sys.executable, str(preparation), '--source', str(pristine),
                     '--destination', str(source)], check=True)
     environment = {'DONE_QUICKJS_SOURCE_DIR': str(source), 'DONE_QUICKJS_ADAPTER_SOURCE': str(adapter),
-                   'DENO_TYPESCRIPT_VERSION': typescript_version}
+                   'DENO_TYPESCRIPT_VERSION': typescript_version, 'DENO_QUICKJS_VERSION': pin['version']}
     # These values select checked C source, never a prebuilt engine library.
     provenance = dict(distribution='official', quickjs=pin,
                       facade={k: facade[k] for k in ('name', 'version', 'checksum')},
                       patches={str(p.relative_to(ROOT)): sha256(p) for p in patches},
                       engine_patches={str(p.relative_to(ROOT)): sha256(p)
                                       for p in (ROOT / 'patches/official-quickjs').glob('*.patch')},
-                      adapter={str(p.relative_to(ROOT)): sha256(p) for p in adapter.parent.rglob('*')
-                               if p.is_file() and '__pycache__' not in p.parts},
+                      adapter={str(p.relative_to(ROOT)): sha256(p)
+                               for p in [adapter, adapter.parent / 'hooks.h', preparation]},
                       bootstrap='embedded-sources', snapshot=False, typescript_version=typescript_version)
     return environment, provenance
 

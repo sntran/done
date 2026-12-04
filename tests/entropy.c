@@ -4,7 +4,10 @@
 #include <string.h>
 #include <sys/random.h>
 
-void aws_lc_0_40_0_CRYPTO_sysrand(unsigned char *, size_t);
+#ifndef DONE_CRYPTO_SYSRAND
+#define DONE_CRYPTO_SYSRAND aws_lc_0_40_0_CRYPTO_sysrand
+#endif
+void DONE_CRYPTO_SYSRAND(unsigned char *, size_t);
 
 #ifdef TEST_ENTROPY_FAILURE
 int getentropy(void *buffer, size_t size) {
@@ -18,7 +21,7 @@ int getentropy(void *buffer, size_t size) {
 int main(void) {
   unsigned char buffer[514];
   memset(buffer, 0xaa, sizeof(buffer));
-  aws_lc_0_40_0_CRYPTO_sysrand(buffer + 1, 512);
+  DONE_CRYPTO_SYSRAND(buffer + 1, 512);
   if (buffer[0] != 0xaa || buffer[513] != 0xaa) return 1;
   size_t changed = 0;
   for (size_t i = 1; i <= 512; i++) changed += buffer[i] != 0xaa;

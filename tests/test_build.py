@@ -128,6 +128,26 @@ class BuildCommandTests(unittest.TestCase):
         self.assertIn('invalid choice', result.stderr)
         self.assertEqual(result.stdout, '')
 
+    def test_failed_entropy_or_runtime_checks_cannot_export_an_ape(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'scripts').mkdir()
+            for name in ('verify_native.py', 'bootstrap.py'):
+                shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
+            work = root / 'build/ape-quickjs'
+            work.mkdir(parents=True)
+            # A link and smoke success cannot override a failed entropy probe.
+            # Failed builds may also have no candidate path at all.
+            (work / 'result.json').write_text(json.dumps(dict(
+                engine_distribution='official', build_returncode=0,
+                smoke_returncode=0, entropy_probe={'passed': False}, passed=False)))
+            result = subprocess.run([sys.executable, str(root / 'scripts/verify_native.py'), '--ape'],
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('has not passed all build, entropy and runtime checks', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+            self.assertFalse((root / 'dist').exists())
+
 
 class BuildSafetyTests(unittest.TestCase):
     def setUp(self):

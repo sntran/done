@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,12 +24,13 @@ def main():
     # Historical QuickJS-ng results must never be exported as official QuickJS.
     if metadata.get('engine_distribution') != 'official':
         raise ValueError('This is a historical QuickJS-ng runtime. Official QuickJS Deno integration is unfinished.')
+    if options.ape and not metadata.get('passed'):
+        raise ValueError('APE candidate has not passed all build, entropy and runtime checks')
     artifact = Path(metadata['candidate']) if options.ape else work / 'deno'
     source = str(work / 'source') if options.ape else metadata['source']
+    hidden_sources = [source, str(work / 'v8x'), str(work / 'quickjs')]
     runtime = []
     if options.ape:
-        if metadata['build_returncode'] or metadata.get('smoke_returncode') != 0:
-            raise ValueError('APE candidate has not passed its integration checks')
         with artifact.open('rb') as program:
             if program.read(6) != b'MZqFpD':
                 raise ValueError('Runtime candidate is not an APE')
@@ -46,17 +48,21 @@ def main():
             if sha256(artifact) != sha256(Path(copy)):
                 raise ValueError('Relocated binary differs from the original')
             child = (
-                'import os,subprocess,sys\n'
+                'import json,os,subprocess,sys\n'
                 'subprocess.run(["mount","--make-rprivate","/"],check=True)\n'
-                'subprocess.run(["mount","-t","tmpfs","tmpfs",sys.argv[1]],check=True)\n'
-                'if os.listdir(sys.argv[1]): raise SystemExit("source was not hidden")\n'
+                'for path in json.loads(sys.argv[1]):\n'
+                ' subprocess.run(["mount","-t","tmpfs","tmpfs",path],check=True)\n'
+                ' if os.listdir(path): raise SystemExit("source was not hidden")\n'
                 'raise SystemExit(subprocess.run([sys.executable,sys.argv[2],"--",*sys.argv[3:]]).returncode)\n'
             )
             command = ['unshare', '--user', '--map-root-user', '--mount', sys.executable,
-                       '-c', child, source, smoke, *runtime, copy]
+                       '-c', child, json.dumps(hidden_sources), smoke, *runtime, copy]
         else:
             command = [sys.executable, smoke, '--', *runtime, str(artifact)]
-        result = subprocess.run(command, text=True, capture_output=True, timeout=600)
+        environment = os.environ.copy()
+        if options.hide_source:
+            environment['V82JSC_NO_BC_CACHE'] = '1'
+        result = subprocess.run(command, text=True, capture_output=True, timeout=600, env=environment)
     unchanged = sha256(artifact) == digest
     checks = [line for line in result.stdout.splitlines() if line.startswith(('ok ', 'not ok '))]
     passed = result.returncode == 0 and unchanged and bool(checks) and all(line.startswith('ok ') for line in checks)
@@ -82,6 +88,9 @@ def main():
                   returncode=result.returncode, unchanged=unchanged, passed=passed,
                   checks=len(checks), stdout=result.stdout, stderr=result.stderr,
                   source_hidden=options.hide_source and bool(checks))
+    if options.hide_source:
+        report['hidden_sources'] = hidden_sources
+        report['bytecode_cache_disabled'] = True
     if exported:
         report['artifact'] = str(exported)
     (work / (label + '-validation.json')).write_text(json.dumps(report, indent=2) + '\n')

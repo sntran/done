@@ -48,37 +48,49 @@ def dependency_sources(source, work):
     return overrides, provenance
 
 
-def probe_entropy(work, toolchain, target_directory, environment):
-    """Exercise the actual patched library; this is not an RNG quality test."""
-    libraries = list((target_directory / TARGET / 'debug/build').glob(
-        'aws-lc-sys-*/out/build/artifacts/libaws_lc_0_40_0_crypto.a'))
-    if len(libraries) != 1:
-        return dict(tested=False, reason='Patched AWS-LC target library is not available')
-    library = libraries[0]
+def probe_entropy(work, toolchain, environment, link_records):
+    """Test the crypto libraries selected by this link, never stale cache outputs."""
+    libraries = set()
+    for record in link_records:
+        arguments = json.loads(record.read_text())['translated']
+        for argument in arguments:
+            directory = Path(argument)
+            if 'aws-lc-sys-' in argument and directory.is_dir():
+                libraries.update(directory.glob('libaws_lc_*_crypto.a'))
+    expected = {'aws_lc_' + package['version'].replace('.', '_')
+                for package in tomllib.loads((work / 'source/Cargo.lock').read_text())['package']
+                if package['name'] == 'aws-lc-sys'}
+    selected = {library.stem.removeprefix('lib').removesuffix('_crypto') for library in libraries}
+    if selected != expected:
+        return dict(tested=False, passed=False, expected=sorted(expected), selected=sorted(selected),
+                    reason='Cannot identify all active crypto libraries from the current link')
     results = []
-    for failure in [False, True]:
-        executable = work / ('entropy-failure.com' if failure else 'entropy-probe.com')
-        command = ['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
-                   str(ROOT / 'tests/entropy.c'), str(library), '-o', str(executable)]
-        if failure:
-            command.append('-DTEST_ENTROPY_FAILURE')
-        compilation = subprocess.run(command, env=environment, capture_output=True, text=True)
-        if compilation.returncode != 0:
-            return dict(tested=False, command=command, error=compilation.stderr)
-        run = subprocess.run([str(toolchain / 'bin/ape-x86_64.elf'), str(executable)],
-                             env=environment, text=True, capture_output=True, timeout=30)
-        if failure:
-            passed = run.returncode != 0 and 'getentropy failed.' in run.stderr and not run.stdout
-        else:
-            try:
-                passed = run.returncode == 0 and json.loads(run.stdout) == dict(kind='entropy-probe', filled=512, guards=True)
-            except ValueError:
-                passed = False
-        results.append(dict(failure_injected=failure, command=command,
-                            artifact_sha256=sha256(executable), returncode=run.returncode,
-                            stdout=run.stdout, stderr=run.stderr, passed=passed))
-    return dict(tested=True, library_sha256=sha256(library),
-                passed=all(result['passed'] for result in results), results=results)
+    for library in sorted(libraries):
+        prefix = library.stem.removeprefix('lib').removesuffix('_crypto')
+        for failure in [False, True]:
+            executable = work / (prefix + ('-entropy-failure.com' if failure else '-entropy-probe.com'))
+            command = ['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'),
+                       str(ROOT / 'tests/entropy.c'), str(library), '-o', str(executable),
+                       '-DDONE_CRYPTO_SYSRAND=' + prefix + '_CRYPTO_sysrand']
+            if failure:
+                command.append('-DTEST_ENTROPY_FAILURE')
+            compilation = subprocess.run(command, env=environment, capture_output=True, text=True)
+            if compilation.returncode != 0:
+                return dict(tested=False, passed=False, command=command, error=compilation.stderr)
+            run = subprocess.run([str(toolchain / 'bin/ape-x86_64.elf'), str(executable)],
+                                 env=environment, text=True, capture_output=True, timeout=30)
+            if failure:
+                passed = run.returncode != 0 and 'getentropy failed.' in run.stderr and not run.stdout
+            else:
+                try:
+                    passed = run.returncode == 0 and json.loads(run.stdout) == dict(kind='entropy-probe', filled=512, guards=True)
+                except ValueError:
+                    passed = False
+            results.append(dict(library=str(library), library_sha256=sha256(library),
+                                failure_injected=failure, command=command,
+                                artifact_sha256=sha256(executable), returncode=run.returncode,
+                                stdout=run.stdout, stderr=run.stderr, passed=passed))
+    return dict(tested=True, passed=all(result['passed'] for result in results), results=results)
 
 
 def main():
@@ -108,7 +120,11 @@ def main():
     if options.optimize:
         command[command.index('--'):command.index('--')] = [
             '--config', 'profile.dev.opt-level="z"', '--config', 'profile.dev.codegen-units=1',
-            '--config', 'profile.dev.debug-assertions=false']
+            '--config', 'profile.dev.debug-assertions=false',
+            # Upstream AWS-LC only permits its portable no-assembly backend at
+            # OPT_LEVEL=0. Keep that supported crypto configuration while
+            # optimizing the Rust runtime and CLI. Do not bypass its guard.
+            '--config', 'profile.dev.package.aws-lc-sys.opt-level=0']
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command,
                 engine_distribution='official', bootstrap='embedded-sources',
                 optimization='size' if options.optimize else 'development')
@@ -219,7 +235,10 @@ def main():
                   engine_distribution='official', official_engine=engine_provenance,
                   link_attempts=len(set((work / 'links').glob('*.json')) - prior_links),
                   published=False, reason='Linux bring-up; non-Linux ABI and platform support remains incomplete')
-    report['entropy_probe'] = probe_entropy(work, toolchain, target_directory, environment)
+    new_links = set((work / 'links').glob('*.json')) - prior_links
+    report['entropy_probe'] = (probe_entropy(work, toolchain, environment, new_links)
+                               if result.returncode == 0 else dict(tested=False, passed=False,
+                                   reason='Current compilation did not produce a successful link'))
     status = result.returncode
     if result.returncode == 0:
         with candidate.open('rb') as program:
@@ -250,6 +269,7 @@ def main():
             status = 1
     else:
         report['failure_tail'] = (work / 'build.log').read_text(errors='replace')[-14000:]
+    report['passed'] = status == 0
     result_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return status
