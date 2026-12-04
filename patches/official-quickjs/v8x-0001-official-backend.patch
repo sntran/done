@@ -2127,7 +2127,7 @@
    }
  }
  
-@@ -371,6 +391,117 @@
+@@ -371,6 +391,205 @@
    use super::*;
  
    #[test]
@@ -2242,10 +2242,98 @@
 +  }
 +
 +  #[test]
++  fn failed_stream_rejects_and_preserves_another_runtime_pending_count() {
++    unsafe {
++      fn make_stream(
++        ctx: *mut JSContext,
++        bytes: Vec<u8>,
++      ) -> (*mut StreamingState, JSValue) {
++        unsafe {
++          let mut functions = [jsv_undefined(), jsv_undefined()];
++          let promise = JS_NewPromiseCapability(ctx, functions.as_mut_ptr());
++          let state = Box::into_raw(Box::new(StreamingState {
++            ctx,
++            bytes,
++            source_url: std::string::String::new(),
++            resolve: functions[0],
++            reject: functions[1],
++            promise: JS_DupValue(ctx, promise),
++            refcount: 2,
++            done: false,
++          }));
++          STREAMING_STATES.with(|states| states.borrow_mut().push(state));
++          STREAMING_PENDING.with(|pending| pending.set(pending.get() + 1));
++          (state, promise)
++        }
++      }
++      let baseline = STREAMING_PENDING.with(|pending| pending.get());
++      let rt1 = JS_NewRuntime();
++      let rt2 = JS_NewRuntime();
++      let ctx1 = JS_NewContext(rt1);
++      let ctx2 = JS_NewContext(rt2);
++      install_webassembly(ctx1);
++      install_webassembly(ctx2);
++      let (state1, promise1) = make_stream(ctx1, vec![0]);
++      let (state2, promise2) =
++        make_stream(ctx2, vec![0, 97, 115, 109, 1, 0, 0, 0]);
++      let mut shared1 = WasmStreamingSharedPtr {
++        ptr: state1,
++        _control: ptr::null_mut(),
++      };
++      let mut shared2 = WasmStreamingSharedPtr {
++        ptr: state2,
++        _control: ptr::null_mut(),
++      };
++      let handle1 = (&mut shared1 as *mut WasmStreamingSharedPtr).cast();
++      let handle2 = (&mut shared2 as *mut WasmStreamingSharedPtr).cast();
++      streaming_finish(handle1, None);
++      assert_eq!(JS_PromiseState(ctx1, promise1), 2);
++      let exception = JS_PromiseResult(ctx1, promise1);
++      let name = JS_GetPropertyStr(ctx1, exception, c"name".as_ptr());
++      let mut length = 0;
++      let actual = JS_ToCStringLen(ctx1, &mut length, name);
++      assert!(!actual.is_null());
++      assert_eq!(
++        std::slice::from_raw_parts(actual.cast::<u8>(), length),
++        b"CompileError"
++      );
++      JS_FreeCString(ctx1, actual);
++      JS_FreeValue(ctx1, name);
++      JS_FreeValue(ctx1, exception);
++      assert_eq!(
++        STREAMING_PENDING.with(|pending| pending.get()),
++        baseline + 1
++      );
++      streaming_finish(handle1, None);
++      streaming_abort(handle1, ptr::null());
++      JS_FreeValue(ctx1, promise1);
++      release_runtime_values(rt1);
++      JS_FreeContext(ctx1);
++      JS_FreeRuntime(rt1);
++      streaming_shared_ptr_destruct(handle1);
++      assert_eq!(
++        STREAMING_PENDING.with(|pending| pending.get()),
++        baseline + 1
++      );
++      streaming_finish(handle2, None);
++      assert_eq!(JS_PromiseState(ctx2, promise2), 1);
++      assert_eq!(STREAMING_PENDING.with(|pending| pending.get()), baseline);
++      streaming_abort(handle2, ptr::null());
++      streaming_finish(handle2, None);
++      JS_FreeValue(ctx2, promise2);
++      release_runtime_values(rt2);
++      JS_FreeContext(ctx2);
++      JS_FreeRuntime(rt2);
++      streaming_shared_ptr_destruct(handle2);
++      assert_eq!(STREAMING_PENDING.with(|pending| pending.get()), baseline);
++    }
++  }
++
++  #[test]
    fn null_reference_converts_to_js_null() {
      unsafe {
        let rt = JS_NewRuntime();
-@@ -382,6 +513,7 @@
+@@ -382,6 +601,7 @@
        assert!(jsv_is_null(&value));
  
        JS_FreeValue(ctx, value);
@@ -2253,7 +2341,7 @@
        JS_FreeContext(ctx);
        JS_FreeRuntime(rt);
      }
-@@ -433,6 +565,7 @@
+@@ -433,6 +653,7 @@
  
        JS_FreeCString(ctx, actual);
        JS_FreeValue(ctx, result);
@@ -2261,7 +2349,7 @@
        JS_FreeContext(ctx);
        JS_FreeRuntime(rt);
      }
-@@ -491,6 +624,7 @@
+@@ -491,6 +712,7 @@
        assert_eq!(result.u.int32, 2);
  
        JS_FreeValue(ctx, result);
@@ -2269,7 +2357,7 @@
        JS_FreeContext(ctx);
        JS_FreeRuntime(rt);
      }
-@@ -545,6 +679,7 @@
+@@ -545,6 +767,7 @@
  
        JS_FreeCString(ctx, actual);
        JS_FreeValue(ctx, result);
@@ -2277,7 +2365,7 @@
        JS_FreeContext(ctx);
        JS_FreeRuntime(rt);
      }
-@@ -577,6 +712,7 @@
+@@ -577,6 +800,7 @@
            new WebAssembly.Module(bytes),
          );
          const { func, memory, table } = instance.exports;
@@ -2285,7 +2373,7 @@
          [
            instance instanceof WebAssembly.Instance,
            Object.prototype.toString.call(instance),
-@@ -609,6 +745,7 @@
+@@ -609,6 +833,7 @@
  
        JS_FreeCString(ctx, actual);
        JS_FreeValue(ctx, result);
@@ -2293,7 +2381,7 @@
        JS_FreeContext(ctx);
        JS_FreeRuntime(rt);
      }
-@@ -675,7 +812,7 @@
+@@ -675,7 +900,7 @@
  thread_local! {
      static WASM: RefCell<Option<WasmState>> = const { RefCell::new(None) };
  
@@ -2302,7 +2390,7 @@
  
      static WASM_CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
  }
-@@ -1055,10 +1192,9 @@
+@@ -1055,10 +1280,9 @@
      }
      PENDING_IMPORT_EXC.with(|p| {
        let mut b = p.borrow_mut();
@@ -2314,7 +2402,7 @@
      });
      let store = with_state(|st| st.store);
      let msg = b"WebAssembly: JS import threw\0";
-@@ -1222,8 +1358,8 @@
+@@ -1222,8 +1446,8 @@
      eprintln!("[wasm] call_export returned, trap={}", !trap.is_null());
    }
  
@@ -2325,7 +2413,7 @@
    if !trap.is_null() {
      if !iso.is_null() && iso_state(iso).is_terminating() {
        if let Some(exception) = pending_import_exception {
-@@ -1324,11 +1460,13 @@
+@@ -1324,11 +1548,13 @@
      imported_function_count,
      module_bytes,
    }));
@@ -2339,7 +2427,7 @@
    let index = unsafe { v82jsc_wasm_func_index(f) }.to_string();
    if let Ok(index) = CString::new(index) {
      unsafe {
-@@ -1466,6 +1604,7 @@
+@@ -1466,6 +1692,7 @@
  ) -> JSValue {
    let obj = unsafe { JS_NewObject(ctx) };
    let env = Box::into_raw(Box::new(TableEnv { table }));
@@ -2347,7 +2435,7 @@
    let mk = |f: unsafe extern "C" fn(
      *mut JSContext,
      JSValue,
-@@ -1476,7 +1615,10 @@
+@@ -1476,7 +1703,10 @@
    ) -> JSValue| {
      let data = unsafe { JS_NewBigInt64(ctx, env as i64) };
      let mut da = [data];
@@ -2359,7 +2447,7 @@
    };
    unsafe {
      let g = mk(table_grow);
-@@ -1672,6 +1814,7 @@
+@@ -1672,6 +1902,7 @@
          result_kinds,
          name: name.clone(),
        }));
@@ -2367,7 +2455,7 @@
        let f = unsafe {
          wasm_func_new_with_env(
            store,
-@@ -1986,6 +2129,7 @@
+@@ -1986,6 +2217,7 @@
      )
    };
    let genv = Box::into_raw(Box::new(GlobalEnv { global }));
@@ -2375,7 +2463,7 @@
    let mut gd = [unsafe { JS_NewBigInt64(ctx, genv as i64) }];
    let getter = unsafe {
      JS_NewCFunctionData(ctx, global_value_get, 0, 0, 1, gd.as_mut_ptr())
-@@ -1994,6 +2138,10 @@
+@@ -1994,6 +2226,10 @@
    let setter = unsafe {
      JS_NewCFunctionData(ctx, global_value_set, 1, 0, 1, sd.as_mut_ptr())
    };
@@ -2386,7 +2474,7 @@
    let atom = unsafe { JS_NewAtom(ctx, c"value".as_ptr()) };
    unsafe {
      JS_DefinePropertyGetSet(
-@@ -2252,12 +2400,16 @@
+@@ -2252,12 +2488,16 @@
      max_pages,
      shared,
    }));
@@ -2403,7 +2491,7 @@
    let atom = unsafe { JS_NewAtom(ctx, c"buffer".as_ptr()) };
    unsafe {
      JS_DefinePropertyGetSet(
-@@ -2274,6 +2426,9 @@
+@@ -2274,6 +2514,9 @@
    let grow_fn =
      unsafe { JS_NewCFunctionData(ctx, js_mem_grow, 1, 0, 1, gd.as_mut_ptr()) };
    unsafe {
@@ -2413,7 +2501,7 @@
      JS_DefinePropertyValueStr(
        ctx,
        obj,
-@@ -2317,6 +2472,9 @@
+@@ -2317,6 +2560,9 @@
    let getter = unsafe {
      JS_NewCFunctionData(ctx, memory_buffer_get, 0, 0, 1, data_arr.as_mut_ptr())
    };
@@ -2423,7 +2511,7 @@
    let atom = unsafe { JS_NewAtom(ctx, c"buffer".as_ptr()) };
    unsafe {
      JS_DefinePropertyGetSet(
-@@ -2333,6 +2491,9 @@
+@@ -2333,6 +2579,9 @@
    let grow_fn = unsafe {
      JS_NewCFunctionData(ctx, memory_grow, 1, 0, 1, gdata.as_mut_ptr())
    };
@@ -2433,7 +2521,7 @@
    unsafe {
      JS_DefinePropertyValueStr(
        ctx,
-@@ -2491,7 +2652,7 @@
+@@ -2491,7 +2740,7 @@
      value
    };
    let helper = SETTLE.with(|c| {
@@ -2442,7 +2530,7 @@
        return h;
      }
      let src = c"(v,e)=>e?Promise.reject(v):Promise.resolve(v)";
-@@ -2505,7 +2666,7 @@
+@@ -2505,7 +2754,7 @@
        )
      };
      if f.tag != JS_TAG_EXCEPTION {
@@ -2451,7 +2539,7 @@
      }
      f
    });
-@@ -2517,7 +2678,154 @@
+@@ -2517,7 +2766,150 @@
  }
  
  thread_local! {
@@ -2559,11 +2647,7 @@
 +    state.reject = jsv_undefined();
 +    state.promise = jsv_undefined();
 +    state.ctx = ptr::null_mut();
-+    if !state.done {
-+      STREAMING_PENDING
-+        .with(|pending| pending.set(pending.get().saturating_sub(1)));
-+      state.done = true;
-+    }
++    mark_streaming_done(state);
 +    // Drop the registry's original reference. Shared Rust handles may still
 +    // own the state; their destructor can safely release an empty payload.
 +    state.refcount -= 1;
@@ -2607,7 +2691,7 @@
  }
  
  unsafe fn extern_kind_str(kind: u8) -> &'static std::ffi::CStr {
-@@ -2843,6 +3151,7 @@
+@@ -2843,6 +3235,7 @@
      refcount: 1,
      done: false,
    }));
@@ -2615,7 +2699,28 @@
    STREAMING_PENDING.with(|p| p.set(p.get() + 1));
    let data = unsafe { JS_NewBigInt64(ctx, state as i64) };
    let mut function_data = [data];
-@@ -3388,9 +3697,13 @@
+@@ -3043,10 +3436,9 @@
+   else {
+     return jsv_undefined();
+   };
+-  if state.done {
++  if !mark_streaming_done(state) {
+     return jsv_undefined();
+   }
+-  state.done = true;
+   let reason = if argc > 0 {
+     unsafe { *argv }
+   } else {
+@@ -3057,8 +3449,6 @@
+     JS_Call(ctx, state.reject, jsv_undefined(), 1, args.as_mut_ptr())
+   };
+   unsafe { JS_FreeValue(ctx, result) };
+-  STREAMING_PENDING
+-    .with(|pending| pending.set(pending.get().saturating_sub(1)));
+   jsv_undefined()
+ }
+ 
+@@ -3388,9 +3778,13 @@
      let st = &mut *ptr;
      st.refcount = st.refcount.saturating_sub(1);
      if st.refcount == 0 {
@@ -2632,11 +2737,81 @@
        drop(Box::from_raw(ptr));
      }
      (*sp).ptr = ptr::null_mut();
-@@ -3456,6 +3769,7 @@
+@@ -3427,6 +3821,18 @@
+   st.source_url = std::string::String::from_utf8_lossy(b).into_owned();
+ }
+ 
++// Every terminal path accounts for its pending stream exactly once, even
++// when compilation fails or disposal races a repeated finish/abort request.
++fn mark_streaming_done(state: &mut StreamingState) -> bool {
++  if state.done {
++    return false;
++  }
++  state.done = true;
++  STREAMING_PENDING
++    .with(|pending| pending.set(pending.get().saturating_sub(1)));
++  true
++}
++
+ pub(crate) fn streaming_finish(
+   this: *mut c_void,
+   _callback: Option<unsafe extern "C" fn(*mut c_void)>,
+@@ -3434,15 +3840,25 @@
+   let Some(st) = streaming_state(this) else {
+     return;
+   };
+-  if st.done {
++  if !mark_streaming_done(st) {
+     return;
+   }
+-  st.done = true;
+   let id = match unsafe {
+     compile_module(st.ctx, &st.bytes, "WebAssembly.compileStreaming()")
+   } {
+     Ok(id) => id,
+-    Err(_) => return,
++    Err(_) => {
++      unsafe {
++        let exception = JS_GetException(st.ctx);
++        let mut args = [exception];
++        let result =
++          JS_Call(st.ctx, st.reject, jsv_undefined(), 1, args.as_mut_ptr());
++        JS_FreeValue(st.ctx, result);
++        JS_FreeValue(st.ctx, exception);
++      }
++      super::isolate::run_microtasks_if_auto();
++      return;
++    }
+   };
+   with_state(|state| {
+     if let Some(entry) = state.modules.get_mut(id) {
+@@ -3456,19 +3872,18 @@
    unsafe {
      let r = JS_Call(st.ctx, st.resolve, jsv_undefined(), 1, args.as_mut_ptr());
      JS_FreeValue(st.ctx, r);
 +    JS_FreeValue(st.ctx, module);
    }
    super::isolate::run_microtasks_if_auto();
-   STREAMING_PENDING.with(|p| p.set(p.get().saturating_sub(1)));
+-  STREAMING_PENDING.with(|p| p.set(p.get().saturating_sub(1)));
+ }
+ 
+ pub(crate) fn streaming_abort(this: *mut c_void, exception: *const Value) {
+   let Some(st) = streaming_state(this) else {
+     return;
+   };
+-  if st.done {
++  if !mark_streaming_done(st) {
+     return;
+   }
+-  st.done = true;
+   if !exception.is_null() {
+     unsafe {
+       super::exception::mark_host_stack_boundary(st.ctx, jsval_of(exception))
+@@ -3481,7 +3896,6 @@
+     }
+     super::isolate::run_microtasks_if_auto();
+   }
+-  STREAMING_PENDING.with(|p| p.set(p.get().saturating_sub(1)));
+ }
+ 
+ fn streaming_state(this: *mut c_void) -> Option<&'static mut StreamingState> {
