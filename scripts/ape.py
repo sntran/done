@@ -126,7 +126,7 @@ def main():
     # Cosmopolitan. This selects an existing dependency feature, not a stub.
     selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs,zstd/no_asm']
     toolchain_pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
-    link_inputs = [ROOT / 'scripts/ape_link.py', ROOT / 'scripts/rust_bridge.py',
+    link_inputs = [ROOT / 'scripts/ape_link.py', ROOT / 'scripts/rust_bridge.py', ROOT / 'scripts/rust_tls.py',
                    *sorted((ROOT / 'c_src').glob('*.c'))]
     link_identity = hashlib.sha256((json.dumps(toolchain_pin, sort_keys=True) +
         ''.join(sha256(path) for path in link_inputs)).encode()).hexdigest()

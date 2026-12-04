@@ -18,31 +18,54 @@ from bootstrap import ROOT, sha256
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native', action='store_true', help='use the recorded host-native build')
+    parser.add_argument('--hide-source', action='store_true', help='hide all upstream source directories in a private Linux namespace')
     options = parser.parse_args()
     if options.native:
         artifact = ROOT / 'build/native-quickjs/deno'
         metadata = json.loads((artifact.parent / 'build.json').read_text())
         digest = metadata['artifact_sha256']
         command = [str(artifact)]
+        runtime_work = artifact.parent
     else:
         artifact = ROOT / 'dist/done.com'
         metadata = json.loads((artifact.parent / 'manifest.json').read_text())
         digest = metadata['sha256']
         pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
         command = [str(ROOT / 'build/toolchains' / ('cosmocc-' + pin['version']) / 'bin/ape-x86_64.elf'), str(artifact)]
+        runtime_work = ROOT / 'build/ape-quickjs'
     if metadata.get('engine_distribution') != 'official' or sha256(artifact) != digest:
         raise ValueError('Capabilities require the recorded, unchanged official QuickJS artifact')
+    hidden_sources = [runtime_work / name for name in ('source', 'v8x', 'quickjs')]
+    if options.hide_source:
+        child = (
+            'import json,os,subprocess,sys\n'
+            'subprocess.run(["mount","--make-rprivate","/"],check=True)\n'
+            'for path in json.loads(sys.argv[1]):\n'
+            ' subprocess.run(["mount","-t","tmpfs","tmpfs",path],check=True)\n'
+            ' if os.listdir(path): raise SystemExit("source was not hidden")\n'
+            'os.execv(sys.executable,[sys.executable,sys.argv[2],*sys.argv[3:]])\n'
+        )
+        isolated = os.environ.copy()
+        isolated.update(DONE_CAPABILITIES_SOURCES_HIDDEN='1', V82JSC_NO_BC_CACHE='1')
+        return subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable,
+                               '-c', child, json.dumps([str(p) for p in hidden_sources]), str(Path(__file__).resolve()),
+                               *(['--native'] if options.native else [])], env=isolated).returncode
+    source_hidden = os.environ.get('DONE_CAPABILITIES_SOURCES_HIDDEN') == '1'
+    if source_hidden and (os.environ.get('V82JSC_NO_BC_CACHE') != '1'
+                          or any(not path.is_dir() or any(path.iterdir()) for path in hidden_sources)):
+        raise ValueError('Source-hidden capabilities require empty upstream mounts and a disabled bytecode cache')
     results = []
     with tempfile.TemporaryDirectory(prefix='capabilities-', dir=ROOT / 'build') as temporary:
         work = Path(temporary)
         environment = {k: v for k, v in os.environ.items() if not k.startswith('DENO_')}
         environment.update(DENO_DIR=str(work / 'cache'), DENO_NO_UPDATE_CHECK='1', NO_COLOR='1')
 
-        def execute(case, arguments, expected=None, cwd=ROOT):
+        def execute(case, arguments, expected=None, cwd=ROOT, status=0, stderr_contains=None):
             try:
                 run = subprocess.run(command + arguments, cwd=cwd, env=environment,
                                      capture_output=True, text=True, timeout=120)
-                passed = run.returncode == 0 and (expected is None or run.stdout.strip() == expected)
+                passed = (run.returncode == status and (expected is None or run.stdout.strip() == expected)
+                          and (stderr_contains is None or stderr_contains in run.stderr))
                 result = dict(case=case, arguments=arguments, returncode=run.returncode,
                               stdout=run.stdout, stderr=run.stderr, passed=passed)
             except subprocess.TimeoutExpired:
@@ -56,6 +79,9 @@ def main():
         execute('tests', ['test', '--no-check', 'examples/hello_test.ts'])
         execute('typed_tests', ['test', 'examples/hello_test.ts'])
         execute('type_check', ['check', '--no-remote', 'examples/hello.ts'])
+        invalid = work / 'invalid.ts'
+        invalid.write_text('const value: string = 42; console.log(value);\n')
+        execute('type_error', ['check', '--no-remote', str(invalid)], status=1, stderr_contains='TS2322')
         execute('format_check', ['fmt', '--check', 'examples'])
         execute('lint', ['lint', 'examples'])
         execute('https_fetch', ['eval', 'const r=await fetch("https://example.com"); console.log(r.status); await r.body?.cancel();'], '200')
@@ -63,6 +89,25 @@ def main():
         execute('jsr_import', ['eval', 'import {assertEquals} from "jsr:@std/assert@1.0.14"; assertEquals(6*7,42); console.log("jsr-ok");'], 'jsr-ok')
         (work / 'deno.json').write_text(json.dumps({'tasks': {'identity': "deno eval 'console.log(Deno.execPath())'"}}))
         execute('task_self_executable', ['task', 'identity'], str(artifact), cwd=work)
+        execute('signal_listener', ['eval', '''
+          let finish; const signal = new Promise(r => finish = r);
+          const handler = () => finish(); Deno.addSignalListener("SIGUSR1", handler);
+          const timer = setTimeout(() => Deno.exit(1), 5000);
+          Deno.kill(Deno.pid, "SIGUSR1"); await signal; clearTimeout(timer);
+          Deno.removeSignalListener("SIGUSR1", handler); console.log("signal-listener-ok");
+        '''], 'signal-listener-ok')
+        execute('filesystem_watcher', ['eval', '''
+          const dir = await Deno.makeTempDir({prefix:"done-watch-"});
+          const watcher = Deno.watchFs(dir);
+          const timer = setTimeout(() => Deno.exit(1), 5000);
+          try {
+            const file = dir + "/created.txt";
+            const next = watcher[Symbol.asyncIterator]().next();
+            await Deno.writeTextFile(file, "created"); const event = await next;
+            if (event.done || !event.value.paths.includes(file)) throw Error("missing create event");
+            console.log("filesystem-watcher-ok");
+          } finally { clearTimeout(timer); watcher.close(); await Deno.remove(dir, {recursive:true}); }
+        '''], 'filesystem-watcher-ok')
 
         with socket.socket() as reserve:
             reserve.bind(('127.0.0.1', 0))
@@ -97,8 +142,9 @@ def main():
     unchanged = sha256(artifact) == digest
     report = dict(artifact_sha256=digest, engine_distribution='official', fresh_cache=True,
                   native=options.native, runs=results, unchanged=unchanged,
+                  source_hidden=source_hidden, bytecode_cache_disabled=source_hidden,
                   passed=unchanged and all(row['passed'] for row in results))
-    name = 'native-capabilities.json' if options.native else 'capabilities.json'
+    name = ('native-' if options.native else '') + ('source-hidden-' if source_hidden else '') + 'capabilities.json'
     (ROOT / 'build' / name).write_text(json.dumps(report, indent=2) + '\n')
     return 0 if report['passed'] else 1
 

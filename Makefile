@@ -1,4 +1,4 @@
-.DEFAULT_GOAL := probe
+.DEFAULT_GOAL := build
 .PHONY: fetch native verify-native verify-native-relocated verify-ape verify-ape-relocated verify-ape-windows ape-attempt audit-abi probe probe-rust verify-probe verify-probe-windows smoke smoke-native test host-tools clean run
 
 PYTHON ?= python3
@@ -9,6 +9,11 @@ HOST_TOOLS ?= pinned
 
 fetch:
 	$(PYTHON) scripts/fetch.py
+
+.PHONY: build
+build:
+	$(PYTHON) scripts/ape.py --optimize --jobs $(JOBS)
+	$(PYTHON) scripts/verify_native.py --ape --hide-source
 
 native:
 	$(PYTHON) scripts/build.py --engine $(ENGINE) --jobs $(JOBS) --host-tools $(HOST_TOOLS)
@@ -54,12 +59,18 @@ test-adapter:
 test-adapter-asan:
 	$(PYTHON) scripts/test_adapter.py --asan
 
-.PHONY: capabilities capabilities-native
+.PHONY: capabilities capabilities-native capabilities-source-hidden capabilities-native-source-hidden
 capabilities:
 	$(PYTHON) scripts/capabilities.py
 
 capabilities-native:
 	$(PYTHON) scripts/capabilities.py --native
+
+capabilities-source-hidden:
+	$(PYTHON) scripts/capabilities.py --hide-source
+
+capabilities-native-source-hidden:
+	$(PYTHON) scripts/capabilities.py --native --hide-source
 
 verify-probe:
 	$(PYTHON) scripts/verify_probe.py

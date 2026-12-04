@@ -22,7 +22,8 @@ def main():
     source = work / 'source'
     adapter = ROOT / 'c_src/official_quickjs'
     inputs = [*sorted(adapter.glob('*.c')), *sorted(adapter.glob('*.h')),
-              adapter / 'prepare.py', *sorted((ROOT / 'patches/official-quickjs').glob('*.patch'))]
+              adapter / 'prepare.py', *sorted(p for p in (ROOT / 'patches/official-quickjs').glob('*.patch')
+                                             if not p.name.startswith('v8x-'))]
     hashes = {str(p.relative_to(ROOT)): sha256(p) for p in inputs}
     environment = compiler_environment(os.environ)
     subprocess.run([sys.executable, str(adapter / 'prepare.py'), '--source', str(pristine),
