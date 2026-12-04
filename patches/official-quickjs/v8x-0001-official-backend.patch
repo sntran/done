@@ -158,7 +158,22 @@
    fn v82jsc_snapshot_capture_intrinsics(ctx: *mut JSContext, registry: JSValue);
    fn JS_DefinePropertyValueStr(
      ctx: *mut JSContext,
-@@ -1412,7 +1413,10 @@
+@@ -1099,6 +1100,14 @@
+     // Free dup'd promise-hook functions while their runtime is still alive;
+     // the thread-local would otherwise poison the next isolate on this thread.
+     super::isolate::release_promise_hooks(st.ctx);
++    super::module::release_module_caches(this, st.ctx);
++    super::function::release_runtime_function_data(st.rt);
++    for &context in &st.extra_contexts {
++      super::misc::release_context_values(context);
++      super::object::release_context_values(context);
++    }
++    super::misc::release_context_values(st.ctx);
++    super::object::release_context_values(st.ctx);
+     for c in st.extra_contexts.drain(..) {
+       JS_FreeContext(c);
+     }
+@@ -1412,7 +1421,10 @@
    isolate: *mut RealIsolate,
    ctx: *mut JSContext,
  ) {
@@ -172,6 +187,26 @@
  fn install_snapshot_restore_prerequisites(
 --- a/src/quickjs/function.rs
 +++ b/src/quickjs/function.rs
+@@ -21,8 +21,8 @@
+ //! Every shim that RETURNS a v8 handle routes its `JSValue` through
+ //! `intern`/`intern_dup` so the arena owns exactly one refcount. The dispatch
+ //! table holds an owned (`JS_DupValue`'d) copy of each callback's `data`
+-//! JSValue; it is intentionally never freed (lives for the isolate's lifetime,
+-//! like a v8 FunctionTemplate's data).
++//! JSValue; the owning runtime releases it before context teardown, together
++//! with its FunctionTemplate data. Other runtime magic indices stay stable.
+ 
+ #![allow(non_snake_case, unused)]
+ 
+@@ -37,7 +37,7 @@
+   Object, ObjectTemplate, PropertyAttribute, PropertyDescriptor, RealIsolate,
+   Signature, String, Value,
+ };
+-use std::cell::UnsafeCell;
++use std::cell::{RefCell, UnsafeCell};
+ use std::mem::MaybeUninit;
+ use std::os::raw::{c_char, c_int, c_uint, c_void};
+ use std::ptr;
 @@ -46,6 +46,7 @@
  
  unsafe extern "C" {
@@ -215,7 +250,7 @@
  }
  
  #[repr(C)]
-@@ -345,7 +353,7 @@
+@@ -345,9 +353,10 @@
  const JS_PROP_HAS_GET_QJS: c_int = 1 << 11;
  const JS_PROP_HAS_SET_QJS: c_int = 1 << 12;
  const JS_PROP_HAS_VALUE_QJS: c_int = 1 << 13;
@@ -223,8 +258,44 @@
 +const JS_PROP_NO_EXOTIC_QJS: c_int = 1 << 16;
  
  struct DispatchEntry {
++  owner_rt: *mut JSRuntime,
    callback: FunctionCallback,
-@@ -2131,6 +2139,8 @@
+ 
+   data: JSValue,
+@@ -361,6 +370,7 @@
+ 
+ #[derive(Clone, Copy, Hash, PartialEq, Eq)]
+ struct ReusableDispatchKey {
++  owner_rt: usize,
+   callback: usize,
+   data_external: Option<usize>,
+   data_is_undefined: bool,
+@@ -577,6 +587,7 @@
+       && fast_overloads.is_empty()
+       && (data_is_undefined || data_external.is_some()))
+     .then_some(ReusableDispatchKey {
++      owner_rt: unsafe { JS_GetRuntime(ctx) } as usize,
+       callback: callback as usize,
+       data_external: data_external.map(|data| data as usize),
+       data_is_undefined,
+@@ -589,6 +600,7 @@
+     }
+     let idx = t.entries.len() as c_int;
+     t.entries.push(DispatchEntry {
++      owner_rt: unsafe { JS_GetRuntime(ctx) },
+       callback,
+       data,
+       data_external,
+@@ -615,7 +627,7 @@
+   Vec<RawCFunction>,
+ )> {
+   DISPATCH.with(|t| {
+-    t.borrow().entries.get(idx as usize).map(|e| {
++    t.borrow().entries.get(idx as usize).filter(|entry| !entry.owner_rt.is_null()).map(|e| {
+       // The dispatch table is process-global and outlives any single runtime;
+       // reusable entries (undefined/External data) are shared across runtimes,
+       // including by snapshot-restored functions. The stored JSValue may
+@@ -2131,6 +2143,8 @@
    }
  }
  
@@ -233,7 +304,7 @@
  static NAMED_HANDLER_EXOTIC: JSClassExoticMethods = JSClassExoticMethods {
    get_own_property: Some(named_handler_get_own_property),
    get_own_property_names: Some(named_handler_get_own_property_names),
-@@ -2139,6 +2149,10 @@
+@@ -2139,6 +2153,10 @@
    has_property: None,
    get_property: Some(named_handler_get_property),
    set_property: Some(named_handler_set_property),
@@ -244,7 +315,7 @@
  };
  
  unsafe fn throw_termination_exception(ctx: *mut JSContext) -> JSValue {
-@@ -2641,6 +2655,7 @@
+@@ -2641,6 +2659,7 @@
  }
  
  unsafe extern "C" {
@@ -252,6 +323,192 @@
    fn JS_ToBigUint64(ctx: *mut JSContext, pres: *mut u64, val: JSValue)
    -> c_int;
  }
+@@ -2866,11 +2885,12 @@
+   if !instance.is_null() {
+     let t = unsafe { (&*instance).state() };
+     super::object::set_internal_field_count_for_value(
++      ctx,
+       this,
+       t.internal_field_count,
+     );
+     if !t.parent_fn.is_null() {
+-      super::object::mark_api_wrapper_for_value(this);
++      super::object::mark_api_wrapper_for_value(ctx, this);
+     }
+     apply_props(ctx, this, &t.props);
+     apply_accessors(ctx, this, &t.accessors);
+@@ -3549,7 +3569,9 @@
+   SCRATCH.with(|s| s.get() as usize)
+ }
+ 
+-unsafe extern "C" fn ext_finalize(_rt: *mut JSRuntime, _val: JSValue) {}
++unsafe extern "C" fn ext_finalize(_rt: *mut JSRuntime, val: JSValue) {
++  external_values().lock().unwrap().remove(&external_key(val));
++}
+ 
+ unsafe extern "C" fn named_handler_finalize(rt: *mut JSRuntime, val: JSValue) {
+   let mut class_id: JSClassID = 0;
+@@ -4212,6 +4234,10 @@
+ }
+ 
+ thread_local! {
++    static TEMPLATE_OWNERS: RefCell<std::collections::HashMap<usize, usize>> =
++        RefCell::new(std::collections::HashMap::new());
++    static SIGNATURE_OWNERS: RefCell<std::collections::HashMap<usize, usize>> =
++        RefCell::new(std::collections::HashMap::new());
+     static TEMPLATES: std::cell::RefCell<std::collections::HashMap<usize, TemplKind>> =
+         std::cell::RefCell::new(std::collections::HashMap::new());
+ }
+@@ -4223,9 +4249,99 @@
+ }
+ 
+ fn register_template(p: usize, kind: TemplKind) {
++  let isolate = current_iso();
++  if !isolate.is_null() {
++    TEMPLATE_OWNERS.with(|owners| owners.borrow_mut().insert(p, iso_state(isolate).rt as usize));
++  }
+   TEMPLATES.with(|t| {
+     t.borrow_mut().insert(p, kind);
+   });
++}
++
++/// Dispose only this runtime's owned callback/template references. Stable
++/// magic indices for other live isolates remain in place; dead tails can shrink.
++pub(crate) unsafe fn release_runtime_function_data(rt: *mut JSRuntime) {
++  let mut values = Vec::new();
++  DISPATCH.with(|table| {
++    let mut table = table.borrow_mut();
++    for entry in &mut table.entries {
++      if entry.owner_rt == rt {
++        values.push(std::mem::replace(&mut entry.data, jsv_undefined()));
++        entry.owner_rt = ptr::null_mut();
++        entry.data_external = None;
++        entry.instance = ptr::null();
++        entry.signature = ptr::null();
++        entry.fast_overloads.clear();
++      }
++    }
++    table.reusable.retain(|key, _| key.owner_rt != rt as usize);
++    while table.entries.last().is_some_and(|entry| entry.owner_rt.is_null()) {
++      table.entries.pop();
++    }
++  });
++  let mut atoms = Vec::new();
++  NAMED_GETTER_DISPATCH.with(|entries| {
++    let mut entries = entries.borrow_mut();
++    for entry in entries.iter_mut() {
++      if !entry.owner_ctx.is_null() && unsafe { JS_GetRuntime(entry.owner_ctx) } == rt {
++        values.push(std::mem::replace(&mut entry.data, jsv_undefined()));
++        atoms.push((entry.owner_ctx, entry.atom));
++        entry.atom = 0;
++        entry.owner_ctx = ptr::null_mut();
++      }
++    }
++    while entries.last().is_some_and(|entry| entry.owner_ctx.is_null()) { entries.pop(); }
++  });
++  let globals = GLOBAL_DEFINE_DISPATCH.with(|entries| {
++    let mut entries = entries.borrow_mut();
++    let mut owned = Vec::new();
++    for entry in entries.iter_mut() {
++      if !entry.is_null() && unsafe { JS_GetRuntime((**entry).handler.owner_ctx) } == rt {
++        owned.push(std::mem::replace(entry, ptr::null()));
++      }
++    }
++    while entries.last().is_some_and(|entry| entry.is_null()) { entries.pop(); }
++    owned
++  });
++  for raw in globals {
++    let entry = unsafe { Box::from_raw(raw as *mut GlobalDefineEntry) };
++    values.extend([entry.original, entry.object_ctor, entry.global, entry.handler.data]);
++  }
++  let templates = TEMPLATE_OWNERS.with(|owners| {
++    let mut owners = owners.borrow_mut();
++    let keys = owners.iter().filter_map(|(&key, &owner)| (owner == rt as usize).then_some(key)).collect::<Vec<_>>();
++    for key in &keys { owners.remove(key); }
++    keys
++  });
++  for raw in templates {
++    let kind = TEMPLATES.with(|templates| templates.borrow_mut().remove(&raw));
++    let (properties, accessors) = match kind {
++      Some(TemplKind::Func) => {
++        let mut template = unsafe { Box::from_raw(raw as *mut FnTemplate) };
++        values.extend([template.data, template.cached_proto]);
++        (std::mem::take(&mut template.props), std::mem::take(&mut template.accessors))
++      }
++      Some(TemplKind::Obj) => {
++        let mut template = unsafe { Box::from_raw(raw as *mut ObjTemplate) };
++        let state = template.state.get_mut();
++        if let Some(handler) = state.named_handler.take() { values.push(handler.data); }
++        if let Some(handler) = state.indexed_handler.take() { values.push(handler.data); }
++        (std::mem::take(&mut state.props), std::mem::take(&mut state.accessors))
++      }
++      None => continue,
++    };
++    for (key, value, _) in properties { values.extend([key, value]); }
++    for accessor in accessors { values.extend([accessor.key, accessor.data]); }
++  }
++  let signatures = SIGNATURE_OWNERS.with(|owners| {
++    let mut owners = owners.borrow_mut();
++    let keys = owners.iter().filter_map(|(&key, &owner)| (owner == rt as usize).then_some(key)).collect::<Vec<_>>();
++    for key in &keys { owners.remove(key); }
++    keys
++  });
++  for raw in signatures { drop(unsafe { Box::from_raw(raw as *mut SignatureInfo) }); }
++  for (ctx, atom) in atoms { unsafe { JS_FreeAtom(ctx, atom) }; }
++  for value in values { unsafe { JS_FreeValueRT(rt, value) }; }
+ }
+ 
+ pub(crate) fn is_template_ptr(p: *const c_void) -> bool {
+@@ -4865,6 +4981,7 @@
+       return ptr::null();
+     }
+     super::object::set_internal_field_count_for_value(
++      ctx,
+       obj,
+       t.internal_field_count,
+     );
+@@ -4877,7 +4994,7 @@
+       let dup = unsafe { JS_DupValue(ctx, proto_obj) };
+       unsafe { JS_SetPrototype(ctx, obj, dup) };
+       unsafe { JS_FreeValue(ctx, dup) };
+-      super::object::mark_api_wrapper_for_value(obj);
++      super::object::mark_api_wrapper_for_value(ctx, obj);
+     }
+     apply_props(ctx, obj, &t.props);
+     apply_accessors(ctx, obj, &t.accessors);
+@@ -5005,6 +5122,7 @@
+   }
+   let t = unsafe { (&*(templ as *const ObjTemplate)).state() };
+   super::object::set_internal_field_count_for_value(
++      ctx,
+     global,
+     t.internal_field_count,
+   );
+@@ -5134,6 +5252,7 @@
+   info: SnapshotObjectTemplateInfo,
+ ) {
+   super::object::set_internal_field_count_for_value(
++      ctx,
+     global,
+     info.internal_field_count,
+   );
+@@ -5638,9 +5757,14 @@
+   if templ.is_null() {
+     return std::ptr::null();
+   }
+-  Box::into_raw(Box::new(SignatureInfo {
++  let signature = Box::into_raw(Box::new(SignatureInfo {
+     templ: templ as *const FnTemplate,
+-  })) as *const std::os::raw::c_void
++  }));
++  let isolate = current_iso();
++  if !isolate.is_null() {
++    SIGNATURE_OWNERS.with(|owners| owners.borrow_mut().insert(signature as usize, iso_state(isolate).rt as usize));
++  }
++  signature as *const std::os::raw::c_void
+ }
+ 
+ #[unsafe(no_mangle)]
 --- a/src/quickjs/inspector.rs
 +++ b/src/quickjs/inspector.rs
 @@ -548,6 +548,7 @@
@@ -290,7 +547,15 @@
      capture: Option<
 --- a/src/quickjs/misc.rs
 +++ b/src/quickjs/misc.rs
-@@ -80,6 +80,7 @@
+@@ -42,6 +42,7 @@
+ }
+ 
+ struct ProxyRevokeEntry {
++  context: *mut JSContext,
+   proxy: JSValue,
+   revoke: JSValue,
+   revoked: bool,
+@@ -80,6 +81,7 @@
  const HEAP_SNAPSHOT_ARRAY_SAMPLE: u32 = 64;
  
  unsafe extern "C" {
@@ -298,7 +563,7 @@
    fn v82jsc_clear_error_backtrace(ctx: *mut JSContext, error: JSValue);
    fn JS_GetOwnPropertyNames(
      ctx: *mut JSContext,
-@@ -88,6 +89,7 @@
+@@ -88,6 +90,7 @@
      obj: JSValue,
      flags: c_int,
    ) -> c_int;
@@ -306,14 +571,301 @@
    fn JS_GetProperty(
      ctx: *mut JSContext,
      this_obj: JSValue,
-@@ -2120,6 +2122,7 @@
+@@ -131,6 +134,7 @@
+ fn register_proxy_revoke(ctx: *mut JSContext, proxy: JSValue, revoke: JSValue) {
+   PROXY_REVOKES.with(|entries| {
+     entries.borrow_mut().push(ProxyRevokeEntry {
++      context: ctx,
+       proxy: unsafe { JS_DupValue(ctx, proxy) },
+       revoke,
+       revoked: false,
+@@ -299,6 +303,7 @@
+   align: usize,
+   wrapper_key: Option<usize>,
+   weak_wrapper: JSValue,
++  weak_wrapper_context: *mut JSContext,
  }
  
+ thread_local! {
+@@ -547,8 +552,8 @@
+ 
+   for object in dropped {
+     unsafe {
+-      if !ctx.is_null() {
+-        JS_FreeValue(ctx, object.weak_wrapper);
++      if !object.weak_wrapper_context.is_null() {
++        JS_FreeValue(object.weak_wrapper_context, object.weak_wrapper);
+       }
+       rusty_v8_RustObj_drop(object.ptr as *mut RustObj);
+       if let Ok(layout) =
+@@ -595,9 +600,12 @@
+       .iter_mut()
+       .find(|object| object.ptr == value as usize)
+     {
+-      if !ctx.is_null() {
+-        unsafe { JS_FreeValue(ctx, object.weak_wrapper) };
++      if !object.weak_wrapper_context.is_null() {
++        unsafe {
++          JS_FreeValue(object.weak_wrapper_context, object.weak_wrapper)
++        };
+       }
++      object.weak_wrapper_context = ctx;
+       object.wrapper_key = Some(wrapper_key);
+       object.weak_wrapper = weak_wrapper;
+     } else if !ctx.is_null() {
+@@ -789,6 +797,7 @@
+         align,
+         wrapper_key: None,
+         weak_wrapper: jsv_undefined(),
++        weak_wrapper_context: ptr::null_mut(),
+       });
+     });
+   }
+@@ -901,6 +910,7 @@
+           align: 8,
+           wrapper_key: Some(wrapper.u.ptr as usize),
+           weak_wrapper,
++          weak_wrapper_context: ctx,
+         });
+       });
+ 
+@@ -2119,7 +2129,60 @@
+         std::cell::RefCell::new(HashMap::new());
+ }
+ 
++/// Release only roots owned by this context, before JS_FreeContext.
++/// Remove table entries before freeing values, which can run finalizers.
++pub(crate) unsafe fn release_context_values(ctx: *mut JSContext) {
++  if ctx.is_null() {
++    return;
++  }
++  let values = EMBEDDER_DATA.with(|data| {
++    data
++      .borrow_mut()
++      .remove(&(ctx as usize))
++      .unwrap_or_default()
++  });
++  let token =
++    SECURITY_TOKEN.with(|tokens| tokens.borrow_mut().remove(&(ctx as usize)));
++  let proxies = PROXY_REVOKES.with(|entries| {
++    let mut entries = entries.borrow_mut();
++    let mut removed = Vec::new();
++    let mut index = 0;
++    while index < entries.len() {
++      if entries[index].context == ctx {
++        removed.push(entries.remove(index));
++      } else {
++        index += 1;
++      }
++    }
++    removed
++  });
++  let weak_wrappers = CPPGC_OBJECTS.with(|objects| {
++    objects
++      .borrow_mut()
++      .iter_mut()
++      .filter_map(|object| {
++        if object.weak_wrapper_context != ctx {
++          return None;
++        }
++        object.weak_wrapper_context = ptr::null_mut();
++        object.wrapper_key = None;
++        Some(std::mem::replace(&mut object.weak_wrapper, jsv_undefined()))
++      })
++      .collect::<Vec<_>>()
++  });
++  for value in values.into_iter().chain(token).chain(weak_wrappers) {
++    unsafe { JS_FreeValue(ctx, value) };
++  }
++  for entry in proxies {
++    unsafe {
++      JS_FreeValue(ctx, entry.proxy);
++      JS_FreeValue(ctx, entry.revoke);
++    }
++  }
++}
++
  unsafe extern "C" {
 +  #[link_name = "done_qjs_JS_IsStrictEqual"]
    fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
  }
  
+@@ -2133,20 +2196,7 @@
+   if ctx.is_null() || index < 0 {
+     return;
+   }
+-  let owned = unsafe { JS_DupValue(ctx, jsval_of(value)) };
+-  EMBEDDER_DATA.with(|m| {
+-    let mut map = m.borrow_mut();
+-    let slots = map.entry(ctx as usize).or_default();
+-    let idx = index as usize;
+-    while slots.len() <= idx {
+-      slots.push(jsv_undefined());
+-    }
+-    let old = slots[idx];
+-    if old.tag < 0 {
+-      unsafe { JS_FreeValue(ctx, old) };
+-    }
+-    slots[idx] = owned;
+-  });
++  set_embedder_data_raw(ctx, index as usize, jsval_of(value));
+ }
+ 
+ /// Snapshot support: borrow every embedder-data value slot of `ctx`.
+@@ -2174,19 +2224,17 @@
+   index: usize,
+   value: JSValue,
+ ) {
++  if ctx.is_null() {
++    return;
++  }
+   let owned = unsafe { JS_DupValue(ctx, value) };
+-  EMBEDDER_DATA.with(|m| {
++  let old = EMBEDDER_DATA.with(|m| {
+     let mut map = m.borrow_mut();
+     let slots = map.entry(ctx as usize).or_default();
+-    while slots.len() <= index {
+-      slots.push(jsv_undefined());
+-    }
+-    let old = slots[index];
+-    if old.tag < 0 {
+-      unsafe { JS_FreeValue(ctx, old) };
+-    }
+-    slots[index] = owned;
++    slots.resize(slots.len().max(index + 1), jsv_undefined());
++    std::mem::replace(&mut slots[index], owned)
+   });
++  unsafe { JS_FreeValue(ctx, old) };
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -2220,13 +2268,10 @@
+     return;
+   }
+   let owned = unsafe { JS_DupValue(ctx, jsval_of(value)) };
+-  SECURITY_TOKEN.with(|m| {
+-    if let Some(old) = m.borrow_mut().insert(ctx as usize, owned) {
+-      if old.tag < 0 {
+-        unsafe { JS_FreeValue(ctx, old) };
+-      }
+-    }
+-  });
++  let old = SECURITY_TOKEN.with(|m| m.borrow_mut().insert(ctx as usize, owned));
++  if let Some(old) = old {
++    unsafe { JS_FreeValue(ctx, old) };
++  }
+ }
+ 
+ fn context_security_token(ctx: *mut JSContext) -> JSValue {
+@@ -2278,13 +2323,10 @@
+   if ctx.is_null() {
+     return;
+   }
+-  SECURITY_TOKEN.with(|m| {
+-    if let Some(old) = m.borrow_mut().remove(&(ctx as usize)) {
+-      if old.tag < 0 {
+-        unsafe { JS_FreeValue(ctx, old) };
+-      }
+-    }
+-  });
++  let old = SECURITY_TOKEN.with(|m| m.borrow_mut().remove(&(ctx as usize)));
++  if let Some(old) = old {
++    unsafe { JS_FreeValue(ctx, old) };
++  }
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -3252,3 +3294,90 @@
+ ) {
+   super::wasm::module_compilation_set_url(this, url, length);
+ }
++
++#[cfg(all(test, feature = "link_quickjs"))]
++mod context_root_cleanup_tests {
++  use super::*;
++
++  #[test]
++  fn misc_context_roots_preserve_other_contexts_and_release_weak_refs_once() {
++    unsafe {
++      let rt = JS_NewRuntime();
++      let nested_rt = JS_NewRuntime();
++      assert!(!rt.is_null() && !nested_rt.is_null());
++      let contexts = [
++        JS_NewContext(rt),
++        JS_NewContext(rt),
++        JS_NewContext(nested_rt),
++      ];
++      for (index, ctx) in contexts.into_iter().enumerate() {
++        assert!(!ctx.is_null());
++        let value = JS_NewObject(ctx);
++        set_embedder_data_raw(ctx, 0, value);
++        // Replacing a slot must release its old owning ref as well.
++        set_embedder_data_raw(ctx, 0, value);
++        SECURITY_TOKEN.with(|tokens| {
++          tokens
++            .borrow_mut()
++            .insert(ctx as usize, JS_DupValue(ctx, value));
++        });
++        register_proxy_revoke(ctx, value, JS_NewObject(ctx));
++        let weak_wrapper = new_native_weak_ref(ctx, value);
++        assert!(!jsv_is_undefined(&weak_wrapper));
++        CPPGC_OBJECTS.with(|objects| {
++          objects.borrow_mut().push(CppGcObject {
++            // Borrowed sentinels: cleanup must never drop a RustObj.
++            ptr: 8 * (index + 1),
++            size: 0,
++            align: 8,
++            wrapper_key: Some(value_key_for_test(value)),
++            weak_wrapper,
++            weak_wrapper_context: ctx,
++          });
++        });
++        JS_FreeValue(ctx, value);
++      }
++      release_context_values(contexts[0]);
++      release_context_values(contexts[0]);
++      assert!(embedder_data_snapshot(contexts[0]).is_empty());
++      SECURITY_TOKEN
++        .with(|t| assert!(!t.borrow().contains_key(&(contexts[0] as usize))));
++      PROXY_REVOKES.with(|t| {
++        assert!(!t.borrow().iter().any(|e| e.context == contexts[0]))
++      });
++      for ctx in &contexts[1..] {
++        assert_eq!(embedder_data_snapshot(*ctx).len(), 1);
++        SECURITY_TOKEN
++          .with(|t| assert!(t.borrow().contains_key(&(*ctx as usize))));
++        PROXY_REVOKES
++          .with(|t| assert!(t.borrow().iter().any(|e| e.context == *ctx)));
++      }
++      CPPGC_OBJECTS.with(|objects| {
++        let objects = objects.borrow();
++        let first = objects.iter().find(|object| object.ptr == 8).unwrap();
++        assert!(first.wrapper_key.is_none());
++        assert!(first.weak_wrapper_context.is_null());
++        assert!(jsv_is_undefined(&first.weak_wrapper));
++      });
++      JS_FreeContext(contexts[0]);
++      release_context_values(contexts[1]);
++      JS_FreeContext(contexts[1]);
++      JS_FreeRuntime(rt);
++      assert_eq!(embedder_data_snapshot(contexts[2]).len(), 1);
++      release_context_values(contexts[2]);
++      JS_FreeContext(contexts[2]);
++      JS_FreeRuntime(nested_rt);
++      // The native collector retains responsibility for native allocations;
++      // these test records contain no allocation and cannot be collected.
++      CPPGC_OBJECTS.with(|objects| {
++        objects
++          .borrow_mut()
++          .retain(|object| ![8, 16, 24].contains(&object.ptr));
++      });
++    }
++  }
++
++  unsafe fn value_key_for_test(value: JSValue) -> usize {
++    unsafe { value.u.ptr as usize }
++  }
++}
 --- a/src/quickjs/mod.rs
 +++ b/src/quickjs/mod.rs
 @@ -45,7 +45,9 @@
@@ -326,17 +878,24 @@
      fn v82jsc_ensure_error_backtrace(ctx: *mut JSContext, error: JSValue);
    }
  
-@@ -1713,6 +1715,22 @@
+@@ -1713,6 +1715,163 @@
      }
      rv.set_bool(true);
      v8::Intercepted::kYes
 +  }
 +
++  fn official_initialize_platform() {
++    static INIT: std::sync::Once = std::sync::Once::new();
++    INIT.call_once(|| {
++      let platform = v8::new_default_platform(0, false).make_shared();
++      v8::V8::initialize_platform(platform);
++      v8::V8::initialize();
++    });
++  }
++
 +  #[test]
 +  fn official_source_bootstrap_context_evaluates() {
-+    let platform = v8::new_default_platform(0, false).make_shared();
-+    v8::V8::initialize_platform(platform);
-+    v8::V8::initialize();
++    official_initialize_platform();
 +    let isolate = &mut v8::Isolate::new(Default::default());
 +    let scope = std::pin::pin!(v8::HandleScope::new(isolate));
 +    let scope = &mut scope.init();
@@ -346,11 +905,158 @@
 +    let script = v8::Script::compile(scope, code, None).unwrap();
 +    let result = script.run(scope).unwrap();
 +    assert_eq!(result.to_rust_string_lossy(scope), "2");
++  }
++
++  fn official_resolve_no_imports<'s>(
++    _context: v8::Local<'s, v8::Context>,
++    _specifier: v8::Local<'s, v8::String>,
++    _attributes: v8::Local<'s, v8::FixedArray>,
++    _referrer: v8::Local<'s, v8::Module>,
++  ) -> Option<v8::Local<'s, v8::Module>> {
++    None
++  }
++
++  fn official_synthetic_payload<'s>(
++    context: v8::Local<'s, v8::Context>,
++    module: v8::Local<v8::Module>,
++  ) -> Option<v8::Local<'s, v8::Value>> {
++    v8::callback_scope!(unsafe scope, context);
++    let name = v8::String::new(scope, "payload").unwrap();
++    let value = v8::Object::new(scope);
++    let answer = v8::String::new(scope, "answer").unwrap();
++    let number = v8::Integer::new(scope, 42);
++    value.set(scope, answer.into(), number.into()).unwrap();
++    module.set_synthetic_module_export(scope, name, value.into()).unwrap();
++    Some(v8::undefined(scope).into())
++  }
++
++  #[test]
++  fn official_source_modules_release_before_teardown() {
++    official_initialize_platform();
++    for _round in 0..3 {
++      for stage in 0..3 {
++        let isolate = &mut v8::Isolate::new(Default::default());
++        let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++        let scope = &mut scope.init();
++        let context = v8::Context::new(scope, Default::default());
++        let scope = &mut v8::ContextScope::new(scope, context);
++        let code = v8::String::new(scope, "export const payload={answer:42};").unwrap();
++        let mut source = v8::script_compiler::Source::new(code, None);
++        let module = v8::script_compiler::compile_module(scope, &mut source).unwrap();
++        if stage > 0 {
++          assert_eq!(module.instantiate_module(scope, official_resolve_no_imports), Some(true));
++        }
++        if stage > 1 {
++          module.evaluate(scope).unwrap();
++          let namespace = module.get_module_namespace().to_object(scope).unwrap();
++          let name = v8::String::new(scope, "payload").unwrap();
++          let payload = namespace.get(scope, name.into()).unwrap().to_object(scope).unwrap();
++          let answer = v8::String::new(scope, "answer").unwrap();
++          assert_eq!(payload.get(scope, answer.into()).unwrap().integer_value(scope), Some(42));
++        }
++      }
++      // Exercise the engine module loader and retained dependency definitions.
++      assert_duplicate_module_requests_resolve_once();
++    }
++  }
++
++  #[test]
++  fn official_source_synthetic_exports_release_before_teardown() {
++    official_initialize_platform();
++    for _round in 0..3 {
++      for evaluated in [false, true] {
++        let isolate = &mut v8::Isolate::new(Default::default());
++        let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++        let scope = &mut scope.init();
++        let context = v8::Context::new(scope, Default::default());
++        let scope = &mut v8::ContextScope::new(scope, context);
++        let name = v8::String::new(scope, "official:synthetic-dispose").unwrap();
++        let export = v8::String::new(scope, "payload").unwrap();
++        let module = v8::Module::create_synthetic_module(scope, name, &[export], official_synthetic_payload);
++        if evaluated {
++          assert_eq!(module.instantiate_module(scope, official_resolve_no_imports), Some(true));
++          module.evaluate(scope).unwrap();
++          let namespace = module.get_module_namespace().to_object(scope).unwrap();
++          let payload = namespace.get(scope, export.into()).unwrap().to_object(scope).unwrap();
++          let answer = v8::String::new(scope, "answer").unwrap();
++          assert_eq!(payload.get(scope, answer.into()).unwrap().integer_value(scope), Some(42));
++        } else {
++          let queued = v8::Object::new(scope);
++          assert_eq!(module.set_synthetic_module_export(scope, export, queued.into()), Some(true));
++        }
++      }
++    }
++  }
++
++  #[test]
++  fn official_source_function_templates_release_before_teardown() {
++    official_initialize_platform();
++    for _round in 0..3 {
++      let isolate = &mut v8::Isolate::new(Default::default());
++      let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++      let scope = &mut scope.init();
++      let context = v8::Context::new(scope, Default::default());
++      let scope = &mut v8::ContextScope::new(scope, context);
++      let data = v8::Object::new(scope);
++      let answer = v8::String::new(scope, "answer").unwrap();
++      let number = v8::Integer::new(scope, 42);
++      data.set(scope, answer.into(), number.into()).unwrap();
++      let template = v8::FunctionTemplate::builder(|_scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| { if !args.is_construct_call() { rv.set(args.data()); } })
++        .data(data.into()).build(scope);
++      let property = v8::String::new(scope, "templateData").unwrap();
++      template.set(property.into(), data.into());
++      let instance = template.instance_template(scope);
++      instance.set(property.into(), data.into());
++      let function = template.get_function(scope).unwrap();
++      let receiver = v8::undefined(scope).into();
++      let result = function.call(scope, receiver, &[]).unwrap().to_object(scope).unwrap();
++      assert_eq!(result.get(scope, answer.into()).unwrap().integer_value(scope), Some(42));
++      let object = function.new_instance(scope, &[]).unwrap();
++      assert!(object.get(scope, property.into()).unwrap().is_object());
++    }
++  }
++
++  #[test]
++  fn official_source_nested_isolate_disposal_preserves_callbacks() {
++    official_initialize_platform();
++    let mut outer = v8::Isolate::new(Default::default());
++    let scope = std::pin::pin!(v8::HandleScope::new(&mut outer));
++    let scope = &mut scope.init();
++    let context = v8::Context::new(scope, Default::default());
++    let scope = &mut v8::ContextScope::new(scope, context);
++    let template = v8::FunctionTemplate::new(scope, |_scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| rv.set_int32(42));
++    let function = template.get_function(scope).unwrap();
++    {
++      let mut inner = v8::Isolate::new(Default::default());
++      let scope = std::pin::pin!(v8::HandleScope::new(&mut inner));
++      let scope = &mut scope.init();
++      let context = v8::Context::new(scope, Default::default());
++      let scope = &mut v8::ContextScope::new(scope, context);
++      let template = v8::FunctionTemplate::new(scope, |_scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| rv.set_int32(1));
++      let function = template.get_function(scope).unwrap();
++      let receiver = v8::undefined(scope).into();
++      assert_eq!(function.call(scope, receiver, &[]).unwrap().integer_value(scope), Some(1));
++    }
++    let receiver = v8::undefined(scope).into();
++    assert_eq!(function.call(scope, receiver, &[]).unwrap().integer_value(scope), Some(42));
    }
  
    #[test]
 --- a/src/quickjs/module.rs
 +++ b/src/quickjs/module.rs
+@@ -24,9 +24,9 @@
+ //! Refcount discipline: every handle we return is routed through
+ //! `intern`/`intern_dup`; every `JSValue` we create and don't keep is
+ //! `JS_FreeValue`d. The bytecode `JSValue` (owned at +1 from the COMPILE_ONLY
+-//! eval) is stored in a side table and freed on isolate drop is *not* attempted
+-//! (QuickJS frees module bytecode through the module def); we dup before handing
+-//! it to `JS_EvalFunction` (which consumes one ref).
++//! eval) is owned by the side table until evaluation consumes it or isolate
++//! teardown frees it. Def caches borrow the context's loaded-module references;
++//! loader compilation results are released after extracting that borrowed def.
+ #![allow(non_snake_case, unused)]
+ 
+ use std::cell::RefCell;
 @@ -63,6 +63,7 @@
  use crate::support::{MaybeBool, int};
  
@@ -385,6 +1091,132 @@
    fn v82jsc_mark_skip_next_async_frame(
      ctx: *mut JSContext,
      error: JSValue,
+@@ -725,6 +730,11 @@
+     static SOURCE_CB: std::cell::Cell<Option<ResolveSourceCallback<'static>>> =
+         const { std::cell::Cell::new(None) };
+ 
++    // Own the wrapper cells until their isolate is disposed. Globals and
++    // module-name caches borrow their identities while scopes come and go.
++    static OWNED_MODULE_WRAPPERS: RefCell<Vec<*mut JSValue>> =
++        RefCell::new(Vec::new());
++
+     static ACTIVE_MODULE_ISOLATE: std::cell::Cell<usize> =
+         const { std::cell::Cell::new(0) };
+ 
+@@ -735,6 +745,7 @@
+ 
+ #[derive(Default)]
+ struct ModuleCacheState {
++  owned_module_wrappers: Vec<*mut JSValue>,
+   module_state: HashMap<usize, ModuleState>,
+   module_sources_by_name: HashMap<std::string::String, std::string::String>,
+   module_def_cache: HashMap<std::string::String, usize>,
+@@ -780,6 +791,7 @@
+ 
+ fn take_module_cache_state() -> ModuleCacheState {
+   ModuleCacheState {
++    owned_module_wrappers: OWNED_MODULE_WRAPPERS.with(|v| std::mem::take(&mut *v.borrow_mut())),
+     module_state: MODULE_STATE.with(|v| std::mem::take(&mut *v.borrow_mut())),
+     module_sources_by_name: MODULE_SOURCES_BY_NAME
+       .with(|v| std::mem::take(&mut *v.borrow_mut())),
+@@ -822,6 +834,7 @@
+ }
+ 
+ fn restore_module_cache_state(state: ModuleCacheState) {
++  OWNED_MODULE_WRAPPERS.with(|v| *v.borrow_mut() = state.owned_module_wrappers);
+   MODULE_STATE.with(|v| *v.borrow_mut() = state.module_state);
+   MODULE_SOURCES_BY_NAME
+     .with(|v| *v.borrow_mut() = state.module_sources_by_name);
+@@ -879,6 +892,44 @@
+     restore_module_cache_state(state);
+     active.set(next);
+   });
++}
++
++/// Release the cache's owning references while all contexts are still alive.
++/// Cached defs, name-to-wrapper values and graph targets are borrowed; only
++/// compilation results, synthetic copies and allocated wrapper cells own +1.
++pub(crate) unsafe fn release_module_caches(isolate: *mut RealIsolate, ctx: *mut JSContext) {
++  let key = isolate as usize;
++  let mut state = ACTIVE_MODULE_ISOLATE.with(|active| {
++    if active.get() == key {
++      active.set(0);
++      Some(take_module_cache_state())
++    } else {
++      MODULE_CACHE_STATES.with(|states| states.borrow_mut().remove(&key))
++    }
++  });
++  let Some(state) = state.as_mut() else { return; };
++  for (_, module) in state.module_state.drain() {
++    if let Some(value) = module.bytecode {
++      unsafe { JS_FreeValue(module.context, value) };
++    }
++  }
++  for (_, exports) in state.synthetic_exports.drain().chain(state.synthetic_ns_exports.drain()) {
++    for (_, value) in exports {
++      unsafe { JS_FreeValue(ctx, value) };
++    }
++  }
++  for (_, (_, value)) in state.synthetic_eval_steps.drain() {
++    unsafe { JS_FreeValue(ctx, value) };
++  }
++  if let Some(value) = state.dyn_import_chain.take() {
++    unsafe { JS_FreeValue(ctx, value) };
++  }
++  for slot in state.owned_module_wrappers.drain(..) {
++    unsafe {
++      JS_FreeValue(ctx, *slot);
++      drop(Box::from_raw(slot));
++    }
++  }
+ }
+ 
+ pub(crate) fn discard_module_caches(isolate: *mut RealIsolate) {
+@@ -2733,7 +2784,9 @@
+ /// so they must never be recycled by handle-scope pops the way arena slots
+ /// are. Owns the +1 JSValue; reclaimed only at registry teardown.
+ fn intern_module(v: JSValue) -> *const Module {
+-  Box::into_raw(Box::new(v)) as *const Module
++  let slot = Box::into_raw(Box::new(v));
++  OWNED_MODULE_WRAPPERS.with(|slots| slots.borrow_mut().push(slot));
++  slot as *const Module
+ }
+ 
+ /// Tape replay: after the deferred ModuleEval entries ran, resolve each
+@@ -3464,7 +3517,10 @@
+       MODULE_DEF_CACHE.with(|c| {
+         c.borrow_mut().insert(name.to_string(), def as usize);
+       });
+-      unsafe { populate_import_meta(ctx, def, name) };
++      unsafe {
++        populate_import_meta(ctx, def, name);
++        JS_FreeValue(ctx, m);
++      };
+       return def;
+     }
+ 
+@@ -3514,7 +3570,10 @@
+   MODULE_DEF_CACHE.with(|c| {
+     c.borrow_mut().insert(name.to_string(), m as usize);
+   });
+-  unsafe { populate_import_meta(ctx, m, name) };
++  unsafe {
++    populate_import_meta(ctx, m, name);
++    JS_FreeValue(ctx, result);
++  };
+ 
+   m
+ }
+@@ -5495,6 +5554,9 @@
+ 
+     if let Some(d) = cached {
+       let def = d as *mut JSModuleDef;
++      if let Some(value) = bytecode {
++        unsafe { JS_FreeValue(ctx, value) };
++      }
+ 
+       if unsafe { v82jsc_module_is_evaluated(def) } == 0
+         && unsafe { v82jsc_module_eval_started(def) } != 0
 --- a/src/quickjs/object.rs
 +++ b/src/quickjs/object.rs
 @@ -30,6 +30,7 @@
@@ -414,6 +1246,293 @@
    fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
    fn JS_GetOwnPropertyNames(
      ctx: *mut JSContext,
+@@ -257,6 +261,7 @@
+ 
+ #[derive(Clone, Copy)]
+ struct ObjectAccessorEntry {
++  context: *mut JSContext,
+   getter: AccessorNameGetterCallback,
+   setter: Option<AccessorNameSetterCallback>,
+   data: JSValue,
+@@ -266,7 +271,7 @@
+ }
+ 
+ thread_local! {
+-    static OBJECT_ACCESSORS: std::cell::RefCell<Vec<ObjectAccessorEntry>> =
++    static OBJECT_ACCESSORS: std::cell::RefCell<Vec<Option<ObjectAccessorEntry>>> =
+         const { std::cell::RefCell::new(Vec::new()) };
+ }
+ 
+@@ -288,14 +293,15 @@
+   OBJECT_ACCESSORS.with(|entries| {
+     let mut entries = entries.borrow_mut();
+     let magic = entries.len() as c_int;
+-    entries.push(ObjectAccessorEntry {
++    entries.push(Some(ObjectAccessorEntry {
++      context: ctx,
+       getter,
+       setter,
+       data,
+       atom,
+       attr,
+       lazy,
+-    });
++    }));
+     magic
+   })
+ }
+@@ -304,7 +310,8 @@
+   if magic < 0 {
+     return None;
+   }
+-  OBJECT_ACCESSORS.with(|entries| entries.borrow().get(magic as usize).copied())
++  OBJECT_ACCESSORS
++    .with(|entries| entries.borrow().get(magic as usize).copied().flatten())
+ }
+ 
+ unsafe fn object_accessor_cfunc(
+@@ -1807,6 +1814,12 @@
+ }
+ 
+ thread_local! {
++    // Addresses are borrowed identities, never JSValue roots. Remove them with
++    // their context so a subsequent runtime cannot inherit stale metadata.
++    static OBJECT_OWNERS: std::cell::RefCell<
++        std::collections::HashMap<usize, *mut JSContext>,
++    > = std::cell::RefCell::new(std::collections::HashMap::new());
++
+     static WRAP_TABLE: std::cell::RefCell<
+         std::collections::HashMap<(usize, u16), usize>,
+     > = std::cell::RefCell::new(std::collections::HashMap::new());
+@@ -1833,13 +1846,84 @@
+   unsafe { v.u.ptr as usize }
+ }
+ 
++// Remove borrowed host pointers without dropping or freeing their pointees.
++fn remove_object_metadata(key: usize) -> Vec<JSValue> {
++  WRAP_TABLE.with(|t| t.borrow_mut().retain(|(object, _), _| *object != key));
++  API_WRAPPERS.with(|t| t.borrow_mut().remove(&key));
++  ALIGNED_FIELDS
++    .with(|t| t.borrow_mut().retain(|(object, _, _), _| *object != key));
++  INTERNAL_FIELDS.with(|t| t.borrow_mut().remove(&key).unwrap_or_default())
++}
++
++/// Release only this context's Rust-owned roots before JS_FreeContext.
++/// The caller must keep the context and its runtime alive for this call.
++pub(crate) unsafe fn release_context_values(ctx: *mut JSContext) {
++  if ctx.is_null() {
++    return;
++  }
++  let keys = OBJECT_OWNERS.with(|owners| {
++    let mut owners = owners.borrow_mut();
++    let keys = owners
++      .iter()
++      .filter_map(|(&key, &owner)| (owner == ctx).then_some(key))
++      .collect::<Vec<_>>();
++    for key in &keys {
++      owners.remove(key);
++    }
++    keys
++  });
++  let values = keys
++    .into_iter()
++    .flat_map(remove_object_metadata)
++    .collect::<Vec<_>>();
++  // Magic ids are positional and may still be used by another live isolate.
++  let accessors = OBJECT_ACCESSORS.with(|entries| {
++    entries
++      .borrow_mut()
++      .iter_mut()
++      .filter_map(|entry| {
++        if entry.as_ref().is_some_and(|entry| entry.context == ctx) {
++          entry.take()
++        } else {
++          None
++        }
++      })
++      .collect::<Vec<_>>()
++  });
++  for value in values {
++    unsafe { JS_FreeValue(ctx, value) };
++  }
++  for entry in accessors {
++    unsafe {
++      JS_FreeValue(ctx, entry.data);
++      JS_FreeAtom(ctx, entry.atom);
++    }
++  }
++}
++
+ pub(crate) fn set_internal_field_count_for_value(
++  ctx: *mut JSContext,
+   obj: JSValue,
+   count: crate::support::int,
+ ) {
+-  if count <= 0 || !jsv_is_object(&obj) {
++  if ctx.is_null() || !jsv_is_object(&obj) {
+     return;
+   }
++  let key = value_key(obj);
++  let old_context = OBJECT_OWNERS
++    .with(|owners| owners.borrow_mut().remove(&key).unwrap_or(ctx));
++  // This initializes a newly created object, including when its address was
++  // previously used by an already collected wrapper.
++  let old_fields = remove_object_metadata(key);
++  for value in old_fields {
++    unsafe { JS_FreeValue(old_context, value) };
++  }
++  if count <= 0 {
++    return;
++  }
++  OBJECT_OWNERS.with(|owners| {
++    owners.borrow_mut().insert(key, ctx);
++  });
+   let mut fields = Vec::with_capacity(count as usize);
+   for _ in 0..count {
+     fields.push(jsv_undefined());
+@@ -1849,11 +1933,14 @@
+   });
+ }
+ 
+-pub(crate) fn mark_api_wrapper_for_value(obj: JSValue) {
+-  if !jsv_is_object(&obj) {
++pub(crate) fn mark_api_wrapper_for_value(ctx: *mut JSContext, obj: JSValue) {
++  if ctx.is_null() || !jsv_is_object(&obj) {
+     return;
+   }
+   let key = value_key(obj);
++  OBJECT_OWNERS.with(|owners| {
++    owners.borrow_mut().entry(key).or_insert(ctx);
++  });
+   API_WRAPPERS.with(|t| {
+     t.borrow_mut().insert(key);
+   });
+@@ -1884,7 +1971,14 @@
+   if wrapper.is_null() {
+     return;
+   }
++  let ctx = current_ctx();
++  if ctx.is_null() {
++    return;
++  }
+   let key = wrap_key(wrapper);
++  OBJECT_OWNERS.with(|owners| {
++    owners.borrow_mut().entry(key).or_insert(ctx);
++  });
+   WRAP_TABLE.with(|t| {
+     t.borrow_mut().insert((key, tag), value as usize);
+   });
+@@ -2069,19 +2163,13 @@
+   }
+   let key = value_key(jsval_of(this));
+   let value = unsafe { JS_DupValue(ctx, jsval_of(data)) };
+-  INTERNAL_FIELDS.with(|t| {
++  let old = INTERNAL_FIELDS.with(|t| {
+     let mut t = t.borrow_mut();
+-    let Some(fields) = t.get_mut(&key) else {
+-      unsafe { JS_FreeValue(ctx, value) };
+-      return;
+-    };
+-    let Some(slot) = fields.get_mut(index as usize) else {
+-      unsafe { JS_FreeValue(ctx, value) };
+-      return;
+-    };
+-    let old = std::mem::replace(slot, value);
+-    unsafe { JS_FreeValue(ctx, old) };
++    t.get_mut(&key)
++      .and_then(|fields| fields.get_mut(index as usize))
++      .map(|slot| std::mem::replace(slot, value))
+   });
++  unsafe { JS_FreeValue(ctx, old.unwrap_or(value)) };
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -2279,3 +2367,85 @@
+     intern::<crate::RegExp>(regexp) as *const std::os::raw::c_void
+   }
+ }
++
++#[cfg(all(test, feature = "link_quickjs"))]
++mod context_root_cleanup_tests {
++  use super::*;
++
++  unsafe extern "C" fn getter(
++    _name: crate::SealedLocal<crate::Name>,
++    _info: *const crate::PropertyCallbackInfo<crate::Value>,
++  ) {
++  }
++
++  #[test]
++  fn object_context_roots_preserve_other_contexts_and_accessor_ids() {
++    unsafe {
++      let rt = JS_NewRuntime();
++      let nested_rt = JS_NewRuntime();
++      assert!(!rt.is_null() && !nested_rt.is_null());
++      let contexts = [
++        JS_NewContext(rt),
++        JS_NewContext(rt),
++        JS_NewContext(nested_rt),
++      ];
++      let mut keys = Vec::new();
++      let mut objects = Vec::new();
++      let mut magic_ids = Vec::new();
++      for ctx in contexts {
++        assert!(!ctx.is_null());
++        let object = JS_NewObject(ctx);
++        let key = value_key(object);
++        keys.push(key);
++        objects.push(object);
++        set_internal_field_count_for_value(ctx, object, 1);
++        mark_api_wrapper_for_value(ctx, object);
++        // The internal field is the last owning reference to a JS object.
++        INTERNAL_FIELDS.with(|fields| {
++          fields.borrow_mut().get_mut(&key).unwrap()[0] = JS_NewObject(ctx);
++        });
++        WRAP_TABLE.with(|t| t.borrow_mut().insert((key, 1), 8));
++        ALIGNED_FIELDS.with(|t| t.borrow_mut().insert((key, 0, 1), 8));
++        let atom = JS_NewAtom(ctx, c"accessor".as_ptr());
++        let data = JS_NewObject(ctx);
++        let magic =
++          register_object_accessor(ctx, atom, getter, None, data, 0, false);
++        magic_ids.push(magic);
++        JS_FreeValue(ctx, data);
++        JS_FreeAtom(ctx, atom);
++      }
++      JS_FreeValue(contexts[0], objects[0]);
++      release_context_values(contexts[0]);
++      release_context_values(contexts[0]);
++      assert!(lookup_object_accessor(magic_ids[0]).is_none());
++      for index in 1..contexts.len() {
++        let entry = lookup_object_accessor(magic_ids[index]).unwrap();
++        assert_eq!(entry.context, contexts[index]);
++        assert!(jsv_is_object(&entry.data));
++        INTERNAL_FIELDS
++          .with(|t| assert!(t.borrow().contains_key(&keys[index])));
++      }
++      for (table, table_contains_key) in [
++        ("owners", OBJECT_OWNERS.with(|t| t.borrow().contains_key(&keys[0]))),
++        ("fields", INTERNAL_FIELDS.with(|t| t.borrow().contains_key(&keys[0]))),
++        ("api", API_WRAPPERS.with(|t| t.borrow().contains(&keys[0]))),
++        ("wrap", WRAP_TABLE.with(|t| t.borrow().contains_key(&(keys[0], 1)))),
++        ("aligned", ALIGNED_FIELDS.with(|t| t.borrow().contains_key(&(keys[0], 0, 1)))),
++      ] {
++        assert!(!table_contains_key, "stale {table}");
++      }
++      // Both live contexts retain their roots after the first runtime's first
++      // context has gone away. Runtime teardown checks for leaked JS roots.
++      JS_FreeContext(contexts[0]);
++      JS_FreeValue(contexts[1], objects[1]);
++      release_context_values(contexts[1]);
++      JS_FreeContext(contexts[1]);
++      JS_FreeRuntime(rt);
++      assert!(lookup_object_accessor(magic_ids[2]).is_some());
++      JS_FreeValue(contexts[2], objects[2]);
++      release_context_values(contexts[2]);
++      JS_FreeContext(contexts[2]);
++      JS_FreeRuntime(nested_rt);
++    }
++  }
++}
 --- a/src/quickjs/primitive.rs
 +++ b/src/quickjs/primitive.rs
 @@ -14,12 +14,14 @@
