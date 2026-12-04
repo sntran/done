@@ -159,15 +159,16 @@
    fn v82jsc_snapshot_capture_intrinsics(ctx: *mut JSContext, registry: JSValue);
    fn JS_DefinePropertyValueStr(
      ctx: *mut JSContext,
-@@ -1049,6 +1050,7 @@
+@@ -1049,6 +1050,8 @@
    let _lifecycle_guard = runtime_lifecycle_lock();
    unsafe {
      let mut st = Box::from_raw(this as *mut IsoState);
 +    super::misc::release_cppgc_runtime_objects(st.rt);
++    super::wasm::release_runtime_values(st.rt);
  
      for weak in st.weak_handles.drain(..) {
        JS_FreeValue(weak.context, weak.weak_ref);
-@@ -1099,6 +1101,14 @@
+@@ -1099,6 +1102,14 @@
      // Free dup'd promise-hook functions while their runtime is still alive;
      // the thread-local would otherwise poison the next isolate on this thread.
      super::isolate::release_promise_hooks(st.ctx);
@@ -182,7 +183,7 @@
      for c in st.extra_contexts.drain(..) {
        JS_FreeContext(c);
      }
-@@ -1412,7 +1422,10 @@
+@@ -1412,7 +1423,10 @@
    isolate: *mut RealIsolate,
    ctx: *mut JSContext,
  ) {
@@ -1002,7 +1003,7 @@
      fn v82jsc_ensure_error_backtrace(ctx: *mut JSContext, error: JSValue);
    }
  
-@@ -1713,6 +1715,198 @@
+@@ -1713,6 +1715,221 @@
      }
      rv.set_bool(true);
      v8::Intercepted::kYes
@@ -1109,6 +1110,29 @@
 +          assert_eq!(module.set_synthetic_module_export(scope, export, queued.into()), Some(true));
 +        }
 +      }
++    }
++  }
++
++  #[test]
++  fn official_source_wasm_values_release_with_their_isolate() {
++    official_initialize_platform();
++    for _round in 0..3 {
++      let isolate = &mut v8::Isolate::new(Default::default());
++      let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++      let scope = &mut scope.init();
++      let context = v8::Context::new(scope, Default::default());
++      let scope = &mut v8::ContextScope::new(scope, context);
++      let code = v8::String::new(scope, r#"(()=>{
++        const bytes=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]);
++        const module=new WebAssembly.Module(bytes);
++        const instance=new WebAssembly.Instance(module);
++        globalThis.compiled=WebAssembly.compile(bytes);
++        globalThis.memory=new WebAssembly.Memory({initial:1,maximum:3});
++        memory.grow(1); if(memory.buffer.byteLength!==131072) throw Error('memory');
++        return instance.exports.answer();
++      })()"#).unwrap();
++      let script = v8::Script::compile(scope, code, None).unwrap();
++      assert_eq!(script.run(scope).unwrap().integer_value(scope), Some(42));
 +    }
 +  }
 +
@@ -2047,3 +2071,572 @@
    fn JS_IsError(val: JSValue) -> bool;
  }
  
+--- a/src/quickjs/wasm.rs
++++ b/src/quickjs/wasm.rs
+@@ -1,5 +1,5 @@
+ //! WebAssembly for the QuickJS backend, implemented over the vendored
+-//! wasm-micro-runtime (WAMR) wasm-c-api. QuickJS-ng ships no WASM engine; V8
++//! wasm-micro-runtime (WAMR) wasm-c-api. QuickJS ships no WASM engine; V8
+ //! (the API we emulate) does, and real npm code needs it (e.g. undici's llhttp
+ //! HTTP parser is a WASM module compiled at load). We expose a `globalThis.
+ //! WebAssembly` with `Module`/`Instance`/`Memory`/`compile`/`instantiate`/
+@@ -307,22 +307,42 @@
+   _p: [u8; 0],
+ }
+ 
++struct ExternrefBox {
++  ctx: *mut JSContext,
++  value: JSValue,
++}
++
++thread_local! {
++  static EXTERNREF_BOXES: RefCell<Vec<*mut ExternrefBox>> = const { RefCell::new(Vec::new()) };
++  static STREAMING_STATES: RefCell<Vec<*mut StreamingState>> = const { RefCell::new(Vec::new()) };
++}
++
+ unsafe extern "C" fn externref_box_free(p: *mut c_void) {
+   if !p.is_null() {
+-    unsafe { drop(Box::from_raw(p as *mut JSValue)) };
++    let pointer = p as *mut ExternrefBox;
++    EXTERNREF_BOXES
++      .with(|boxes| boxes.borrow_mut().retain(|&entry| entry != pointer));
++    let entry = unsafe { Box::from_raw(pointer) };
++    if !entry.ctx.is_null() {
++      unsafe { JS_FreeValue(entry.ctx, entry.value) };
++    }
+   }
+ }
+ 
+ unsafe fn box_externref(ctx: *mut JSContext, v: JSValue) -> *mut c_void {
+-  let dup = unsafe { JS_DupValue(ctx, v) };
+-  Box::into_raw(Box::new(dup)) as *mut c_void
++  let pointer = Box::into_raw(Box::new(ExternrefBox {
++    ctx,
++    value: unsafe { JS_DupValue(ctx, v) },
++  }));
++  EXTERNREF_BOXES.with(|boxes| boxes.borrow_mut().push(pointer));
++  pointer.cast()
+ }
+ 
+ unsafe fn unbox_externref(p: *mut c_void) -> JSValue {
+   if p.is_null() {
+     jsv_undefined()
+   } else {
+-    unsafe { *(p as *const JSValue) }
++    unsafe { (*(p as *const ExternrefBox)).value }
+   }
+ }
+ 
+@@ -371,6 +391,117 @@
+   use super::*;
+ 
+   #[test]
++  fn wasm_ownership_cleanup_preserves_another_runtime() {
++    unsafe {
++      for _ in 0..3 {
++        let rt1 = JS_NewRuntime();
++        let rt2 = JS_NewRuntime();
++        let ctx1 = JS_NewContext(rt1);
++        let ctx2 = JS_NewContext(rt2);
++        assert!(!ctx1.is_null() && !ctx2.is_null());
++        let source = c"globalThis.memory = new WebAssembly.Memory({initial:1,maximum:4}); globalThis.buffer = memory.buffer; globalThis.compiled = WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])); memory.grow(1); memory.buffer.byteLength";
++        for ctx in [ctx1, ctx2] {
++          install_webassembly(ctx);
++          let result = JS_Eval(
++            ctx,
++            source.as_ptr(),
++            source.to_bytes().len(),
++            c"wasm-ownership.js".as_ptr(),
++            JS_EVAL_TYPE_GLOBAL,
++          );
++          assert_eq!(result.tag, JS_TAG_INT);
++          assert_eq!(result.u.int32, 131072);
++          JS_FreeValue(ctx, result);
++        }
++        release_runtime_values(rt1);
++        // Disposing one runtime must not clear the surviving context's
++        // promise helper or leave its memory callback environment dangling.
++        JS_FreeContext(ctx1);
++        JS_FreeRuntime(rt1);
++        let source = c"memory.grow(1); WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])); memory.buffer.byteLength";
++        let result = JS_Eval(
++          ctx2,
++          source.as_ptr(),
++          source.to_bytes().len(),
++          c"wasm-survivor.js".as_ptr(),
++          JS_EVAL_TYPE_GLOBAL,
++        );
++        assert_eq!(result.tag, JS_TAG_INT);
++        assert_eq!(result.u.int32, 196608);
++        JS_FreeValue(ctx2, result);
++        release_runtime_values(rt2);
++        JS_FreeContext(ctx2);
++        JS_FreeRuntime(rt2);
++      }
++    }
++  }
++
++  #[test]
++  fn wasm_foreign_and_streaming_payloads_release_before_runtime() {
++    unsafe {
++      let rt = JS_NewRuntime();
++      let ctx = JS_NewContext(rt);
++      let value = JS_NewObject(ctx);
++      let foreign = box_externref(ctx, value);
++      JS_FreeValue(ctx, value);
++      let mut functions = [jsv_undefined(), jsv_undefined()];
++      let promise = JS_NewPromiseCapability(ctx, functions.as_mut_ptr());
++      let state = Box::into_raw(Box::new(StreamingState {
++        ctx,
++        bytes: Vec::new(),
++        source_url: std::string::String::new(),
++        resolve: functions[0],
++        reject: functions[1],
++        promise,
++        refcount: 2,
++        done: false,
++      }));
++      STREAMING_STATES.with(|states| states.borrow_mut().push(state));
++      STREAMING_PENDING.with(|pending| pending.set(pending.get() + 1));
++      release_runtime_values(rt);
++      assert!(jsv_is_undefined(&unbox_externref(foreign)));
++      assert!((*state).ctx.is_null());
++      assert_eq!((*state).refcount, 1);
++      JS_FreeContext(ctx);
++      JS_FreeRuntime(rt);
++      // External native owners may release their now-empty payload after
++      // QuickJS has gone away; no context or runtime may be touched here.
++      externref_box_free(foreign);
++      let mut shared = WasmStreamingSharedPtr {
++        ptr: state,
++        _control: ptr::null_mut(),
++      };
++      streaming_shared_ptr_destruct(
++        (&mut shared as *mut WasmStreamingSharedPtr).cast(),
++      );
++      assert!(shared.ptr.is_null());
++    }
++  }
++
++  #[test]
++  fn wasm_import_and_export_memory_owners_release() {
++    unsafe {
++      let rt = JS_NewRuntime();
++      let ctx = JS_NewContext(rt);
++      install_webassembly(ctx);
++      let source = c"const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,2,7,1,1,109,1,102,0,0,7,5,1,1,102,0,0]); const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes),{m:{f:()=>42}}); instance.exports.f()";
++      let result = JS_Eval(
++        ctx,
++        source.as_ptr(),
++        source.to_bytes().len(),
++        c"wasm-import-owner.js".as_ptr(),
++        JS_EVAL_TYPE_GLOBAL,
++      );
++      assert_eq!(result.tag, JS_TAG_INT);
++      assert_eq!(result.u.int32, 42);
++      JS_FreeValue(ctx, result);
++      release_runtime_values(rt);
++      JS_FreeContext(ctx);
++      JS_FreeRuntime(rt);
++    }
++  }
++
++  #[test]
+   fn null_reference_converts_to_js_null() {
+     unsafe {
+       let rt = JS_NewRuntime();
+@@ -382,6 +513,7 @@
+       assert!(jsv_is_null(&value));
+ 
+       JS_FreeValue(ctx, value);
++      release_runtime_values(rt);
+       JS_FreeContext(ctx);
+       JS_FreeRuntime(rt);
+     }
+@@ -433,6 +565,7 @@
+ 
+       JS_FreeCString(ctx, actual);
+       JS_FreeValue(ctx, result);
++      release_runtime_values(rt);
+       JS_FreeContext(ctx);
+       JS_FreeRuntime(rt);
+     }
+@@ -491,6 +624,7 @@
+       assert_eq!(result.u.int32, 2);
+ 
+       JS_FreeValue(ctx, result);
++      release_runtime_values(rt);
+       JS_FreeContext(ctx);
+       JS_FreeRuntime(rt);
+     }
+@@ -545,6 +679,7 @@
+ 
+       JS_FreeCString(ctx, actual);
+       JS_FreeValue(ctx, result);
++      release_runtime_values(rt);
+       JS_FreeContext(ctx);
+       JS_FreeRuntime(rt);
+     }
+@@ -577,6 +712,7 @@
+           new WebAssembly.Module(bytes),
+         );
+         const { func, memory, table } = instance.exports;
++        memory.buffer.byteLength;
+         [
+           instance instanceof WebAssembly.Instance,
+           Object.prototype.toString.call(instance),
+@@ -609,6 +745,7 @@
+ 
+       JS_FreeCString(ctx, actual);
+       JS_FreeValue(ctx, result);
++      release_runtime_values(rt);
+       JS_FreeContext(ctx);
+       JS_FreeRuntime(rt);
+     }
+@@ -675,7 +812,7 @@
+ thread_local! {
+     static WASM: RefCell<Option<WasmState>> = const { RefCell::new(None) };
+ 
+-    static PENDING_IMPORT_EXC: RefCell<Option<JSValue>> = const { RefCell::new(None) };
++    static PENDING_IMPORT_EXC: RefCell<std::collections::HashMap<usize, JSValue>> = RefCell::new(std::collections::HashMap::new());
+ 
+     static WASM_CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+ }
+@@ -1055,10 +1192,9 @@
+     }
+     PENDING_IMPORT_EXC.with(|p| {
+       let mut b = p.borrow_mut();
+-      if let Some(old) = b.take() {
++      if let Some(old) = b.insert(ctx as usize, exc) {
+         unsafe { JS_FreeValue(ctx, old) };
+       }
+-      *b = Some(exc);
+     });
+     let store = with_state(|st| st.store);
+     let msg = b"WebAssembly: JS import threw\0";
+@@ -1222,8 +1358,8 @@
+     eprintln!("[wasm] call_export returned, trap={}", !trap.is_null());
+   }
+ 
+-  let pending_import_exception =
+-    PENDING_IMPORT_EXC.with(|pending| pending.borrow_mut().take());
++  let pending_import_exception = PENDING_IMPORT_EXC
++    .with(|pending| pending.borrow_mut().remove(&(ctx as usize)));
+   if !trap.is_null() {
+     if !iso.is_null() && iso_state(iso).is_terminating() {
+       if let Some(exception) = pending_import_exception {
+@@ -1324,11 +1460,13 @@
+     imported_function_count,
+     module_bytes,
+   }));
++  track_env(ctx, env, destroy_export_env);
+   let data = unsafe { JS_NewBigInt64(ctx, env as i64) };
+   let mut data_arr = [data];
+   let func = unsafe {
+     JS_NewCFunctionData(ctx, call_export, 0, 0, 1, data_arr.as_mut_ptr())
+   };
++  unsafe { JS_FreeValue(ctx, data) };
+   let index = unsafe { v82jsc_wasm_func_index(f) }.to_string();
+   if let Ok(index) = CString::new(index) {
+     unsafe {
+@@ -1466,6 +1604,7 @@
+ ) -> JSValue {
+   let obj = unsafe { JS_NewObject(ctx) };
+   let env = Box::into_raw(Box::new(TableEnv { table }));
++  track_env(ctx, env, destroy_table_env);
+   let mk = |f: unsafe extern "C" fn(
+     *mut JSContext,
+     JSValue,
+@@ -1476,7 +1615,10 @@
+   ) -> JSValue| {
+     let data = unsafe { JS_NewBigInt64(ctx, env as i64) };
+     let mut da = [data];
+-    unsafe { JS_NewCFunctionData(ctx, f, 0, 0, 1, da.as_mut_ptr()) }
++    let function =
++      unsafe { JS_NewCFunctionData(ctx, f, 0, 0, 1, da.as_mut_ptr()) };
++    unsafe { JS_FreeValue(ctx, data) };
++    function
+   };
+   unsafe {
+     let g = mk(table_grow);
+@@ -1672,6 +1814,7 @@
+         result_kinds,
+         name: name.clone(),
+       }));
++      track_env(ctx, env, destroy_import_env);
+       let f = unsafe {
+         wasm_func_new_with_env(
+           store,
+@@ -1986,6 +2129,7 @@
+     )
+   };
+   let genv = Box::into_raw(Box::new(GlobalEnv { global }));
++  track_env(ctx, genv, destroy_global_env);
+   let mut gd = [unsafe { JS_NewBigInt64(ctx, genv as i64) }];
+   let getter = unsafe {
+     JS_NewCFunctionData(ctx, global_value_get, 0, 0, 1, gd.as_mut_ptr())
+@@ -1994,6 +2138,10 @@
+   let setter = unsafe {
+     JS_NewCFunctionData(ctx, global_value_set, 1, 0, 1, sd.as_mut_ptr())
+   };
++  unsafe {
++    JS_FreeValue(ctx, gd[0]);
++    JS_FreeValue(ctx, sd[0]);
++  }
+   let atom = unsafe { JS_NewAtom(ctx, c"value".as_ptr()) };
+   unsafe {
+     JS_DefinePropertyGetSet(
+@@ -2252,12 +2400,16 @@
+     max_pages,
+     shared,
+   }));
++  track_env(ctx, env, destroy_js_memory_env);
+ 
+   let obj = unsafe { JS_NewObject(ctx) };
+   let mut bd = [unsafe { JS_NewBigInt64(ctx, env as i64) }];
+   let getter = unsafe {
+     JS_NewCFunctionData(ctx, js_mem_buffer_get, 0, 0, 1, bd.as_mut_ptr())
+   };
++  unsafe {
++    JS_FreeValue(ctx, bd[0]);
++  }
+   let atom = unsafe { JS_NewAtom(ctx, c"buffer".as_ptr()) };
+   unsafe {
+     JS_DefinePropertyGetSet(
+@@ -2274,6 +2426,9 @@
+   let grow_fn =
+     unsafe { JS_NewCFunctionData(ctx, js_mem_grow, 1, 0, 1, gd.as_mut_ptr()) };
+   unsafe {
++    JS_FreeValue(ctx, gd[0]);
++  }
++  unsafe {
+     JS_DefinePropertyValueStr(
+       ctx,
+       obj,
+@@ -2317,6 +2472,9 @@
+   let getter = unsafe {
+     JS_NewCFunctionData(ctx, memory_buffer_get, 0, 0, 1, data_arr.as_mut_ptr())
+   };
++  unsafe {
++    JS_FreeValue(ctx, data_arr[0]);
++  }
+   let atom = unsafe { JS_NewAtom(ctx, c"buffer".as_ptr()) };
+   unsafe {
+     JS_DefinePropertyGetSet(
+@@ -2333,6 +2491,9 @@
+   let grow_fn = unsafe {
+     JS_NewCFunctionData(ctx, memory_grow, 1, 0, 1, gdata.as_mut_ptr())
+   };
++  unsafe {
++    JS_FreeValue(ctx, gdata[0]);
++  }
+   unsafe {
+     JS_DefinePropertyValueStr(
+       ctx,
+@@ -2491,7 +2652,7 @@
+     value
+   };
+   let helper = SETTLE.with(|c| {
+-    if let Some(h) = c.get() {
++    if let Some(&h) = c.borrow().get(&(ctx as usize)) {
+       return h;
+     }
+     let src = c"(v,e)=>e?Promise.reject(v):Promise.resolve(v)";
+@@ -2505,7 +2666,7 @@
+       )
+     };
+     if f.tag != JS_TAG_EXCEPTION {
+-      c.set(Some(f));
++      c.borrow_mut().insert(ctx as usize, f);
+     }
+     f
+   });
+@@ -2517,7 +2678,154 @@
+ }
+ 
+ thread_local! {
+-    static SETTLE: std::cell::Cell<Option<JSValue>> = const { std::cell::Cell::new(None) };
++    static SETTLE: RefCell<std::collections::HashMap<usize, JSValue>> = RefCell::new(std::collections::HashMap::new());
++}
++
++type DestroyWasmEnv = unsafe fn(*mut JSContext, *mut c_void);
++
++struct OwnedWasmEnv {
++  ctx: *mut JSContext,
++  pointer: *mut c_void,
++  destroy: DestroyWasmEnv,
++}
++
++thread_local! {
++  static OWNED_ENVS: RefCell<Vec<OwnedWasmEnv>> = const { RefCell::new(Vec::new()) };
++}
++
++fn track_env<T>(ctx: *mut JSContext, pointer: *mut T, destroy: DestroyWasmEnv) {
++  OWNED_ENVS.with(|envs| {
++    envs.borrow_mut().push(OwnedWasmEnv {
++      ctx,
++      pointer: pointer.cast(),
++      destroy,
++    })
++  });
++}
++
++unsafe fn destroy_import_env(ctx: *mut JSContext, pointer: *mut c_void) {
++  let env = unsafe { Box::from_raw(pointer as *mut ImportEnv) };
++  unsafe { JS_FreeValue(ctx, env.func) };
++}
++unsafe fn destroy_export_env(_: *mut JSContext, pointer: *mut c_void) {
++  unsafe { drop(Box::from_raw(pointer as *mut ExportFuncEnv)) };
++}
++unsafe fn destroy_table_env(_: *mut JSContext, pointer: *mut c_void) {
++  unsafe { drop(Box::from_raw(pointer as *mut TableEnv)) };
++}
++unsafe fn destroy_global_env(_: *mut JSContext, pointer: *mut c_void) {
++  unsafe { drop(Box::from_raw(pointer as *mut GlobalEnv)) };
++}
++unsafe fn destroy_js_memory_env(ctx: *mut JSContext, pointer: *mut c_void) {
++  let env = unsafe { Box::from_raw(pointer as *mut JsMemEnv) };
++  unsafe { JS_FreeValue(ctx, env.buf.get()) };
++}
++
++/// Release the owning JS references held outside QuickJS's object graph.
++/// Call exactly once while every context belonging to `rt` is still alive.
++/// Other runtimes on the same thread keep their helpers and memory views.
++pub(crate) unsafe fn release_runtime_values(rt: *mut JSRuntime) {
++  let belongs = |ctx: *mut JSContext| unsafe { JS_GetRuntime(ctx) == rt };
++  for cache in [&SETTLE, &PENDING_IMPORT_EXC] {
++    let values = cache.with(|cache| {
++      let mut cache = cache.borrow_mut();
++      let contexts: Vec<_> = cache
++        .keys()
++        .copied()
++        .filter(|&ctx| belongs(ctx as *mut JSContext))
++        .collect();
++      contexts
++        .into_iter()
++        .map(|ctx| (ctx, cache.remove(&ctx).unwrap()))
++        .collect::<Vec<_>>()
++    });
++    for (ctx, value) in values {
++      unsafe { JS_FreeValue(ctx as *mut JSContext, value) };
++    }
++  }
++  // Foreign handles belong to WAMR and may outlive this JS runtime. Empty
++  // their payload now; their eventual native finalizer still owns the box.
++  EXTERNREF_BOXES.with(|boxes| {
++    boxes.borrow_mut().retain(|&pointer| {
++      let entry = unsafe { &mut *pointer };
++      if !belongs(entry.ctx) {
++        return true;
++      }
++      unsafe { JS_FreeValue(entry.ctx, entry.value) };
++      entry.ctx = ptr::null_mut();
++      entry.value = jsv_undefined();
++      false
++    });
++  });
++  let states = STREAMING_STATES.with(|states| {
++    let mut states = states.borrow_mut();
++    let mut owned = Vec::new();
++    states.retain(|&pointer| {
++      if belongs(unsafe { (*pointer).ctx }) {
++        owned.push(pointer);
++        false
++      } else {
++        true
++      }
++    });
++    owned
++  });
++  for pointer in states {
++    let state = unsafe { &mut *pointer };
++    unsafe {
++      JS_FreeValue(state.ctx, state.resolve);
++      JS_FreeValue(state.ctx, state.reject);
++      JS_FreeValue(state.ctx, state.promise);
++    }
++    state.resolve = jsv_undefined();
++    state.reject = jsv_undefined();
++    state.promise = jsv_undefined();
++    state.ctx = ptr::null_mut();
++    if !state.done {
++      STREAMING_PENDING
++        .with(|pending| pending.set(pending.get().saturating_sub(1)));
++      state.done = true;
++    }
++    // Drop the registry's original reference. Shared Rust handles may still
++    // own the state; their destructor can safely release an empty payload.
++    state.refcount -= 1;
++    if state.refcount == 0 {
++      unsafe { drop(Box::from_raw(pointer)) };
++    }
++  }
++  let envs = OWNED_ENVS.with(|envs| {
++    let mut envs = envs.borrow_mut();
++    let mut owned = Vec::new();
++    let mut index = 0;
++    while index < envs.len() {
++      if belongs(envs[index].ctx) {
++        owned.push(envs.swap_remove(index));
++      } else {
++        index += 1;
++      }
++    }
++    owned
++  });
++  for env in envs {
++    unsafe { (env.destroy)(env.ctx, env.pointer) };
++  }
++  let memory_envs = MEMORY_ENVS.with(|envs| {
++    let mut envs = envs.borrow_mut();
++    let mut owned = Vec::new();
++    let mut index = 0;
++    while index < envs.len() {
++      if belongs(unsafe { (*envs[index]).ctx }) {
++        owned.push(envs.swap_remove(index));
++      } else {
++        index += 1;
++      }
++    }
++    owned
++  });
++  for env in memory_envs {
++    let env = unsafe { Box::from_raw(env as *mut MemoryEnv) };
++    unsafe { JS_FreeValue(env.ctx, env.cached.get()) };
++  }
+ }
+ 
+ unsafe fn extern_kind_str(kind: u8) -> &'static std::ffi::CStr {
+@@ -2843,6 +3151,7 @@
+     refcount: 1,
+     done: false,
+   }));
++  STREAMING_STATES.with(|states| states.borrow_mut().push(state));
+   STREAMING_PENDING.with(|p| p.set(p.get() + 1));
+   let data = unsafe { JS_NewBigInt64(ctx, state as i64) };
+   let mut function_data = [data];
+@@ -3388,9 +3697,13 @@
+     let st = &mut *ptr;
+     st.refcount = st.refcount.saturating_sub(1);
+     if st.refcount == 0 {
+-      JS_FreeValue(st.ctx, st.resolve);
+-      JS_FreeValue(st.ctx, st.reject);
+-      JS_FreeValue(st.ctx, st.promise);
++      if !st.ctx.is_null() {
++        JS_FreeValue(st.ctx, st.resolve);
++        JS_FreeValue(st.ctx, st.reject);
++        JS_FreeValue(st.ctx, st.promise);
++      }
++      STREAMING_STATES
++        .with(|states| states.borrow_mut().retain(|&entry| entry != ptr));
+       drop(Box::from_raw(ptr));
+     }
+     (*sp).ptr = ptr::null_mut();
+@@ -3456,6 +3769,7 @@
+   unsafe {
+     let r = JS_Call(st.ctx, st.resolve, jsv_undefined(), 1, args.as_mut_ptr());
+     JS_FreeValue(st.ctx, r);
++    JS_FreeValue(st.ctx, module);
+   }
+   super::isolate::run_microtasks_if_auto();
+   STREAMING_PENDING.with(|p| p.set(p.get().saturating_sub(1)));
