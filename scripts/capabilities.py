@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Verify practical dOne workloads against the exact recorded official runtime."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+from bootstrap import ROOT, sha256
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--native', action='store_true', help='use the recorded host-native build')
+    options = parser.parse_args()
+    if options.native:
+        artifact = ROOT / 'build/native-quickjs/deno'
+        metadata = json.loads((artifact.parent / 'build.json').read_text())
+        digest = metadata['artifact_sha256']
+        command = [str(artifact)]
+    else:
+        artifact = ROOT / 'dist/done.com'
+        metadata = json.loads((artifact.parent / 'manifest.json').read_text())
+        digest = metadata['sha256']
+        pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
+        command = [str(ROOT / 'build/toolchains' / ('cosmocc-' + pin['version']) / 'bin/ape-x86_64.elf'), str(artifact)]
+    if metadata.get('engine_distribution') != 'official' or sha256(artifact) != digest:
+        raise ValueError('Capabilities require the recorded, unchanged official QuickJS artifact')
+    results = []
+    with tempfile.TemporaryDirectory(prefix='capabilities-', dir=ROOT / 'build') as temporary:
+        work = Path(temporary)
+        environment = {k: v for k, v in os.environ.items() if not k.startswith('DENO_')}
+        environment.update(DENO_DIR=str(work / 'cache'), DENO_NO_UPDATE_CHECK='1', NO_COLOR='1')
+
+        def execute(case, arguments, expected=None, cwd=ROOT):
+            try:
+                run = subprocess.run(command + arguments, cwd=cwd, env=environment,
+                                     capture_output=True, text=True, timeout=120)
+                passed = run.returncode == 0 and (expected is None or run.stdout.strip() == expected)
+                result = dict(case=case, arguments=arguments, returncode=run.returncode,
+                              stdout=run.stdout, stderr=run.stderr, passed=passed)
+            except subprocess.TimeoutExpired:
+                result = dict(case=case, arguments=arguments, passed=False, timed_out=True)
+            results.append(result)
+            print(('ok ' if result['passed'] else 'not ok ') + case, flush=True)
+
+        execute('typescript', ['run', 'examples/hello.ts', 'reader'], 'Hello, reader! — dOne')
+        execute('node_crypto', ['run', 'examples/node-crypto.ts'],
+                '38fa7ff355fc2820bb81facfa039787b420978047866df2b973259ac00532e1d')
+        execute('tests', ['test', '--no-check', 'examples/hello_test.ts'])
+        execute('typed_tests', ['test', 'examples/hello_test.ts'])
+        execute('type_check', ['check', '--no-remote', 'examples/hello.ts'])
+        execute('format_check', ['fmt', '--check', 'examples'])
+        execute('lint', ['lint', 'examples'])
+        execute('https_fetch', ['eval', 'const r=await fetch("https://example.com"); console.log(r.status); await r.body?.cancel();'], '200')
+        execute('npm_import', ['eval', 'import pc from "npm:picocolors@1.1.1"; console.log(pc.createColors(false).green("dOne"));'], 'dOne')
+        execute('jsr_import', ['eval', 'import {assertEquals} from "jsr:@std/assert@1.0.14"; assertEquals(6*7,42); console.log("jsr-ok");'], 'jsr-ok')
+        (work / 'deno.json').write_text(json.dumps({'tasks': {'identity': "deno eval 'console.log(Deno.execPath())'"}}))
+        execute('task_self_executable', ['task', 'identity'], str(artifact), cwd=work)
+
+        with socket.socket() as reserve:
+            reserve.bind(('127.0.0.1', 0))
+            port = reserve.getsockname()[1]
+        arguments = ['run', '--allow-net=127.0.0.1:' + str(port), 'examples/server.ts', str(port)]
+        server = subprocess.Popen(command + arguments, cwd=ROOT, env=environment,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        response, error = None, None
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and server.poll() is None:
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:' + str(port) + '/hello', timeout=1) as request:
+                        response = json.load(request)
+                    break
+                except OSError as exception:
+                    error = str(exception)
+                    time.sleep(0.1)
+        finally:
+            if server.poll() is None:
+                server.terminate()
+            try:
+                stdout, stderr = server.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                stdout, stderr = server.communicate()
+        passed = response == {'runtime': 'dOne', 'path': '/hello'}
+        results.append(dict(case='http_example', arguments=arguments, passed=passed,
+                            response=response, stdout=stdout, stderr=stderr,
+                            error=error if not passed else None))
+        print(('ok ' if passed else 'not ok ') + 'http_example', flush=True)
+    unchanged = sha256(artifact) == digest
+    report = dict(artifact_sha256=digest, engine_distribution='official', fresh_cache=True,
+                  native=options.native, runs=results, unchanged=unchanged,
+                  passed=unchanged and all(row['passed'] for row in results))
+    name = 'native-capabilities.json' if options.native else 'capabilities.json'
+    (ROOT / 'build' / name).write_text(json.dumps(report, indent=2) + '\n')
+    return 0 if report['passed'] else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print('Capability verification failed: ' + str(error), file=sys.stderr)
+        sys.exit(1)

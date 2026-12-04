@@ -54,6 +54,13 @@ test-adapter:
 test-adapter-asan:
 	$(PYTHON) scripts/test_adapter.py --asan
 
+.PHONY: capabilities capabilities-native
+capabilities:
+	$(PYTHON) scripts/capabilities.py
+
+capabilities-native:
+	$(PYTHON) scripts/capabilities.py --native
+
 verify-probe:
 	$(PYTHON) scripts/verify_probe.py
 
