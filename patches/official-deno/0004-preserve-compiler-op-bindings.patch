@@ -1,0 +1,36 @@
+--- a/cli/tsc/97_ts_host.js
++++ b/cli/tsc/97_ts_host.js
+@@ -6,7 +6,8 @@
+ 
+ /** @type {DenoCore} */
+ const core = globalThis.Deno.core;
+-const ops = core.ops;
++// Import the stable bindings: source bootstrap removes ops from core.ops.
++import * as ops from "ext:core/ops";
+ 
+ let logDebug = false;
+ let logSource = "JS";
+--- a/cli/tsc/98_lsp.js
++++ b/cli/tsc/98_lsp.js
+@@ -23,7 +23,8 @@
+ 
+ /** @type {DenoCore} */
+ const core = globalThis.Deno.core;
+-const ops = core.ops;
++// Import the stable bindings: source bootstrap removes ops from core.ops.
++import * as ops from "ext:core/ops";
+ 
+ const ChangeKind = {
+   Opened: 0,
+--- a/cli/tsc/99_main_compiler.js
++++ b/cli/tsc/99_main_compiler.js
+@@ -23,7 +23,8 @@
+ 
+ /** @type {DenoCore} */
+ const core = globalThis.Deno.core;
+-const ops = core.ops;
++// Import the stable bindings: source bootstrap removes ops from core.ops.
++import * as ops from "ext:core/ops";
+ 
+ /** @type {Array<[string, number]>} */
+ const stats = [];
