@@ -48,9 +48,26 @@ def dependency_sources(source, work):
     return overrides, provenance
 
 
-def probe_entropy(work, toolchain, environment, link_records):
-    """Test the crypto libraries selected by this link, never stale cache outputs."""
+def cached_entropy_libraries(previous, candidate):
+    """Reuse library identity only for an unchanged, previously verified binary."""
+    if (not previous or not previous.get('passed') or not candidate.is_file()
+            or previous.get('candidate_sha256') != sha256(candidate)):
+        return set()
+    results = previous.get('entropy_probe', {}).get('results', [])
+    if not results or not all(row.get('passed') for row in results):
+        return set()
     libraries = set()
+    for row in results:
+        library = Path(row['library'])
+        if not library.is_file() or sha256(library) != row['library_sha256']:
+            return set()
+        libraries.add(library)
+    return libraries
+
+
+def probe_entropy(work, toolchain, environment, link_records, cached_libraries=()):
+    """Test the crypto libraries selected by this link, never stale cache outputs."""
+    libraries = set(cached_libraries)
     for record in link_records:
         arguments = json.loads(record.read_text())['translated']
         for argument in arguments:
@@ -137,6 +154,7 @@ def main():
         (work / 'build.log').rename(work / ('build-' + str(time.time_ns()) + '.log'))
     # The experiment's result file always describes this attempt, never an old one.
     result_path = work / 'result.json'
+    previous = json.loads(result_path.read_text()) if result_path.exists() else None
     result_path.unlink(missing_ok=True)
     archive = download(pin['url'], pin['sha256'], ROOT / 'build/downloads' / f"deno-{pin['commit'][:8]}.tar.gz")
     patches = (sorted((ROOT / 'patches/quickjs').glob('*.patch'))
@@ -236,7 +254,8 @@ def main():
                   link_attempts=len(set((work / 'links').glob('*.json')) - prior_links),
                   published=False, reason='Linux bring-up; non-Linux ABI and platform support remains incomplete')
     new_links = set((work / 'links').glob('*.json')) - prior_links
-    report['entropy_probe'] = (probe_entropy(work, toolchain, environment, new_links)
+    cached_libraries = cached_entropy_libraries(previous, candidate) if not new_links else set()
+    report['entropy_probe'] = (probe_entropy(work, toolchain, environment, new_links, cached_libraries)
                                if result.returncode == 0 else dict(tested=False, passed=False,
                                    reason='Current compilation did not produce a successful link'))
     status = result.returncode

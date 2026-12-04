@@ -157,6 +157,30 @@ class BuildSafetyTests(unittest.TestCase):
         self.build = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.build)
 
+    def test_cached_crypto_proof_is_bound_to_binary_and_library_bytes(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        try:
+            import ape
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            candidate = Path(temporary) / 'done.com'
+            library = Path(temporary) / 'libcrypto.a'
+            candidate.write_bytes(b'verified runtime')
+            library.write_bytes(b'verified crypto')
+            previous = dict(passed=True, candidate_sha256=ape.sha256(candidate),
+                            entropy_probe={'results': [dict(passed=True, library=str(library),
+                                                           library_sha256=ape.sha256(library))]})
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), {library})
+            candidate.write_bytes(b'different runtime')
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
+            candidate.write_bytes(b'verified runtime')
+            library.write_bytes(b'different crypto')
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
+            library.write_bytes(b'verified crypto')
+            previous['passed'] = False
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
+
     def test_backend_graph_requires_quickjs_and_rejects_rusty_v8(self):
         tree = 'deno v2.9.8 [quickjs]\ndeno_v8 v0.5.0 [quickjs,simdutf]\nv8x v149.4.0-rc.4 [engine_quickjs,link_quickjs,quickjs,simdutf]\n'
         self.build.verify_backend(tree)
