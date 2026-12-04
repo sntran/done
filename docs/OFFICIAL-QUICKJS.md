@@ -1,90 +1,95 @@
-# Official QuickJS migration and binary size
+# Official QuickJS backend
 
-On 2026-12-02 the engine requirement changed to **official Bellard QuickJS
-only**. QuickJS-ng is not an acceptable substitute. The earlier full Deno
-prototype is historical evidence, not a current official-engine runtime.
+The runtime uses **official Bellard QuickJS**, with a small tracked embedder
+port. QuickJS-ng is retired. Selecting a Cargo feature named `quickjs` alone
+is not accepted as evidence of the engine used.
 
-## Implemented and verified
+## Source and integration
 
-[upstream.json](../upstream.json) pins official QuickJS 2026-06-04 from
-<https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz>, SHA-256
+[upstream.json](../upstream.json) pins QuickJS 2026-06-04, SHA-256
 `b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a`.
-[The source preparation](../scripts/quickjs.py) verifies the archive, derives
-an unmodified working copy and restores changed or added files before use.
-It does not compile the QuickJS-ng sources vendored by v8x.
+[Source preparation](../scripts/quickjs.py) verifies the release archive and
+restores the pristine source tree before deriving each build's private copy.
+[The runtime preparation](../scripts/official_runtime.py) also verifies the
+v8x crate against the checksum in Deno's locked source archive. Cargo's registry
+is never edited. Build provenance records the source pins, patches and adapter
+hashes; a change during compilation invalidates the result.
 
-`make probe verify-probe` builds the official engine with Cosmocc, `-Os`,
-function/data sections and section garbage collection. The C probe tests:
+[The facade patch](../patches/official-quickjs/v8x-0001-official-backend.patch)
+requires the prepared official source. It never compiles the crate's vendored
+QuickJS-ng or falls back to a prebuilt engine. It adapts the class/exotic-method
+layout, bool/int and inline-function ABI, reference ownership, module lifecycle,
+constructor callbacks and context initialization.
 
-- Evaluation of `6 * 7`.
-- An exception's actual message value.
-- Collection of 1,000 self-referencing objects, measured before and after GC.
-- The unsupported closure-snapshot boundary using a real `JS_WriteObject`
-  call on a function capturing a local variable.
+[The C adapter](../c_src/official_quickjs/adapter.c) provides the private-engine
+operations needed by that facade. [The engine patch](../patches/official-quickjs/0001-embedder-hooks.patch)
+adds context, promise, weak-reference, memory and stack hooks. It also backports
+two fixes from official Bellard development:
 
-The regular checks pass on Linux x86_64 and Windows x86_64 with the same
-APE bytes. Windows execution detects `windows`; verification compares the
-artifact hash before and after. No security policy is changed.
+- [BigInt signed wrapping](https://github.com/bellard/quickjs/commit/c17f7fc1db6ee691bb73cb3aad82ea4c08ba66b8).
+- [Destructured module exports](https://github.com/bellard/quickjs/commit/ef661c39dba9158b4464b19323fe3da72b360daa).
 
-The probe is approximately 0.95 MiB. It includes no Deno CLI or APIs, qjs
-REPL or std/os shell modules. It is not a smaller equivalent of the earlier
-Deno runtime, nor a replacement for the official multiarchitecture qjs.
-Exact bytes, hash, commands and results are in `build/engine-probe/probe.json`.
+The complete NG engine is not transplanted. Operations without an implementation,
+including inspector/heap graph and live editing hooks, report unsupported behavior.
 
-The old runtime has been moved locally from `dist/` to
-`build/history/quickjs-ng-development/`. Its original code and evidence remain
-in Git history. Runtime builds, exports and the normal launcher explicitly
-reject that backend; `make` now defaults to the official engine probe.
+## Bootstrap and lifetime
 
-## Why Deno does not build with this engine yet
+The [Deno bootstrap patches](../patches/official-deno/) use Deno's supported
+snapshot-free path and embed eager and lazy extension sources. Normal execution
+boots each context from these bundled sources. It does not restore an NG snapshot
+or require a filesystem copy of upstream Deno. The TypeScript compiler and Node
+VM contexts use the same bootstrap strategy. The CLI reports the actual Bellard
+version; the compatibility field `Deno.version.v8` remains part of the V8 facade.
 
-The locked Deno 2.9.8 depends on v8x 149.4.0-rc.4. Its published crate embeds
-patched QuickJS-ng, and its Rust FFI is written for that engine. Selecting
-Deno's Cargo feature named `quickjs` therefore does **not** select official
-QuickJS.
+Official QuickJS cannot serialize arbitrary captured closures through its normal
+bytecode writer. The separate engine probe demonstrates that boundary; snapshot
+support is not claimed. Embedding source avoids requiring closure snapshots.
 
-Run `make audit-engine` to reproduce the checks. It downloads the locked
-v8x crate using the checksum from the verified Deno lockfile, never trusts
-an existing Cargo source directory, and compares the official header with
-all 140 indented Rust FFI function declarations. **45 declaration names are
-absent.** This count includes a declaration outside the first extern block.
+The facade releases owning module references, synthetic exports, function and
+object templates, dispatch data, context embedder values, security tokens,
+accessors and weak wrappers before freeing their contexts and runtime. Cleanup
+is scoped to the owning context/runtime and preserves live nested isolates and
+callback indices. Borrowed host pointers are not freed as JS values. QuickJS's
+runtime leak assertions remain enabled.
 
-Three C compiler checks independently demonstrate incompatible signatures:
+## Validation
 
-| Symbol | v8x declaration | Official QuickJS declaration |
-| --- | --- | --- |
-| `JS_NewClassID` | Runtime pointer and class-ID pointer | Class-ID pointer only |
-| `JS_IsArray` | Value only, returning bool | Context and value, returning int |
-| `JS_SetOpaque` | Returns int | Returns void |
+```sh
+make test
+make test-adapter-asan
+make native verify-native verify-native-relocated
+make capabilities-native
+```
 
-These are sampled mismatches, not an exhaustive ABI audit. Shared structures,
-boolean argument/return conventions, ownership and module callbacks also need
-checking. A matching symbol name is insufficient.
+The adapter has 39 behavioral checks, including explicit module linking before
+evaluation, nested source-line adjustments across LEB widths, promise jobs,
+weak references, error stacks, BigInt and destructured exports. AddressSanitizer
+with leak detection passes. Separate Rust facade tests cover repeated bootstrap,
+compiled and synthetic module teardown, template data, nested isolates, sibling
+contexts and repeated cleanup. Those tests live in the tracked facade patch.
 
-The missing declarations include dynamic-import and import-meta hooks,
-promise hooks/helpers, module state, weak-reference helpers, stack/error
-hooks and v8x-specific global/heap inspection. The actual diagnostics and
-complete list are in `build/official-quickjs/integration-audit.json`. The audit
-intentionally exits nonzero while its checks fail.
+The broader v8x raw test suite is not fully passing. Remaining differences
+include V8-specific error wording and structured stack metadata, reconstructed
+async stacks, REPL lexical redeclaration, heap accounting assumptions and
+collection inspection. Passing the focused checks does not establish full V8
+conformance. `build/official-quickjs/raw-conformance.log` records the local run.
 
-v8x also changes the engine's bytecode serializer to retain closure cells,
-native function state and host objects for Deno snapshots. Official QuickJS
-rejects the probe's captured function with `unsupported object class`.
-Writing a module's bytecode is not sufficient to serialize a bootstrapped
-Deno runtime.
+[Runtime verification](../scripts/verify_native.py) binds results to the executable
+hash. Relocation checks mount empty directories over Deno, v8x and QuickJS sources
+and disable the facade's bytecode cache. Export requires successful build,
+crypto entropy checks and runtime smoke checks. [Practical workload checks](../scripts/capabilities.py)
+use a fresh Deno cache for HTTPS, npm/JSR imports, tools, tests, tasks and HTTP.
 
-A scratch experiment applying the 92 v8x engine patches to official QuickJS
-rejected 363 hunks with `git apply --reject`; allowing GNU patch fuzz still
-left 138 failed hunks and did not produce compilable C. Those generated trees
-are not engine inputs. A semantic port with tests is necessary.
+The older `make audit-engine` compares the unported crate's declarations with
+the official header. Its 45 missing names and sampled incompatible signatures
+explain why a facade was needed; its expected failure is not a test of the
+adapted backend. Matching symbol names alone never established ABI compatibility.
 
-## Size measurements and next work
+## Binary size and platform scope
 
-The historical unoptimized runtime was **253,106,812 bytes** (241.38 MiB).
-Its SHA-256 is
-`d8143f0cb38bbbda37462c2ba38d58bf744d5b273a2838b7c7687cfa4b4fc381`.
-Running the pinned Cosmopolitan strip tool on a copy produced 253,051,392
-bytes, saving only **55,420 bytes**. Section measurements on that copy were:
+The historical unoptimized NG runtime was **253,106,812 bytes** (241.38 MiB),
+SHA-256 `d8143f0cb38bbbda37462c2ba38d58bf744d5b273a2838b7c7687cfa4b4fc381`.
+Stripping saved only 55,420 bytes. Its sections were:
 
 | Section | Bytes | MiB |
 | --- | ---: | ---: |
@@ -92,28 +97,23 @@ bytes, saving only **55,420 bytes**. Section measurements on that copy were:
 | `.rdata` | 42,254,336 | 40.30 |
 | `.data` | 34,648,064 | 33.04 |
 
-The CLI snapshot input was 3,929,860 bytes (3.75 MiB). The executable's size
-cannot be attributed primarily to the QuickJS engine or the snapshot.
-The official multiarchitecture qjs executable in Bellard's linked release
-is 3,320,398 bytes, but it does not carry the Deno runtime and toolchain.
+The CLI snapshot was only 3,929,860 bytes. Most space came from unoptimized
+native code and bundled tools, rather than the engine or snapshot alone.
+The optimized build uses size-oriented Rust code generation, no debug data,
+compressed bundled tool sources and section garbage collection. AWS-LC retains
+its upstream-supported development configuration for the portable C backend;
+its no-assembly configuration requires optimization level zero for that package.
+Both linked crypto versions are checked for guarded-buffer filling and fail-closed
+behavior when OS entropy fails. This is not an RNG quality or performance claim.
 
-The remaining sequence is:
+Bellard's multiarchitecture qjs executable is 3,320,398 bytes. It already supports
+JS modules and std/os facilities. dOne additionally carries Deno APIs, permissions,
+TypeScript tooling, Node compatibility, package resolution and CLI tools; those
+features must be verified on the full artifact when comparing sizes.
 
-1. Port the facade's FFI and required embedder hooks to official QuickJS.
-   Keep a separate, checked engine adapter; do not copy the NG engine wholesale,
-   provide fake successful hooks or relabel an NG binary.
-2. Port and test snapshot generation/restoration, including closures and host
-   objects. The host snapshot generator and target must use compatible official
-   engine builds; existing NG snapshots must not be reused.
-3. Build the real Deno CLI and repeat the historical runtime, source-hidden,
-   permissions, npm/JSR, HTTP/TLS and developer-tool checks before enabling export.
-4. Measure a size-optimized release with LTO, dead-section elimination and no
-   debug information. Upstream already defines a size-oriented release profile;
-   the 241 MiB result came from the development profile.
-5. Attribute the remaining size to specific libraries/data before changing
-   feature scope. Preserve functionality in the primary comparison and document
-   any deliberately smaller runtime separately.
-
-The full official Deno port and its optimized size are **not completed or
-verified**. The small engine probe is the new baseline, not proof that the
-full runtime's size problem has been solved.
+Linux x86_64 is the full runtime bring-up target. The approximately 0.95 MiB
+unmodified-engine APE probe passes on both Linux and Windows, with identical
+bytes, but contains no Deno APIs or CLI. Full Windows runtime support still needs
+a portable Tokio reactor and further ABI work. macOS, BSD, ARM64 and V8 are not
+verified. See [Windows findings](WINDOWS.md) for launch policy versus runtime
+initialization, and [Rust ABI details](RUST-ABI.md) for portability boundaries.
