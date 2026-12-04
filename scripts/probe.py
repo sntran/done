@@ -29,7 +29,7 @@ def main():
     cosmocc = bootstrap_cosmocc()
     command = ['sh', str(cosmocc / 'bin/x86_64-unknown-cosmo-cc'), '-Os', '-fwrapv',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-s',
-               '-D_GNU_SOURCE', '-DNDEBUG', '-DCONFIG_VERSION="' + engine_pin['version'] + '"',
+               '-D_GNU_SOURCE', '-DCONFIG_VERSION="' + engine_pin['version'] + '"',
                '-I' + str(source), str(ROOT / 'c_src/quickjs_probe.c')]
     command += [str(source / (name + '.c')) for name in ['quickjs', 'libregexp', 'libunicode', 'cutils', 'dtoa']]
     pending = artifact.with_suffix('.partial.com')
