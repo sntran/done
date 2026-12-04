@@ -5,6 +5,9 @@ Official QuickJS embedder hooks, plus upstream Bellard semantic fixes:
   Array destructuring module exports.
 These fixes are backported to the checksummed 2026-06-04 release.
 
+Local official-engine correctness fixes: async named class fields and circular
+re-exports of imported bindings (both reproduce with the unmodified release).
+
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -318,6 +318,23 @@
@@ -248,7 +251,17 @@ These fixes are backported to the checksummed 2026-06-04 release.
      sf->cur_pc = b->byte_code_buf;
      sf->arg_buf = (JSValue *)(s + 1);
      sf->cur_func = JS_DupValue(ctx, func_obj);
-@@ -26584,6 +26654,11 @@
+@@ -24543,7 +24613,8 @@
+                 goto fail1;
+             if (s->token.val == ':' || s->token.val == ',' ||
+                 s->token.val == '}' || s->token.val == '(' ||
+-                s->token.val == '=') {
++                s->token.val == '=' ||
++                (s->token.val == ';' && allow_private)) {
+                 is_non_reserved_ident = TRUE;
+                 goto ident_found;
+             }
+@@ -26584,6 +26655,11 @@
                          goto var_error;
                      if (js_define_var(s, var_name, tok))
                          goto var_error;
@@ -260,7 +273,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
                      if (need_var_reference(s, tok)) {
                          /* Must make a reference for proper `with` semantics */
                          emit_op(s, OP_scope_get_var);
-@@ -30806,6 +30881,8 @@
+@@ -30806,6 +30882,8 @@
          JS_ThrowTypeError(ctx, "import.meta not supported in this context");
          return JS_EXCEPTION;
      }
@@ -269,7 +282,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      return JS_GetImportMeta(ctx, m);
  }
  
-@@ -31027,6 +31104,13 @@
+@@ -31027,6 +31105,13 @@
          }
      }
  
@@ -283,7 +296,29 @@ These fixes are backported to the checksummed 2026-06-04 release.
      args[0] = resolving_funcs[0];
      args[1] = resolving_funcs[1];
      args[2] = basename_val;
-@@ -51809,6 +51893,7 @@
+@@ -35894,7 +35979,20 @@
+                                             me->local_name);
+                     return -1;
+                 }
+-                me->u.local.var_idx = idx;
++                int j;
++                for (j = 0; j < m->import_entries_count; j++) {
++                    if (m->import_entries[j].var_idx == idx)
++                        break;
++                }
++                if (j < m->import_entries_count) {
++                    JSImportEntry *mi = &m->import_entries[j];
++                    JS_FreeAtom(ctx, me->local_name);
++                    me->local_name = JS_DupAtom(ctx, mi->is_star ? JS_ATOM__star_ : mi->import_name);
++                    me->export_type = JS_EXPORT_TYPE_INDIRECT;
++                    me->u.req_module_idx = mi->req_module_idx;
++                } else {
++                    me->u.local.var_idx = idx;
++                }
+             }
+         }
+     }
+@@ -51809,6 +51907,7 @@
      mr->ref_count = 1;
      mr->empty = FALSE;
      if (s->is_weak) {
@@ -291,7 +326,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
          mr->key = js_weakref_new(ctx, key);
      } else {
          mr->key = JS_DupValue(ctx, key);
-@@ -53126,6 +53211,7 @@
+@@ -53126,6 +53225,7 @@
      struct list_head link; /* not used in promise_reaction_job */
      JSValue resolving_funcs[2];
      JSValue handler;
@@ -299,7 +334,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
  } JSPromiseReactionData;
  
  JSPromiseStateEnum JS_PromiseState(JSContext *ctx, JSValue promise)
-@@ -53153,6 +53239,7 @@
+@@ -53153,6 +53253,7 @@
      JS_FreeValueRT(rt, rd->resolving_funcs[0]);
      JS_FreeValueRT(rt, rd->resolving_funcs[1]);
      JS_FreeValueRT(rt, rd->handler);
@@ -307,7 +342,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      js_free_rt(rt, rd);
  }
  
-@@ -53164,6 +53251,9 @@
+@@ -53164,6 +53265,9 @@
      BOOL is_reject;
  
      assert(argc == 5);
@@ -317,7 +352,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      handler = argv[2];
      is_reject = JS_ToBool(ctx, argv[3]);
      arg = argv[4];
-@@ -53194,6 +53284,7 @@
+@@ -53194,6 +53298,7 @@
          res2 = JS_UNDEFINED;
      }
      JS_FreeValue(ctx, res);
@@ -325,7 +360,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
  
      return res2;
  }
-@@ -53218,6 +53309,7 @@
+@@ -53218,6 +53323,7 @@
          return; /* should never happen */
      set_value(ctx, &s->promise_result, JS_DupValue(ctx, value));
      s->promise_state = JS_PROMISE_FULFILLED + is_reject;
@@ -333,7 +368,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
  #ifdef DUMP_PROMISE
      printf("fulfill_or_reject_promise: is_reject=%d\n", is_reject);
  #endif
-@@ -53236,7 +53328,11 @@
+@@ -53236,7 +53342,11 @@
          args[2] = rd->handler;
          args[3] = JS_NewBool(ctx, is_reject);
          args[4] = value;
@@ -346,7 +381,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
          list_del(&rd->link);
          promise_reaction_data_free(ctx->rt, rd);
      }
-@@ -53437,6 +53533,7 @@
+@@ -53437,6 +53547,7 @@
              JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
              JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
              JS_MarkValue(rt, rd->handler, mark_func);
@@ -354,7 +389,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
          }
      }
      JS_MarkValue(rt, s->promise_result, mark_func);
-@@ -53466,6 +53563,8 @@
+@@ -53466,6 +53577,8 @@
          init_list_head(&s->promise_reactions[i]);
      s->promise_result = JS_UNDEFINED;
      JS_SetOpaque(obj, s);
@@ -363,7 +398,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      if (js_create_resolving_functions(ctx, args, obj))
          goto fail;
      ret = JS_Call(ctx, executor, JS_UNDEFINED, 2, (JSValueConst *)args);
-@@ -53986,6 +54085,8 @@
+@@ -53986,6 +54099,8 @@
          if (!JS_IsFunction(ctx, handler))
              handler = JS_UNDEFINED;
          rd->handler = JS_DupValue(ctx, handler);
@@ -372,7 +407,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
          rd_array[i] = rd;
      }
  
-@@ -54008,7 +54109,11 @@
+@@ -54008,7 +54123,11 @@
          args[2] = rd->handler;
          args[3] = JS_NewBool(ctx, i);
          args[4] = s->promise_result;
@@ -385,7 +420,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
          for(i = 0; i < 2; i++)
              promise_reaction_data_free(ctx->rt, rd_array[i]);
      }
-@@ -54030,7 +54135,13 @@
+@@ -54030,7 +54149,13 @@
      ctor = JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED);
      if (JS_IsException(ctor))
          return ctor;
@@ -399,7 +434,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      JS_FreeValue(ctx, ctor);
      if (JS_IsException(result_promise))
          return result_promise;
-@@ -56063,6 +56174,8 @@
+@@ -56063,6 +56188,8 @@
  {
      uint64_t bits;
      JSValue res, a;
@@ -408,7 +443,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      
      if (JS_ToIndex(ctx, &bits, argv[0]))
          return JS_EXCEPTION;
-@@ -56074,13 +56187,18 @@
+@@ -56074,13 +56201,18 @@
          res = __JS_NewShortBigInt(ctx, 0);
      } else if (JS_VALUE_GET_TAG(a) == JS_TAG_SHORT_BIG_INT) {
          /* fast case */
@@ -430,7 +465,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
              v = v << shift;
              if (asIntN)
                  v = (int64_t)v >> shift;
-@@ -56089,30 +56207,49 @@
+@@ -56089,30 +56221,49 @@
              res = __JS_NewShortBigInt(ctx, v);
          }
      } else {
@@ -487,7 +522,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
              JS_FreeValue(ctx, a);
              res = JS_CompactBigInt(ctx, r);
          }
-@@ -60949,6 +61086,9 @@
+@@ -60949,6 +61100,9 @@
          JS_FreeValue(ctx, obj);
          return JS_EXCEPTION;
      }
@@ -497,7 +532,7 @@ These fixes are backported to the checksummed 2026-06-04 release.
      wrd->target = js_weakref_new(ctx, arg);
      wrd->weakref_header.weakref_type = JS_WEAKREF_TYPE_WEAKREF;
      list_add_tail(&wrd->weakref_header.link, &ctx->rt->weakref_list);
-@@ -60961,8 +61101,10 @@
+@@ -60961,8 +61115,10 @@
      JSWeakRefData *wrd = JS_GetOpaque2(ctx, this_val, JS_CLASS_WEAK_REF);
      if (!wrd)
          return JS_EXCEPTION;

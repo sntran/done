@@ -68,6 +68,56 @@ static void drain(JSRuntime *rt)
         check(0, "pending job completed without exception");
 }
 
+struct CycleModule {const char *name; const char *source;};
+static struct CycleModule cycle_modules[] = {
+ {"named:a", "import {value,set} from 'named:d'; import {read} from 'named:b'; export {value,set}; globalThis.namedOK=read()===42;set(43);globalThis.liveOK=read()===43;"},
+ {"named:b", "import {value} from 'named:a'; export function read(){return value}"},
+ {"named:d", "export let value=42; export function set(v){value=v}"},
+ {"default:a", "import Duplex from 'default:d'; import pair from 'default:b'; export {Duplex}; globalThis.defaultOK=Duplex===pair();"},
+ {"default:b", "import {Duplex} from 'default:a';export default function pair(){return Duplex}"},
+ {"default:d", "export default function Duplex(){}"},
+ {"namespace:a", "import * as ns from 'namespace:d';import {read} from 'namespace:b';export {ns};globalThis.namespaceOK=read()===ns&&ns.value===42;"},
+ {"namespace:b", "import {ns} from 'namespace:a';export function read(){return ns}"},
+ {"namespace:d", "export const value=42"},
+ {"plain:a", "import {value} from 'plain:d';export const answer=value+2;globalThis.plainOK=answer===42;"},
+ {"plain:d", "export const value=40"},
+ {"star:a", "import {value} from 'star:d';export {value};"},
+ {"star:b", "export {value} from 'star:d'"},
+ {"star:c", "export * from 'star:a';export * from 'star:b';"},
+ {"star:d", "export const value=42"},
+ {"star:main", "import {value} from 'star:c';globalThis.starOK=value===42;"},
+ {"alias:a", "import {value as renamed} from 'alias:d'; import {read} from 'alias:b';export {renamed as result};globalThis.aliasOK=read()===42;"},
+ {"alias:b", "import {result} from 'alias:a';export function read(){return result}"},
+ {"alias:d", "export const value=42"}
+};
+static JSModuleDef *cycle_load(JSContext *ctx,const char *name, void *opaque){
+ (void)opaque;
+ for(size_t i=0;i<sizeof(cycle_modules)/sizeof(*cycle_modules);i++) if(!strcmp(name,cycle_modules[i].name)){
+  JSValue v=JS_Eval(ctx,cycle_modules[i].source,strlen(cycle_modules[i].source),name,JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY);
+  if(JS_IsException(v)) return NULL;
+  JSModuleDef *m=JS_VALUE_GET_PTR(v);JS_FreeValue(ctx,v);return m;
+ }
+ JS_ThrowReferenceError(ctx,"missing module %s",name);return NULL;
+}
+static void test_import_export_cycles(void) {
+ const char *entries[]={"named:a","default:a","namespace:a","plain:a","star:main","alias:a"};
+ const char *checks[]={"namedOK && liveOK","defaultOK","namespaceOK","plainOK","starOK","aliasOK"};
+ JSRuntime *rt=JS_NewRuntime(); JSContext *ctx=JS_NewContext(rt);
+ JS_SetModuleLoaderFunc(rt,NULL,cycle_load,NULL);
+ for(size_t i=0;i<sizeof(entries)/sizeof(*entries);i++){
+  char src[100];snprintf(src,sizeof(src),"import '%s'",entries[i]);
+  JSValue v=JS_Eval(ctx,src,strlen(src),"main",JS_EVAL_TYPE_MODULE);
+  if(JS_IsException(v)){check(0,entries[i]);JS_FreeValue(ctx,JS_GetException(ctx));break;}
+  if(JS_PromiseState(ctx,v)==JS_PROMISE_REJECTED){check(0,entries[i]);JS_FreeValue(ctx,v);break;}
+  JS_FreeValue(ctx,v);
+  drain(rt);
+  JSValue ok=JS_Eval(ctx,checks[i],strlen(checks[i]),"check",JS_EVAL_TYPE_GLOBAL);
+  check(!JS_IsException(ok)&&JS_ToBool(ctx,ok)==1,entries[i]);
+  JS_FreeValue(ctx,ok);
+ }
+ JS_FreeContext(ctx);JS_FreeRuntime(rt);
+}
+
 static JSValue capture_context(JSContext *ctx, void *opaque)
 {
     (void)opaque;
@@ -383,6 +433,13 @@ int main(void)
     test_boolean(ctx,
         "function evaluator(){return eval(\"new Error('eval')\")};"
         "evaluator().stack.some(x=>x.isEval())", "eval frame reports eval origin");
+
+    test_boolean(ctx,
+        "(()=>{class A{async;static async;get;set;}class B{async(){return 42}};"
+        "const a=new A;return Object.hasOwn(a,'async')&&a.async===undefined"
+        "&&Object.hasOwn(A,'async')&&A.async===undefined&&new B().async()===42})()",
+        "async contextual keyword is a valid class field name");
+    test_import_export_cycles();
 
     JS_FreeValue(ctx, global);
     JS_FreeContext(ctx);
