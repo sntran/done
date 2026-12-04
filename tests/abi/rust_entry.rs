@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 #[cfg(feature = "runtime")]
 mod linux;
+mod tls;
 static DELIVERED: AtomicI32 = AtomicI32::new(0);
 extern "C" fn handler(signal: libc::c_int) {
     DELIVERED.store(signal, Ordering::Relaxed);
@@ -16,6 +17,7 @@ struct Guarded<T> {
 fn main() {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        Some("--tls") => tls::run(),
         Some("--random") => unsafe {
             let mut bytes = [0xa5u8; 514];
             let direct = libc::getrandom(bytes.as_mut_ptr().add(1).cast(), 512, 0);

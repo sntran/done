@@ -1,13 +1,114 @@
-"""A mixed archive must retain native C ABI calls while adapting Rust calls."""
+"""Regression for optimized Rust TLS and immutable mixed-language archives."""
 
-import subprocess
-import sys
 from pathlib import Path
+import shutil
+import subprocess
+import struct
+import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-from rust_bridge import rewrite
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import rust_bridge
+import rust_tls
+
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in ('cc', 'ar', 'objcopy', 'objdump', 'nm')),
+                     'GNU ELF tools required')
+class RustTlsTests(unittest.TestCase):
+    def fixture(self, root):
+        source = root / 'tls.s'
+        source.write_text('''\
+.text
+.globl fixture
+fixture:
+    mov %fs:0, %rax
+    mov %fs:local@tpoff, %rax
+    cmpb $1, %fs:0x18(%rcx)
+    lock incl %fs:(%rcx)
+    mov $0x64807918, %eax
+    ret
+.section .tdata,"awT",@progbits
+.type local,@tls_object
+local: .quad 42
+''')
+        member = root / 'tls.fixture.rcgu.o'
+        subprocess.run(['cc', '-c', str(source), '-o', str(member)], check=True)
+        return member
+
+    def test_decoded_tls_preserves_thread_pointer_and_instruction_operands(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            member = self.fixture(Path(temporary))
+            before = member.read_bytes()
+            accesses = rust_tls.inspect(member, shutil.which('objdump'))[member.name]
+            self.assertEqual(len(accesses), 3)
+            rust_tls.rewrite_member(member, accesses)
+            after = member.read_bytes()
+            differences = [(a, b) for a, b in zip(before, after) if a != b]
+            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+            self.assertIn(b'\x64\x48\x8b\x04\x25\0\0\0\0', after)
+            self.assertIn(b'\xb8\x18\x79\x80\x64', after)
+
+    def test_archive_rewrites_rust_tls_without_touching_native_members_or_input(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            member = self.fixture(root)
+            native = root / 'native.o'
+            shutil.copyfile(member, native)
+            archive = root / 'mixed.rlib'
+            subprocess.run(['ar', 'rcs', str(archive), str(member), str(native)], check=True)
+            before = archive.read_bytes()
+            translated = rust_bridge.rewrite(archive, root / 'cache', shutil.which('ar'),
+                                             shutil.which('objcopy'))
+            self.assertNotEqual(translated, archive)
+            self.assertEqual(archive.read_bytes(), before)
+            native_after = subprocess.check_output(['ar', 'p', str(translated), native.name])
+            self.assertEqual(native_after, native.read_bytes())
+            rust_after = subprocess.check_output(['ar', 'p', str(translated), member.name])
+            differences = [(a, b) for a, b in zip(member.read_bytes(), rust_after) if a != b]
+            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+            self.assertEqual(translated, rust_bridge.rewrite(
+                archive, root / 'cache', shutil.which('ar'), shutil.which('objcopy')))
+
+    def test_rejects_changed_instruction_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            member = self.fixture(Path(temporary))
+            accesses = rust_tls.inspect(member, shutil.which('objdump'))[member.name]
+            accesses[0]['bytes'] = b'\x64\x90'
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                rust_tls.rewrite_member(member, accesses)
+
+    def test_extended_elf_section_count_and_names_index(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            member = self.fixture(Path(temporary))
+            data = bytearray(member.read_bytes())
+            offset = struct.unpack_from('<Q', data, 40)[0]
+            count, names = struct.unpack_from('<HH', data, 60)
+            struct.pack_into('<Q', data, offset + 32, count)  # section zero sh_size
+            struct.pack_into('<I', data, offset + 40, names)  # section zero sh_link
+            struct.pack_into('<HH', data, 60, 0, 0xffff)
+            member.write_bytes(data)
+            accesses = rust_tls.inspect(member, shutil.which('objdump'))[member.name]
+            rust_tls.rewrite_member(member, accesses)
+            differences = [(a, b) for a, b in zip(data, member.read_bytes()) if a != b]
+            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+
+    def test_rejects_incompatible_object_and_truncated_section_table(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            member = self.fixture(Path(temporary))
+            original = member.read_bytes()
+            for offset, value, message in [(16, 2, 'relocatable object'),
+                                           (18, 183, 'relocatable object'),
+                                           (62, 0xfffe, 'table index')]:
+                data = bytearray(original)
+                struct.pack_into('<H', data, offset, value)
+                member.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, message):
+                    rust_tls.rewrite_member(member, [])
+            member.write_bytes(original[:-64])
+            with self.assertRaisesRegex(ValueError, 'table exceeds'):
+                rust_tls.rewrite_member(member, [])
 
 
 class RustBridgeTests(unittest.TestCase):
@@ -21,7 +122,7 @@ class RustBridgeTests(unittest.TestCase):
             archive = work / 'native-calls.rlib'
             subprocess.run(['ar', 'crs', str(archive), str(work / 'rust.rcgu.o'), str(work / 'native.o')], check=True)
             original = archive.read_bytes()
-            self.assertEqual(rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), archive)
+            self.assertEqual(rust_bridge.rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), archive)
             self.assertEqual(archive.read_bytes(), original)
 
     def test_mixed_archive_adapts_only_rust_members_and_preserves_source(self):
@@ -34,7 +135,7 @@ class RustBridgeTests(unittest.TestCase):
             archive = work / 'mixed.rlib'
             subprocess.run(['ar', 'crs', str(archive), str(work / 'rust.rcgu.o'), str(work / 'native.o')], check=True)
             before = archive.read_bytes()
-            translated = rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy'))
+            translated = rust_bridge.rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy'))
             for member, expected in [('rust.rcgu.o', 'done_rs_sigaction'), ('native.o', 'sigaction')]:
                 content = subprocess.check_output(['ar', 'p', str(translated), member])
                 obj = work / ('check-' + member)
@@ -43,7 +144,7 @@ class RustBridgeTests(unittest.TestCase):
                 self.assertIn(expected, symbols)
                 self.assertNotIn('sigaction' if expected.startswith('done_') else 'done_rs_sigaction', symbols)
             self.assertEqual(archive.read_bytes(), before)
-            self.assertEqual(rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), translated)
+            self.assertEqual(rust_bridge.rewrite(archive, work / 'cache', Path('/usr/bin/ar'), Path('/usr/bin/objcopy')), translated)
 
 
 if __name__ == '__main__':

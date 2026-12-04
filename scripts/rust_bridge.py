@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from bootstrap import ROOT, sha256
+from rust_tls import inspect as inspect_tls, rewrite_member as rewrite_tls_member
 
 SYMBOLS = (
     'sigaction', 'sigemptyset', 'sigfillset', 'sigaddset', 'sigdelset',
@@ -28,10 +29,14 @@ def rewrite(path, cache, ar, objcopy):
     """Copy an object/archive and adapt .rcgu.o members, keeping source immutable."""
     path = Path(path).resolve()
     identity = hashlib.sha256((sha256(path) + '\n' + '\n'.join(SYMBOLS) +
-                               '\n' + sha256(Path(__file__))).encode()).hexdigest()
+                               '\n' + sha256(Path(__file__)) + '\n' +
+                               sha256(ROOT / 'scripts/rust_tls.py')).encode()).hexdigest()
     destination = cache / identity / path.name
     if destination.exists():
         return destination
+    unchanged = destination.with_name(destination.name + '.unchanged')
+    if unchanged.exists():
+        return path
     destination.parent.mkdir(parents=True, exist_ok=True)
     flags = [f'--redefine-sym={name}=done_rs_{name}' for name in SYMBOLS]
     # Scan one archive at a time and stream its symbols. Most Rust dependencies
@@ -51,14 +56,20 @@ def rewrite(path, cache, ar, objcopy):
                 if process.wait():
                     errors.seek(0)
                     raise ValueError('Cannot inspect Rust archive: ' + errors.read())
-        if not relevant:
+        objdump = Path(ar).with_name(Path(ar).name[:-2] + 'objdump')
+        tls = inspect_tls(path, objdump)
+        if not relevant and not tls:
+            unchanged.write_text('No Rust libc ABI references or direct TLS operations.\n')
             return path
+    else:
+        objdump = Path(ar).with_name(Path(ar).name[:-2] + 'objdump')
+        tls = inspect_tls(path, objdump)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         work = Path(temporary)
         output = work / path.name
         if path.suffix == '.rlib':
             members = subprocess.check_output([str(ar), 't', str(path)], text=True).splitlines()
-            rust = [name for name in members if name in relevant]
+            rust = [name for name in members if name in relevant or name in tls]
             if len(rust) != len(set(rust)):
                 raise ValueError('Duplicate Rust archive members: ' + str(path))
             shutil.copyfile(path, output)
@@ -69,6 +80,8 @@ def rewrite(path, cache, ar, objcopy):
                 member = work / name
                 with member.open('wb') as stream:
                     subprocess.run([str(ar), 'p', str(path), name], stdout=stream, check=True)
+                if name in tls:
+                    rewrite_tls_member(member, tls[name])
                 subprocess.run([str(objcopy), *flags, str(member)], check=True)
                 rewritten.append(str(member))
             # Small batches avoid exceeding the process argument limit for std.
@@ -77,7 +90,10 @@ def rewrite(path, cache, ar, objcopy):
                                check=True, capture_output=True)
             subprocess.run([str(ar), 's', str(output)], check=True)
         elif path.name.endswith('.rcgu.o'):
-            subprocess.run([str(objcopy), *flags, str(path), str(output)], check=True)
+            shutil.copyfile(path, output)
+            if path.name in tls:
+                rewrite_tls_member(output, tls[path.name])
+            subprocess.run([str(objcopy), *flags, str(output)], check=True)
         else:
             return path
         output.replace(destination)
@@ -108,6 +124,8 @@ def prepare(arguments, toolchain, work, environment):
         else:
             output.append(argument)
     report = dict(sources={str(p.relative_to(ROOT)): sha256(p) for p in sources},
-                  symbols=list(SYMBOLS), inputs=records)
+                  symbols=list(SYMBOLS), inputs=records,
+                  tls='decoded Rust direct FS memory operations use GS; '
+                      'indirect thread-pointer loads use Cosmopolitan fixupobj')
     (work / 'bridge.json').write_text(json.dumps(report, indent=2) + '\n')
     return [*output, *bridges]
