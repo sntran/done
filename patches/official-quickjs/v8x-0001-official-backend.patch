@@ -111,7 +111,7 @@
      .flag_if_supported("-Wno-unused-but-set-variable")
      .flag_if_supported("-Wno-unused-variable")
 -    // Match quickjs-ng's CMake Release configuration.
-     .opt_level(3);
+-    .opt_level(3);
 -  // Mirror upstream quickjs-ng's Windows/MSVC CMake configuration: C11 with
 -  // the (still "experimental") MSVC C11 atomics, and lean windows.h.
 -  if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -123,6 +123,7 @@
 -      .flag_if_supported("/std:c11")
 -      .flag_if_supported("/experimental:c11atomics");
 -  }
++    .opt_level_str("s");
    build.compile("quickjs");
    println!("cargo:rerun-if-changed={}", qjs.display());
 -}
@@ -158,7 +159,15 @@
    fn v82jsc_snapshot_capture_intrinsics(ctx: *mut JSContext, registry: JSValue);
    fn JS_DefinePropertyValueStr(
      ctx: *mut JSContext,
-@@ -1099,6 +1100,14 @@
+@@ -1049,6 +1050,7 @@
+   let _lifecycle_guard = runtime_lifecycle_lock();
+   unsafe {
+     let mut st = Box::from_raw(this as *mut IsoState);
++    super::misc::release_cppgc_runtime_objects(st.rt);
+ 
+     for weak in st.weak_handles.drain(..) {
+       JS_FreeValue(weak.context, weak.weak_ref);
+@@ -1099,6 +1101,14 @@
      // Free dup'd promise-hook functions while their runtime is still alive;
      // the thread-local would otherwise poison the next isolate on this thread.
      super::isolate::release_promise_hooks(st.ctx);
@@ -173,7 +182,7 @@
      for c in st.extra_contexts.drain(..) {
        JS_FreeContext(c);
      }
-@@ -1412,7 +1421,10 @@
+@@ -1412,7 +1422,10 @@
    isolate: *mut RealIsolate,
    ctx: *mut JSContext,
  ) {
@@ -579,7 +588,13 @@
        proxy: unsafe { JS_DupValue(ctx, proxy) },
        revoke,
        revoked: false,
-@@ -299,6 +303,7 @@
+@@ -294,11 +298,13 @@
+ 
+ #[derive(Clone, Copy)]
+ struct CppGcObject {
++  owner_runtime: *mut JSRuntime,
+   ptr: usize,
+   size: usize,
    align: usize,
    wrapper_key: Option<usize>,
    weak_wrapper: JSValue,
@@ -587,8 +602,40 @@
  }
  
  thread_local! {
-@@ -547,8 +552,8 @@
+@@ -510,6 +516,7 @@
  
+ fn cppgc_collect_garbage() {
+   let ctx = stable_ctx();
++  let runtime = if ctx.is_null() { ptr::null_mut() } else { unsafe { JS_GetRuntime(ctx) } };
+   let mut marks = HashSet::new();
+   CPPGC_TRACE_MARKS.with(|trace_marks| {
+     let previous = trace_marks.replace(&mut marks);
+@@ -519,7 +526,7 @@
+           .borrow()
+           .iter()
+           .filter(|object| {
+-            object.wrapper_key.is_some()
++            object.owner_runtime == runtime && object.wrapper_key.is_some()
+               && unsafe { cppgc_weak_wrapper_is_live(object.weak_wrapper) }
+           })
+           .map(|object| object.ptr)
+@@ -537,7 +544,7 @@
+     let mut objects = objects.borrow_mut();
+     let mut index = 0;
+     while index < objects.len() {
+-      if marks.contains(&objects[index].ptr) {
++      if objects[index].owner_runtime != runtime || marks.contains(&objects[index].ptr) {
+         index += 1;
+       } else {
+         dropped.push(objects.remove(index));
+@@ -545,10 +552,14 @@
+     }
+   });
+ 
++  drop_cppgc_objects(dropped);
++}
++
++fn drop_cppgc_objects(dropped: Vec<CppGcObject>) {
    for object in dropped {
      unsafe {
 -      if !ctx.is_null() {
@@ -598,7 +645,34 @@
        }
        rusty_v8_RustObj_drop(object.ptr as *mut RustObj);
        if let Ok(layout) =
-@@ -595,9 +600,12 @@
+@@ -558,6 +569,26 @@
+       }
+     }
+   }
++}
++
++/// Native payloads own TracedReferences too. Run their existing Rust destructor
++/// before the owning runtime's contexts or handle tables are destroyed.
++/// Detach the records first so callbacks cannot collect them a second time.
++pub(crate) fn release_cppgc_runtime_objects(runtime: *mut JSRuntime) {
++  let dropped = CPPGC_OBJECTS.with(|objects| {
++    let mut objects = objects.borrow_mut();
++    let mut dropped = Vec::new();
++    let mut index = 0;
++    while index < objects.len() {
++      if objects[index].owner_runtime == runtime {
++        dropped.push(objects.remove(index));
++      } else {
++        index += 1;
++      }
++    }
++    dropped
++  });
++  drop_cppgc_objects(dropped);
+ }
+ 
+ pub(crate) fn cppgc_register_wrapper(wrapper: JSValue, value: *const RustObj) {
+@@ -595,9 +626,12 @@
        .iter_mut()
        .find(|object| object.ptr == value as usize)
      {
@@ -613,7 +687,13 @@
        object.wrapper_key = Some(wrapper_key);
        object.weak_wrapper = weak_wrapper;
      } else if !ctx.is_null() {
-@@ -789,6 +797,7 @@
+@@ -784,11 +818,13 @@
+   if !ptr.is_null() {
+     CPPGC_OBJECTS.with(|objects| {
+       objects.borrow_mut().push(CppGcObject {
++        owner_runtime: { let ctx = stable_ctx(); if ctx.is_null() { ptr::null_mut() } else { unsafe { JS_GetRuntime(ctx) } } },
+         ptr: ptr as usize,
+         size,
          align,
          wrapper_key: None,
          weak_wrapper: jsv_undefined(),
@@ -621,7 +701,13 @@
        });
      });
    }
-@@ -901,6 +910,7 @@
+@@ -896,11 +932,13 @@
+       let native = 8usize as *mut RustObj;
+       CPPGC_OBJECTS.with(|objects| {
+         objects.borrow_mut().push(CppGcObject {
++          owner_runtime: ptr::null_mut(),
+           ptr: native as usize,
+           size: 0,
            align: 8,
            wrapper_key: Some(wrapper.u.ptr as usize),
            weak_wrapper,
@@ -629,7 +715,44 @@
          });
        });
  
-@@ -2119,7 +2129,60 @@
+@@ -1060,10 +1098,10 @@
+     return;
+   }
+   unsafe {
+-    let cell = this.read_unaligned() as *mut JSValue;
++    let cell = this.read_unaligned() as *mut PersistentCell;
+     if !cell.is_null() {
+-      let v = *cell;
+-      let ctx = stable_ctx();
++      let v = (*cell).value;
++      let ctx = (*cell).context;
+       if !ctx.is_null() {
+         JS_FreeValue(ctx, v);
+       }
+@@ -1084,10 +1122,10 @@
+   }
+   let ctx = stable_ctx();
+   unsafe {
+-    let old = this.read_unaligned() as *mut JSValue;
++    let old = this.read_unaligned() as *mut PersistentCell;
+     if !old.is_null() {
+-      if !ctx.is_null() {
+-        JS_FreeValue(ctx, *old);
++      if !(*old).context.is_null() {
++        JS_FreeValue((*old).context, (*old).value);
+       }
+       drop(Box::from_raw(old));
+       this.write_unaligned(0);
+@@ -1106,7 +1144,7 @@
+         dup.tag, dup.u.ptr
+       );
+     }
+-    let cell = Box::into_raw(Box::new(dup));
++    let cell = Box::into_raw(Box::new(PersistentCell { value: dup, context: ctx, isolate: _isolate }));
+     this.write_unaligned(cell as usize);
+   }
+ }
+@@ -2119,7 +2157,60 @@
          std::cell::RefCell::new(HashMap::new());
  }
  
@@ -690,7 +813,7 @@
    fn JS_IsStrictEqual(ctx: *mut JSContext, op1: JSValue, op2: JSValue) -> bool;
  }
  
-@@ -2133,20 +2196,7 @@
+@@ -2133,20 +2224,7 @@
    if ctx.is_null() || index < 0 {
      return;
    }
@@ -712,7 +835,7 @@
  }
  
  /// Snapshot support: borrow every embedder-data value slot of `ctx`.
-@@ -2174,19 +2224,17 @@
+@@ -2174,19 +2252,17 @@
    index: usize,
    value: JSValue,
  ) {
@@ -739,7 +862,7 @@
  }
  
  #[unsafe(no_mangle)]
-@@ -2220,13 +2268,10 @@
+@@ -2220,13 +2296,10 @@
      return;
    }
    let owned = unsafe { JS_DupValue(ctx, jsval_of(value)) };
@@ -757,7 +880,7 @@
  }
  
  fn context_security_token(ctx: *mut JSContext) -> JSValue {
-@@ -2278,13 +2323,10 @@
+@@ -2278,13 +2351,10 @@
    if ctx.is_null() {
      return;
    }
@@ -775,7 +898,7 @@
  }
  
  #[unsafe(no_mangle)]
-@@ -3252,3 +3294,90 @@
+@@ -3252,3 +3322,91 @@
  ) {
    super::wasm::module_compilation_set_url(this, url, length);
  }
@@ -811,6 +934,7 @@
 +        assert!(!jsv_is_undefined(&weak_wrapper));
 +        CPPGC_OBJECTS.with(|objects| {
 +          objects.borrow_mut().push(CppGcObject {
++            owner_runtime: ptr::null_mut(),
 +            // Borrowed sentinels: cleanup must never drop a RustObj.
 +            ptr: 8 * (index + 1),
 +            size: 0,
@@ -878,7 +1002,7 @@
      fn v82jsc_ensure_error_backtrace(ctx: *mut JSContext, error: JSValue);
    }
  
-@@ -1713,6 +1715,163 @@
+@@ -1713,6 +1715,198 @@
      }
      rv.set_bool(true);
      v8::Intercepted::kYes
@@ -986,6 +1110,41 @@
 +        }
 +      }
 +    }
++  }
++
++  #[test]
++  fn official_source_native_traced_payloads_drop_with_their_runtime() {
++    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
++    struct Payload { value: v8::TracedReference<v8::Value>, drops: Arc<AtomicUsize> }
++    unsafe impl v8::cppgc::GarbageCollected for Payload {
++      fn trace(&self, visitor: &mut v8::cppgc::Visitor) { visitor.trace(&self.value); }
++      fn get_name(&self) -> &'static std::ffi::CStr { c"OfficialTracedPayload" }
++    }
++    impl Drop for Payload {
++      fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
++    }
++    fn allocate(isolate: &mut v8::Isolate, drops: Arc<AtomicUsize>) {
++      let scope = std::pin::pin!(v8::HandleScope::new(isolate));
++      let scope = &mut scope.init();
++      let context = v8::Context::new(scope, Default::default());
++      let scope = &mut v8::ContextScope::new(scope, context);
++      let object = v8::Object::new(scope);
++      let payload = Payload { value: v8::TracedReference::new(scope, object.into()), drops };
++      unsafe { v8::cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), payload) };
++    }
++    official_initialize_platform();
++    let outer_drops = Arc::new(AtomicUsize::new(0));
++    let inner_drops = Arc::new(AtomicUsize::new(0));
++    let mut outer = v8::Isolate::new(Default::default());
++    allocate(&mut outer, outer_drops.clone());
++    {
++      let mut inner = v8::Isolate::new(Default::default());
++      allocate(&mut inner, inner_drops.clone());
++    }
++    assert_eq!(inner_drops.load(Ordering::SeqCst), 1);
++    assert_eq!(outer_drops.load(Ordering::SeqCst), 0);
++    drop(outer);
++    assert_eq!(outer_drops.load(Ordering::SeqCst), 1);
 +  }
 +
 +  #[test]
