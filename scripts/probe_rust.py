@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from bootstrap import ROOT, compiler_environment, sha256
+from bootstrap import ROOT, compiler_environment, sha256, bootstrap_llvm_tools
 from build import build_environment
 
 
@@ -34,8 +34,9 @@ def main():
     artifact.unlink(missing_ok=True)
     result_path = work / ('result.json' if mode == 'bridge' else mode + '-result.json')
     result_path.unlink(missing_ok=True)
+    decoder = bootstrap_llvm_tools(pins['deno']['rust'])
     config = work / 'link-config.json'
-    config.write_text(json.dumps(dict(toolchain=str(toolchain), rust_bridge=not options.unbridged)) + '\n')
+    config.write_text(json.dumps(dict(toolchain=str(toolchain), rust_bridge=not options.unbridged, tls_objdump=decoder['path'], tls_objdump_sha256=decoder['sha256'])) + '\n')
     # Cargo does not fingerprint our linker's runtime configuration or C sources.
     # Separate these tiny diagnostic builds by all linker inputs, not just rustc.
     identity = hashlib.sha256((config.read_text() + str(options.optimize) + ''.join(sha256(ROOT / path) for path in
@@ -62,7 +63,7 @@ def main():
     with artifact.open('rb') as program:
         if program.read(6) != b'MZqFpD':
             raise ValueError('Rust entry diagnostic is not an APE')
-    report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'],
+    report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'], tls_decoder=decoder,
                   artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
     cases = [([], 'answer'), (['--tls'], 'tls'), (['--random'], 'random'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),

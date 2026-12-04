@@ -7,6 +7,7 @@ operands, relocations, flags and instruction lengths remain unchanged.
 """
 
 import re
+from pathlib import Path
 import struct
 import subprocess
 import tempfile
@@ -63,7 +64,11 @@ def decoded_accesses(lines, standalone=None):
         match = _MEMBER.match(line.strip())
         if match:
             finish()
-            member = standalone or match[1]
+            name = match[1]
+            # LLVM prints archive(member), GNU prints only the member name.
+            if name.endswith(')') and '(' in name:
+                name = name.rsplit('(', 1)[1][:-1]
+            member = standalone or name
             section = None
             continue
         match = _SECTION.match(line.strip())
@@ -93,7 +98,10 @@ def decoded_accesses(lines, standalone=None):
 def inspect(path, objdump):
     standalone = path.name if path.name.endswith('.rcgu.o') else None
     with tempfile.TemporaryFile(mode='w+t') as errors:
-        with subprocess.Popen([str(objdump), '-dr', '--insn-width=16', str(path)],
+        arguments = [str(objdump), '-dr']
+        if not Path(str(objdump)).name.startswith('llvm-objdump'):
+            arguments.append('--insn-width=16')
+        with subprocess.Popen([*arguments, str(path)],
                               text=True, stdout=subprocess.PIPE, stderr=errors) as process:
             result = decoded_accesses(process.stdout, standalone)
             if process.wait():

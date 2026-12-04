@@ -106,6 +106,19 @@ def native_host_tools(toolchain):
     return programs
 
 
+def bootstrap_llvm_tools(rust):
+    """Use LLVM tools from the same checksum-verified Rustup toolchain as rustc."""
+    command = ['rustc', '+' + rust]
+    sysroot = Path(subprocess.check_output(command + ['--print', 'sysroot'], text=True).strip())
+    info = subprocess.check_output(command + ['-vV'], text=True)
+    host = next(line.split(': ', 1)[1] for line in info.splitlines() if line.startswith('host: '))
+    decoder = sysroot / 'lib/rustlib' / host / 'bin/llvm-objdump'
+    if not decoder.is_file():
+        subprocess.run(['rustup', 'component', 'add', '--toolchain', rust, 'llvm-tools-preview'], check=True)
+    version = subprocess.check_output([str(decoder), '--version'], text=True).splitlines()[:3]
+    return dict(kind='llvm', rust=rust, path=str(decoder), sha256=sha256(decoder), version=version)
+
+
 def bootstrap_libclang():
     """Extract pinned Debian libclang and its resource headers; never install system packages."""
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':

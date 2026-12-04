@@ -25,11 +25,13 @@ SYMBOLS = (
 )
 
 
-def rewrite(path, cache, ar, objcopy):
+def rewrite(path, cache, ar, objcopy, objdump=None, decoder_sha=None):
     """Copy an object/archive and adapt .rcgu.o members, keeping source immutable."""
     path = Path(path).resolve()
+    objdump = Path(objdump) if objdump else Path(ar).with_name(Path(ar).name[:-2] + 'objdump')
+    decoder_sha = decoder_sha or sha256(objdump)
     identity = hashlib.sha256((sha256(path) + '\n' + '\n'.join(SYMBOLS) +
-                               '\n' + sha256(Path(__file__)) + '\n' +
+                               '\n' + decoder_sha + '\n' + sha256(Path(__file__)) + '\n' +
                                sha256(ROOT / 'scripts/rust_tls.py')).encode()).hexdigest()
     destination = cache / identity / path.name
     if destination.exists():
@@ -56,13 +58,11 @@ def rewrite(path, cache, ar, objcopy):
                 if process.wait():
                     errors.seek(0)
                     raise ValueError('Cannot inspect Rust archive: ' + errors.read())
-        objdump = Path(ar).with_name(Path(ar).name[:-2] + 'objdump')
         tls = inspect_tls(path, objdump)
         if not relevant and not tls:
             unchanged.write_text('No Rust libc ABI references or direct TLS operations.\n')
             return path
     else:
-        objdump = Path(ar).with_name(Path(ar).name[:-2] + 'objdump')
         tls = inspect_tls(path, objdump)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         work = Path(temporary)
@@ -100,7 +100,7 @@ def rewrite(path, cache, ar, objcopy):
     return destination
 
 
-def prepare(arguments, toolchain, work, environment):
+def prepare(arguments, toolchain, work, environment, objdump=None):
     """Build the bridge and substitute checked copies of Rust linker inputs."""
     work.mkdir(parents=True, exist_ok=True)
     sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c', ROOT / 'c_src/ape_exec.c']
@@ -113,11 +113,13 @@ def prepare(arguments, toolchain, work, environment):
         bridges.append(str(bridge))
     ar = toolchain / 'bin/x86_64-unknown-cosmo-ar'
     objcopy = toolchain / 'bin/x86_64-unknown-cosmo-objcopy'
+    objdump = Path(objdump) if objdump else ar.with_name(ar.name[:-2] + 'objdump')
+    decoder_sha = sha256(objdump)
     output, records = [], []
     for argument in arguments:
         path = Path(argument)
         if path.is_file() and (path.suffix == '.rlib' or path.name.endswith('.rcgu.o')):
-            replacement = rewrite(path, work / 'objects', ar, objcopy)
+            replacement = rewrite(path, work / 'objects', ar, objcopy, objdump, decoder_sha)
             output.append(str(replacement))
             records.append(dict(source=str(path), source_sha256=sha256(path),
                                 translated=str(replacement), translated_sha256=sha256(replacement)))
@@ -125,6 +127,7 @@ def prepare(arguments, toolchain, work, environment):
             output.append(argument)
     report = dict(sources={str(p.relative_to(ROOT)): sha256(p) for p in sources},
                   symbols=list(SYMBOLS), inputs=records,
+                  tls_decoder=dict(path=str(objdump), sha256=decoder_sha),
                   tls='decoded Rust direct FS memory operations use GS; '
                       'indirect thread-pointer loads use Cosmopolitan fixupobj')
     (work / 'bridge.json').write_text(json.dumps(report, indent=2) + '\n')

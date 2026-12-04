@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tomllib
 
-from bootstrap import ROOT, bootstrap_cosmocc, bootstrap_libclang, compiler_environment, download, sha256
+from bootstrap import ROOT, bootstrap_cosmocc, bootstrap_libclang, bootstrap_llvm_tools, compiler_environment, download, sha256
 from build import (build_environment, prepare_official_backend, prepare_source,
                    require_official_deno, verify_backend, verify_official_inputs)
 
@@ -148,6 +148,14 @@ def main():
     if options.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
+    # LLVM decodes very large Rust objects much faster than GNU objdump.
+    # Fingerprint the exact tool as well as the transformation code.
+    decoder = bootstrap_llvm_tools(pin['rust'])
+    link_inputs.append(Path(decoder['path']))
+    link_identity = hashlib.sha256((json.dumps(toolchain_pin, sort_keys=True) +
+        ''.join(sha256(path) for path in link_inputs)).encode()).hexdigest()
+    command[-1] = 'link-arg=--done-com-inputs=' + link_identity
+    plan['tls_decoder'] = decoder
     work.mkdir(parents=True, exist_ok=True)
     if (work / 'build.log').exists():
         import time
@@ -227,7 +235,7 @@ def main():
                     'esac\n')
     environment['CONFIG_SITE'] = str(site)
     (work / 'link-config.json').write_text(json.dumps(dict(toolchain=str(toolchain),
-        rust_bridge=True, inputs_sha256=link_identity,
+        rust_bridge=True, tls_objdump=decoder['path'], inputs_sha256=link_identity,
         link_input_hashes={str(p): sha256(p) for p in link_inputs}), indent=2) + '\n')
     tree_command = ['cargo', '+' + pin['rust'], 'tree', *selection, '--target', TARGET,
                     '--edges', 'normal,build', '--prefix', 'none', '--format', '{p} [{f}]']

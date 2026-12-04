@@ -71,6 +71,28 @@ local: .quad 42
             self.assertEqual(translated, rust_bridge.rewrite(
                 archive, root / 'cache', shutil.which('ar'), shutil.which('objcopy')))
 
+    def test_llvm_and_gnu_decoders_preserve_the_same_tls_instructions(self):
+        llvm = (Path.home() / '.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/'
+                'lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objdump')
+        if not llvm.is_file():
+            self.skipTest('pinned Rust LLVM tools are not installed')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            member = self.fixture(root)
+            archive = root / 'tls.rlib'
+            subprocess.run(['ar', 'rcs', str(archive), str(member)], check=True)
+            gnu = rust_tls.inspect(archive, shutil.which('objdump'))
+            actual = rust_tls.inspect(archive, llvm)
+            self.assertEqual(actual, gnu)
+            self.assertEqual(len(actual[member.name]), 3)
+            before = archive.read_bytes()
+            translated = rust_bridge.rewrite(archive, root / 'cache', shutil.which('ar'),
+                                             shutil.which('objcopy'), llvm)
+            self.assertEqual(archive.read_bytes(), before)
+            after = subprocess.check_output(['ar', 'p', str(translated), member.name])
+            self.assertEqual([(a, b) for a, b in zip(member.read_bytes(), after) if a != b],
+                             [(0x64, 0x65)] * 3)
+
     def test_rejects_changed_instruction_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
             member = self.fixture(Path(temporary))

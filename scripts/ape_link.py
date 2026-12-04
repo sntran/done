@@ -65,7 +65,7 @@ def main():
         from bootstrap import compiler_environment
         from rust_bridge import prepare
         arguments = prepare(arguments, Path(config['toolchain']), path.parent / 'rust-bridge',
-                            compiler_environment(os.environ))
+                            compiler_environment(os.environ), objdump=config.get('tls_objdump'))
     arguments, requested, pending = ape_output(arguments)
     requested.unlink(missing_ok=True)
     pending.unlink(missing_ok=True)
