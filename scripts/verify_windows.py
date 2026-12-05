@@ -68,6 +68,23 @@ def runtime_cases(version):
     ]
 
 
+def record_manifest(report, path):
+    """Promote only this passing Windows proof for the same exported bytes."""
+    if not report['passed'] or not path.is_file():
+        return
+    manifest = json.loads(path.read_text())
+    if manifest.get('engine_distribution') != 'official' or manifest.get('sha256') != report['artifact_sha256']:
+        return
+    platforms = manifest.setdefault('verified_platforms', [])
+    if 'windows-x86_64' not in platforms:
+        platforms.append('windows-x86_64')
+    proof = manifest.setdefault('windows_validation', {})
+    proof['scope'] = 'basic runtime; full Deno and Windows ABI conformance is not established'
+    proof.setdefault('locations', {})[report['location']] = dict(
+        artifact_sha256=report['artifact_sha256'], checks=len(report['runs']), passed=True)
+    path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wsl-share', action='store_true', help='also reproduce execution from the WSL network share')
@@ -115,6 +132,7 @@ def main():
                   passed=unchanged and len(runs) == len(cases) and all(x['passed'] for x in runs))
     name = 'windows-share-validation.json' if options.wsl_share else 'windows-validation.json'
     (work / name).write_text(json.dumps(report, indent=2) + '\n')
+    record_manifest(report, ROOT / 'dist/manifest.json')
     print(json.dumps(report, indent=2))
     return 0 if report['passed'] else 1
 
