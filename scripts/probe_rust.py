@@ -44,7 +44,7 @@ def main():
          'c_src/linux_runtime.c', 'c_src/rust_socket.c', 'c_src/ape_exec.c', 'scripts/rust_tls.py',
          'scripts/rust_tls_outline.py', 'c_src/portable_poll.c',
          'c_src/portable_poll.h'])).encode()).hexdigest()[:16]
-    target = work / 'target' / identity
+    target = ROOT / 'target/rust-entry-probe' / identity
     environment = compiler_environment(build_environment(os.environ))
     environment['DONE_COM_LINK_CONFIG'] = str(config)
     environment['CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER'] = str(ROOT / 'scripts/ape_link.py')
