@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from bootstrap import ROOT, sha256
+from bootstrap import ROOT, sha256, private_mount_namespace
 
 
 def main():
@@ -55,7 +55,7 @@ def main():
                 ' if os.listdir(path): raise SystemExit("source was not hidden")\n'
                 'raise SystemExit(subprocess.run([sys.executable,sys.argv[2],"--",*sys.argv[3:]]).returncode)\n'
             )
-            command = ['unshare', '--user', '--map-root-user', '--mount', sys.executable,
+            command = [*private_mount_namespace(), sys.executable,
                        '-c', child, json.dumps(hidden_sources), smoke, *runtime, copy]
         else:
             command = [sys.executable, smoke, '--', *runtime, str(artifact)]

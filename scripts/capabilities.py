@@ -12,7 +12,7 @@ import tempfile
 import time
 import urllib.request
 
-from bootstrap import ROOT, sha256
+from bootstrap import ROOT, sha256, private_mount_namespace
 
 
 def main():
@@ -47,7 +47,7 @@ def main():
         )
         isolated = os.environ.copy()
         isolated.update(DONE_CAPABILITIES_SOURCES_HIDDEN='1', V82JSC_NO_BC_CACHE='1')
-        return subprocess.run(['unshare', '--user', '--map-root-user', '--mount', sys.executable,
+        return subprocess.run([*private_mount_namespace(), sys.executable,
                                '-c', child, json.dumps([str(p) for p in hidden_sources]), str(Path(__file__).resolve()),
                                *(['--native'] if options.native else [])], env=isolated).returncode
     source_hidden = os.environ.get('DONE_CAPABILITIES_SOURCES_HIDDEN') == '1'

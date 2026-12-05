@@ -17,6 +17,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def private_mount_namespace():
+    """Keep root's existing mount privilege; map unprivileged users in a user namespace."""
+    return ['unshare', *([] if os.geteuid() == 0 else ['--user', '--map-root-user']), '--mount']
+
+
 def sha256(path):
     with path.open('rb') as source:
         return hashlib.file_digest(source, 'sha256').hexdigest()
