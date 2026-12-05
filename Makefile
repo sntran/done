@@ -31,7 +31,7 @@ verify-ape-relocated:
 	$(PYTHON) scripts/verify_native.py --ape --hide-source
 
 verify-ape-windows:
-	$(PYTHON) scripts/verify_windows.py
+	$(PYTHON) scripts/verify_windows.py --export
 
 ape-attempt:
 	$(PYTHON) scripts/ape.py --jobs $(JOBS)

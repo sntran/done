@@ -96,12 +96,33 @@ def record_manifest(report, path):
     path.write_text(json.dumps(manifest, indent=2) + '\n')
 
 
+def exported_metadata():
+    """Verify the shipped bytes, including a separately qualified CI export."""
+    artifact = ROOT / 'dist/done.com'
+    manifest = json.loads((artifact.parent / 'manifest.json').read_text())
+    if manifest.get('engine_distribution') != 'official' or manifest.get('engine') != 'quickjs':
+        raise ValueError('Export must use official Bellard QuickJS')
+    digest = sha256(artifact)
+    if digest != manifest['sha256']:
+        raise ValueError('Export differs from its manifest')
+    loader = ROOT / 'build/toolchains' / ('cosmocc-' + manifest['cosmocc']['version']) / 'bin/ape-x86_64.elf'
+    version = subprocess.check_output([str(loader), str(artifact), '--version'], text=True, timeout=30)
+    expected = 'quickjs ' + manifest['quickjs']['quickjs']['version'] + ' (Bellard)\n'
+    if expected not in version or sha256(artifact) != digest:
+        raise ValueError('Export version or hash differs from its official-engine manifest')
+    return dict(candidate=str(artifact), candidate_sha256=digest, build_returncode=0, engine_distribution='official',
+                runtime_version=dict(stdout=version))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wsl-share', action='store_true', help='also reproduce execution from the WSL network share')
+    parser.add_argument('--export', action='store_true', help='verify dist/done.com rather than the local build candidate')
     options = parser.parse_args()
     work = ROOT / 'build/ape-quickjs'
-    metadata = json.loads((work / 'result.json').read_text())
+    metadata = exported_metadata() if options.export else json.loads((work / 'result.json').read_text())
+    if metadata.get('engine_distribution') != 'official':
+        raise ValueError('Windows verification requires official Bellard QuickJS')
     artifact = Path(metadata['candidate'])
     digest = sha256(artifact)
     if metadata['build_returncode'] or digest != metadata['candidate_sha256']:
@@ -138,10 +159,11 @@ def main():
                 break
         unchanged = sha256(artifact) == digest and sha256(copy) == digest
     report = dict(platform='windows', artifact_sha256=digest, unchanged=unchanged,
+                  artifact_source='export' if options.export else 'local-build',
                   location='wsl-share' if options.wsl_share else 'windows-local',
                   runs=runs, fresh_cache=True,
                   passed=unchanged and len(runs) == len(cases) and all(x['passed'] for x in runs))
-    name = 'windows-share-validation.json' if options.wsl_share else 'windows-validation.json'
+    name = ('windows-export-' if options.export else 'windows-') + ('share-' if options.wsl_share else '') + 'validation.json'
     (work / name).write_text(json.dumps(report, indent=2) + '\n')
     record_manifest(report, ROOT / 'dist/manifest.json')
     print(json.dumps(report, indent=2))

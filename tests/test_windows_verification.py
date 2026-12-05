@@ -40,3 +40,40 @@ class WindowsProofTests(unittest.TestCase):
             self.assertEqual(set(locations), {'windows-local', 'wsl-share'})
             self.assertTrue(all(r['checks'] == 10 and r['artifact_sha256'] == 'exported'
                                 for r in locations.values()))
+
+    def test_export_verifier_rejects_retired_and_changed_bytes_before_execution(self):
+        from unittest.mock import patch
+        import verify_windows
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'dist').mkdir()
+            (root / 'dist/done.com').write_bytes(b'MZqFpDtest')
+            metadata = root / 'dist/manifest.json'
+            with patch.object(verify_windows, 'ROOT', root), patch.object(verify_windows.subprocess, 'check_output') as execute:
+                metadata.write_text(json.dumps({'engine_distribution': 'quickjs-ng'}))
+                with self.assertRaisesRegex(ValueError, 'official Bellard'):
+                    verify_windows.exported_metadata()
+                metadata.write_text(json.dumps({'engine_distribution': 'official', 'engine': 'quickjs', 'sha256': 'changed'}))
+                with self.assertRaisesRegex(ValueError, 'differs from its manifest'):
+                    verify_windows.exported_metadata()
+                execute.assert_not_called()
+
+    def test_export_verifier_checks_the_exact_official_engine_version(self):
+        from unittest.mock import patch
+        import verify_windows
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'dist').mkdir()
+            artifact = root / 'dist/done.com'
+            artifact.write_bytes(b'MZqFpDtest')
+            metadata = dict(engine_distribution='official', engine='quickjs', sha256=verify_windows.sha256(artifact),
+                            cosmocc={'version': 'pinned'}, quickjs={'quickjs': {'version': '2026-06-04'}})
+            (root / 'dist/manifest.json').write_text(json.dumps(metadata))
+            with patch.object(verify_windows, 'ROOT', root), patch.object(verify_windows.subprocess, 'check_output') as execute:
+                execute.return_value = 'deno 2.9.8\nquickjs 2026-06-04 (Bellard)\ntypescript 6.0.3\n'
+                result = verify_windows.exported_metadata()
+                self.assertEqual(result['candidate_sha256'], metadata['sha256'])
+                self.assertEqual(result['candidate'], str(artifact))
+                execute.return_value = 'deno 2.9.8\nquickjs-ng 0.0.0\n'
+                with self.assertRaisesRegex(ValueError, 'version or hash differs'):
+                    verify_windows.exported_metadata()
