@@ -14,5 +14,6 @@ int done_poll_eventfd(unsigned, int);
 ssize_t done_poll_read(int, void *, size_t);
 ssize_t done_poll_write(int, const void *, size_t);
 int done_poll_close(int);
+int done_poll_dupfd(int, int, int);
 
 #endif

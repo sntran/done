@@ -202,8 +202,64 @@ static void fairness(void) {
   CHECK(done_poll_close(ep) == 0);
 }
 
+static void poll_aliases(void) {
+  int ep = done_poll_epoll_create1(CLOEXEC);
+  int clone = done_poll_dupfd(ep, 20, 1);
+  int other = done_poll_dupfd(clone, 0, 0);
+  CHECK(ep >= 0 && clone >= 20 && other >= 0);
+  CHECK(fcntl(clone, F_GETFD) & FD_CLOEXEC);
+  CHECK(!(fcntl(other, F_GETFD) & FD_CLOEXEC));
+  int counter = done_poll_eventfd(1, NONBLOCK);
+  CHECK(counter >= 0);
+  CHECK(done_poll_dupfd(counter, 0, 1) == -1 && errno == ENOTSUP);
+  struct event interest = {.events = IN, .data = 321}, event;
+  CHECK(done_poll_epoll_ctl(clone, 1, counter, &interest) == 0);
+  CHECK(done_poll_epoll_wait(other, &event, 1, 0) == 1 && event.data == 321);
+  CHECK(done_poll_close(ep) == 0);
+  CHECK(done_poll_close(clone) == 0);
+  uint64_t value;
+  CHECK(done_poll_read(counter, &value, 8) == 8);
+  struct thread_case c = {.ep = other};
+  pthread_t thread;
+  CHECK(pthread_create(&thread, NULL, waiting, &c) == 0);
+  pause_briefly();
+  clone = done_poll_dupfd(other, 0, 1);
+  CHECK(clone >= 0);
+  CHECK(done_poll_close(other) == 0);
+  value = 1;
+  CHECK(done_poll_write(counter, &value, 8) == 8);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(c.result == 1 && c.event.data == 321);
+  CHECK(done_poll_close(clone) == 0);
+  CHECK(done_poll_close(counter) == 0);
+  CHECK(done_poll_dupfd(-1, 0, 1) == -1 && errno == EBADF);
+}
+
 #ifndef DONE_POLL_ONLY
 extern int done_rs_socketpair(int, int, int, int[2]);
+extern int done_rs_epoll_create1(int);
+extern int done_rs_epoll_ctl(int, int, int, void *);
+extern int done_rs_epoll_wait(int, void *, int, int);
+extern int done_rs_eventfd(unsigned, int);
+extern int done_rs_fcntl(int, int, ...);
+extern int done_rs_close(int);
+extern ssize_t done_rs_write(int, const void *, size_t);
+
+static void rust_registry_clone(void) {
+  int ep = done_rs_epoll_create1(CLOEXEC);
+  int clone = done_rs_fcntl(ep, 1030, (uintptr_t)0);
+  int counter = done_rs_eventfd(0, NONBLOCK | CLOEXEC);
+  CHECK(ep >= 0 && clone >= 0 && counter >= 0);
+  struct event interest = {.events = IN | EDGE, .data = 987}, event;
+  CHECK(done_rs_epoll_ctl(clone, 1, counter, &interest) == 0);
+  CHECK(done_rs_close(ep) == 0);
+  uint64_t value = 1;
+  CHECK(done_rs_write(counter, &value, 8) == 8);
+  CHECK(done_rs_epoll_wait(clone, &event, 1, 100) == 1 && event.data == 987);
+  CHECK(done_rs_close(counter) == 0);
+  CHECK(done_rs_close(clone) == 0);
+}
+
 static void rust_socketpair(void) {
   int pair[2];
   CHECK(done_rs_socketpair(1, 1 | NONBLOCK | CLOEXEC, 0, pair) == 0);
@@ -225,8 +281,10 @@ int main(void) {
   concurrency();
   ordinary_descriptors();
   fairness();
+  poll_aliases();
 #ifndef DONE_POLL_ONLY
   rust_socketpair();
+  rust_registry_clone();
 #endif
   printf("{\"portable_poll_checks\":%d,\"passed\":true}\n", checks);
   return 0;

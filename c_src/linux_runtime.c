@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -74,6 +75,19 @@ ssize_t done_rs_write(int fd, const void *buffer, size_t size) {
 }
 int done_rs_close(int fd) {
   return IsLinux() ? close(fd) : done_poll_close(fd);
+}
+
+/* The optional argument occupies one SysV integer register slot, as in
+ * Cosmopolitan's own fcntl implementation. No-argument commands ignore it. */
+int done_rs_fcntl(int fd, int command, ...) {
+  va_list arguments;
+  va_start(arguments, command);
+  uintptr_t argument = va_arg(arguments, uintptr_t);
+  va_end(arguments);
+  if (!IsLinux() && (command == 0 || command == 1030)) {
+    return done_poll_dupfd(fd, (int)argument, command == 1030);
+  }
+  return fcntl(fd, command, argument);
 }
 
 /* The pinned Windows socketpair backend handles CLOEXEC but rejects the

@@ -10,8 +10,9 @@
  * does not read its eventfd waker in the epoll backend. Ordinary descriptors
  * use level readiness even with EPOLLET requested. Mio permits spurious
  * readiness; this fallback can consequently perform extra polls under load.
- * This is not a complete Linux epoll emulation: descriptor duplication,
- * EPOLLEXCLUSIVE, EPOLLWAKEUP and async-signal-safe eventfd writes are unsupported.
+ * Poll descriptors support fcntl duplication for Mio registry clones. Counter
+ * aliases, EPOLLEXCLUSIVE, EPOLLWAKEUP and async-signal-safe eventfd writes are
+ * unsupported. This is not a complete Linux epoll emulation.
  */
 #include "portable_poll.h"
 
@@ -54,11 +55,16 @@ struct registration {
 };
 
 enum handle_kind { POLL_HANDLE, COUNTER_HANDLE };
+struct descriptor_alias {
+  struct descriptor_alias *next;
+  int fd;
+};
 struct handle {
   struct handle *next;
   enum handle_kind kind;
   int fd, pipe[2], closed;
   unsigned references;
+  struct descriptor_alias *aliases;
   pthread_cond_t changed;
   union {
     struct {
@@ -79,8 +85,11 @@ static pthread_mutex_t handles_mutex = {0};
 static struct handle *handles;
 
 static struct handle *find_handle(int fd) {
-  for (struct handle *h = handles; h; h = h->next)
+  for (struct handle *h = handles; h; h = h->next) {
     if (h->fd == fd) return h;
+    for (struct descriptor_alias *alias = h->aliases; alias; alias = alias->next)
+      if (alias->fd == fd) return h;
+  }
   return NULL;
 }
 
@@ -415,12 +424,25 @@ int done_poll_close(int fd) {
   pthread_mutex_lock(&handles_mutex);
   struct handle *h = find_handle(fd);
   if (h) {
-    struct handle **previous = &handles;
-    while (*previous != h) previous = &(*previous)->next;
-    *previous = h->next;
-    h->closed = 1;
-    pthread_cond_broadcast(&h->changed);
-    if (h->kind == POLL_HANDLE) notify(h);
+    if (h->fd == fd && h->aliases) {
+      struct descriptor_alias *alias = h->aliases;
+      h->fd = alias->fd;
+      h->aliases = alias->next;
+      free(alias);
+    } else if (h->fd != fd) {
+      struct descriptor_alias **previous = &h->aliases;
+      while ((*previous)->fd != fd) previous = &(*previous)->next;
+      struct descriptor_alias *alias = *previous;
+      *previous = alias->next;
+      free(alias);
+    } else {
+      struct handle **previous = &handles;
+      while (*previous != h) previous = &(*previous)->next;
+      *previous = h->next;
+      h->closed = 1;
+      pthread_cond_broadcast(&h->changed);
+      if (h->kind == POLL_HANDLE) notify(h);
+    }
   }
   for (struct handle *ep = handles; ep; ep = ep->next) {
     if (ep->kind != POLL_HANDLE) continue;
@@ -435,5 +457,34 @@ int done_poll_close(int fd) {
   if (h) release_handle(h);
   pthread_mutex_unlock(&handles_mutex);
   errno = error;
+  return result;
+}
+
+/* OwnedFd::try_clone uses this operation for Mio's shared registry. Each
+ * public descriptor owns a reference; in-flight waits own separate references.
+ * Closing one alias must leave the poll instance alive through the others. */
+int done_poll_dupfd(int fd, int minimum, int cloexec) {
+  pthread_mutex_lock(&handles_mutex);
+  struct handle *h = find_handle(fd);
+  if (h && h->kind != POLL_HANDLE) {
+    pthread_mutex_unlock(&handles_mutex);
+    errno = ENOTSUP;
+    return -1;
+  }
+  struct descriptor_alias *alias = h ? malloc(sizeof(*alias)) : NULL;
+  if (h && !alias) {
+    pthread_mutex_unlock(&handles_mutex);
+    return -1;
+  }
+  int result = fcntl(fd, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, minimum);
+  if (result != -1 && h) {
+    alias->fd = result;
+    alias->next = h->aliases;
+    h->aliases = alias;
+    ++h->references;
+  } else {
+    free(alias);
+  }
+  pthread_mutex_unlock(&handles_mutex);
   return result;
 }

@@ -11,7 +11,7 @@ from bootstrap import ROOT, sha256
 from rust_tls import inspect as inspect_tls, rewrite_member as rewrite_tls_member
 
 SYMBOLS = (
-    'read', 'write', 'close', 'socketpair',
+    'read', 'write', 'close', 'socketpair', 'fcntl',
     'sigaction', 'sigemptyset', 'sigfillset', 'sigaddset', 'sigdelset',
     'sigismember', 'sigprocmask', 'pthread_sigmask', 'sigpending', 'sigsuspend',
     'pthread_attr_init', 'pthread_attr_destroy', 'pthread_attr_setstacksize',
