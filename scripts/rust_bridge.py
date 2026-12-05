@@ -11,6 +11,9 @@ from bootstrap import ROOT, sha256
 from rust_tls import inspect as inspect_tls, rewrite_member as rewrite_tls_member
 
 SYMBOLS = (
+    '__xpg_strerror_r',
+    'socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'getsockname', 'getpeername',
+    'getsockopt', 'setsockopt', 'shutdown', 'send', 'recv', 'readv', 'writev',
     'read', 'write', 'close', 'socketpair', 'fcntl',
     'sigaction', 'sigemptyset', 'sigfillset', 'sigaddset', 'sigdelset',
     'sigismember', 'sigprocmask', 'pthread_sigmask', 'sigpending', 'sigsuspend',
@@ -105,7 +108,7 @@ def rewrite(path, cache, ar, objcopy, objdump=None, decoder_sha=None):
 def prepare(arguments, toolchain, work, environment, objdump=None):
     """Build the bridge and substitute checked copies of Rust linker inputs."""
     work.mkdir(parents=True, exist_ok=True)
-    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c',
+    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c', ROOT / 'c_src/rust_socket.c',
                ROOT / 'c_src/portable_poll.c', ROOT / 'c_src/ape_exec.c']
     bridges = []
     for source in sources:

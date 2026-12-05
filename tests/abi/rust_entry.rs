@@ -17,6 +17,12 @@ struct Guarded<T> {
 fn main() {
     let argument = std::env::args().nth(1);
     match argument.as_deref() {
+        Some("--error-string") => {
+            let error = std::io::Error::from_raw_os_error(2).to_string();
+            assert!(!error.is_empty());
+            assert!(error.contains("os error 2"));
+            println!("{{\"kind\":\"rust-entry-probe\",\"error_string\":true}}");
+        },
         Some("--tls") => tls::run(),
         Some("--random") => unsafe {
             let mut bytes = [0xa5u8; 514];

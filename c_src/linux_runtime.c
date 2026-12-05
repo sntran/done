@@ -5,10 +5,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -17,6 +20,8 @@
 #ifndef __x86_64__
 #error "Linux bring-up currently implements the x86_64 syscall ABI only"
 #endif
+
+int done_rs_socket_errno(int);
 
 static long kernel(long number, long a, long b, long c, long d, long e, long f) {
   if (!IsLinux()) { errno = ENOSYS; return -1; }
@@ -47,6 +52,55 @@ ssize_t done_rs_getrandom(void *buffer, size_t length, unsigned flags) {
 
 long done_rs_syscall(long number, long a, long b, long c, long d, long e, long f) {
   if (number == 318) return done_rs_getrandom((void *)a, b, c);
+  /* Rust's Linux mutexes, condition variables and thread parking use private
+   * futexes. Translate only the operations whose semantics we implement. */
+  if (number == 202 && IsWindows()) {
+    int operation = b & ~128;
+    if (!(b & 128) || (operation != 0 && operation != 1 && operation != 9)) {
+      errno = 38; /* Linux ENOSYS */
+      return -1;
+    }
+    int result;
+    if (operation == 1) {
+      result = cosmo_futex_wake((atomic_int *)a, c, PTHREAD_PROCESS_PRIVATE);
+    } else {
+      const struct timespec *timeout = (const struct timespec *)d;
+      struct timespec deadline;
+      if (operation == 9 && (unsigned)f != UINT32_MAX) {
+        errno = 38;
+        return -1;
+      }
+      if (timeout) {
+        if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000) {
+          errno = 22; /* Linux EINVAL */
+          return -1;
+        }
+        if (operation == 0) {
+          if (clock_gettime(CLOCK_MONOTONIC, &deadline)) return -1;
+          if (__builtin_add_overflow(deadline.tv_sec, timeout->tv_sec, &deadline.tv_sec)) {
+            errno = 22;
+            return -1;
+          }
+          deadline.tv_nsec += timeout->tv_nsec;
+          if (deadline.tv_nsec >= 1000000000) {
+            if (__builtin_add_overflow(deadline.tv_sec, 1L, &deadline.tv_sec)) {
+              errno = 22;
+              return -1;
+            }
+            deadline.tv_nsec -= 1000000000;
+          }
+          timeout = &deadline;
+        }
+      }
+      result = cosmo_futex_wait((atomic_int *)a, c, PTHREAD_PROCESS_PRIVATE,
+                               CLOCK_MONOTONIC, timeout);
+    }
+    if (result >= 0) return result;
+    int error = -result;
+    errno = error == EAGAIN ? 11 : error == EINTR ? 4 : error == ETIMEDOUT ? 110 :
+            error == EINVAL ? 22 : error == EFAULT ? 14 : error == ECANCELED ? 125 : 38;
+    return -1;
+  }
   return kernel(number, a, b, c, d, e, f);
 }
 
@@ -68,10 +122,14 @@ int done_rs_eventfd(unsigned initial, int flags) {
 }
 
 ssize_t done_rs_read(int fd, void *buffer, size_t size) {
-  return IsLinux() ? read(fd, buffer, size) : done_poll_read(fd, buffer, size);
+  ssize_t result = IsLinux() ? read(fd, buffer, size) : done_poll_read(fd, buffer, size);
+  if (result == -1) errno = done_rs_socket_errno(errno);
+  return result;
 }
 ssize_t done_rs_write(int fd, const void *buffer, size_t size) {
-  return IsLinux() ? write(fd, buffer, size) : done_poll_write(fd, buffer, size);
+  ssize_t result = IsLinux() ? write(fd, buffer, size) : done_poll_write(fd, buffer, size);
+  if (result == -1) errno = done_rs_socket_errno(errno);
+  return result;
 }
 int done_rs_close(int fd) {
   return IsLinux() ? close(fd) : done_poll_close(fd);

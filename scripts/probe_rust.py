@@ -41,7 +41,7 @@ def main():
     # Separate these tiny diagnostic builds by all linker inputs, not just rustc.
     identity = hashlib.sha256((config.read_text() + str(options.optimize) + ''.join(sha256(ROOT / path) for path in
         ['scripts/ape_link.py', 'scripts/rust_bridge.py', 'c_src/rust_abi.c',
-         'c_src/linux_runtime.c', 'c_src/ape_exec.c', 'scripts/rust_tls.py',
+         'c_src/linux_runtime.c', 'c_src/rust_socket.c', 'c_src/ape_exec.c', 'scripts/rust_tls.py',
          'scripts/rust_tls_outline.py', 'c_src/portable_poll.c',
          'c_src/portable_poll.h'])).encode()).hexdigest()[:16]
     target = work / 'target' / identity
@@ -68,7 +68,7 @@ def main():
     report = dict(kind='rust-entry-probe', mode=mode, cosmocc=pins['cosmocc'], tls_decoder=decoder,
                   artifact_sha256=sha256(artifact), command=command, runs=[])
     passed = True
-    cases = [([], 'answer'), (['--tls'], 'tls'), (['--random'], 'random'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
+    cases = [([], 'answer'), (['--error-string'], 'error_string'), (['--tls'], 'tls'), (['--random'], 'random'), (['--exec-path'], 'executable'), (['--thread'], 'thread'), (['--unwind'], 'unwind'), (['--signal'], 'signal'),
                              (['--signal-delivery'], 'delivery'), (['--signal-mask'], 'mask'),
                              (['--pthread'], 'attributes')]
     if not options.unbridged:
@@ -99,6 +99,8 @@ def main():
             copy = Path(temporary) / 'probe.com'
             shutil.copy2(artifact, copy)
             for arguments, field in [([], 'answer'), (['--tls'], 'tls'),
+                                      (['--error-string'], 'error_string'),
+                                      (['--platform-contention'], 'platform'),
                                       (['--thread'], 'thread'), (['--unwind'], 'unwind'),
                                       (['--random'], 'random')]:
                 run = run_windows(copy, arguments)
@@ -107,11 +109,14 @@ def main():
                 except ValueError:
                     data = {}
                 expected = 42 if field in ('answer', 'thread') else True
-                run['passed'] = run.get('exit') == 0 and data.get(field) == expected
+                run['passed'] = (run.get('started') and not run.get('timed_out') and
+                                 run.get('exit') == 0 and data.get(field) == expected and
+                                 sha256(copy) == report['artifact_sha256'])
                 windows.append(run)
                 passed = passed and run['passed']
         report['windows'] = windows
-    report['passed'] = passed
+    report['unchanged'] = sha256(artifact) == report['artifact_sha256']
+    report['passed'] = passed and report['unchanged']
     result_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return 0 if passed else 1

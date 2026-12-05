@@ -20,7 +20,7 @@ def main():
     options = parser.parse_args()
     work = ROOT / 'build/portable-poll-test'
     work.mkdir(parents=True, exist_ok=True)
-    sources = [ROOT / 'c_src/portable_poll.c', ROOT / 'c_src/linux_runtime.c',
+    sources = [ROOT / 'c_src/portable_poll.c', ROOT / 'c_src/linux_runtime.c', ROOT / 'c_src/rust_socket.c',
                ROOT / 'tests/portable_poll.c']
     pins = json.loads((ROOT / 'upstream.json').read_text())
     toolchain = ROOT / 'build/toolchains' / ('cosmocc-' + pins['cosmocc']['version'])
@@ -28,6 +28,7 @@ def main():
     flags = ['-O2', '-Wall', '-Wextra', '-Werror']
     if options.asan:
         sources.remove(ROOT / 'c_src/linux_runtime.c')
+        sources.remove(ROOT / 'c_src/rust_socket.c')
         compiler = ['cc', '-D_GNU_SOURCE', '-DDONE_POLL_ONLY', '-pthread']
         flags += ['-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
     else:

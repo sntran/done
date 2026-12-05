@@ -17,6 +17,12 @@
 #error "The Rust ABI bridge currently implements x86_64 only"
 #endif
 
+/* Rust's Linux std declares this symbol with the POSIX int result, whereas
+ * Cosmopolitan exports the GNU char* variant under this name. */
+int done_rs___xpg_strerror_r(int error, char *buffer, size_t size) {
+  return strerror_r(error, buffer, size);
+}
+
 struct rs_sigset { uint64_t bits[16]; };
 struct rs_sigaction {
   uintptr_t handler;
