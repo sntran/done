@@ -148,6 +148,35 @@ class BuildCommandTests(unittest.TestCase):
             self.assertNotIn('Traceback', result.stderr)
             self.assertFalse((root / 'dist').exists())
 
+    def test_check_only_ape_keeps_the_existing_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            for name in ('verify_native.py', 'bootstrap.py'):
+                shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
+            (root / 'scripts/smoke.py').write_text('print("ok synthetic verification fixture")\n')
+            (root / 'upstream.json').write_text(json.dumps({'cosmocc': {'version': 'fixture'}}))
+            work = root / 'build/ape-quickjs'
+            work.mkdir(parents=True)
+            candidate = work / 'candidate.com'
+            candidate.write_bytes(b'MZqFpD synthetic verification fixture')
+            (work / 'result.json').write_text(json.dumps(dict(
+                engine_distribution='official', passed=True, candidate=str(candidate),
+                candidate_sha256=hashlib.sha256(candidate.read_bytes()).hexdigest())))
+            (work / 'inputs.json').write_text(json.dumps({'toolchain': {'version': 'fixture'}}))
+            export = root / 'dist/done.com'
+            export.parent.mkdir()
+            export.write_bytes(b'previously qualified executable')
+            (export.parent / 'manifest.json').write_text('previously qualified manifest')
+            run = subprocess.run([sys.executable, str(root / 'scripts/verify_native.py'),
+                                  '--ape', '--no-export'], text=True, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(export.read_bytes(), b'previously qualified executable')
+            self.assertEqual((export.parent / 'manifest.json').read_text(), 'previously qualified manifest')
+            proof = json.loads((work / 'ape-candidate-validation.json').read_text())
+            self.assertTrue(proof['passed'])
+            self.assertFalse(proof['exported'])
+
 
 class BuildSafetyTests(unittest.TestCase):
     def setUp(self):

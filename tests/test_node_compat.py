@@ -14,6 +14,40 @@ import node_compat as runner
 
 
 class NodeCompatibilityHarnessTests(unittest.TestCase):
+    def test_candidate_checks_do_not_depend_on_or_replace_the_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / 'build/ape-quickjs'
+            work.mkdir(parents=True)
+            binary = work / 'candidate.com'
+            binary.write_bytes(b'MZqFpD synthetic candidate identity fixture')
+            digest = runner.sha256(binary)
+            result = dict(passed=True, build_returncode=0, smoke_returncode=0,
+                          entropy_probe={'passed': True}, engine_distribution='official',
+                          candidate=str(binary), candidate_sha256=digest)
+            (work / 'inputs.json').write_text(json.dumps(dict(
+                quickjs={'distribution': 'official'}, toolchain={'version': 'fixture'}, cli_profile='runtime')))
+            (root / 'upstream.json').write_text(json.dumps({'cosmocc': {'version': 'fixture'}}))
+            loader = root / 'build/toolchains/cosmocc-fixture/bin/ape-x86_64.elf'
+            loader.parent.mkdir(parents=True)
+            loader.touch()
+            with patch.object(runner, 'ROOT', root):
+                (work / 'result.json').write_text(json.dumps(result))
+                artifact, manifest, _ = runner.runtime_identity(candidate=True)
+                self.assertEqual(artifact, binary)
+                self.assertEqual(manifest['sha256'], digest)
+                self.assertEqual(manifest['cli_profile'], 'runtime')
+                self.assertFalse((root / 'dist').exists())
+                result['entropy_probe']['passed'] = False
+                (work / 'result.json').write_text(json.dumps(result))
+                with self.assertRaisesRegex(ValueError, 'requires a successful'):
+                    runner.runtime_identity(candidate=True)
+                result['entropy_probe']['passed'] = True
+                (work / 'result.json').write_text(json.dumps(result))
+                binary.write_bytes(binary.read_bytes() + b'changed')
+                with self.assertRaisesRegex(ValueError, 'differs from its recorded'):
+                    runner.runtime_identity(candidate=True)
+
     def test_jsonc_preserves_urls_and_comment_tokens_in_strings(self):
         self.assertEqual(runner.parse_jsonc('''{
           // Test URLs must not lose their double slash.

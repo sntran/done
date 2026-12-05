@@ -159,9 +159,23 @@ def execute(command, environment, cwd, timeout, logs, label):
     return result
 
 
-def runtime_identity():
-    artifact = ROOT / 'dist/done.com'
-    manifest = json.loads((ROOT / 'dist/manifest.json').read_text())
+def runtime_identity(candidate=False):
+    if candidate:
+        work = ROOT / 'build/ape-quickjs'
+        result = json.loads((work / 'result.json').read_text())
+        inputs = json.loads((work / 'inputs.json').read_text())
+        if (not result.get('passed') or result.get('build_returncode') != 0
+                or result.get('smoke_returncode') != 0 or not result.get('entropy_probe', {}).get('passed')
+                or result.get('engine_distribution') != 'official'
+                or inputs.get('quickjs', {}).get('distribution') != 'official'):
+            raise ValueError('Candidate requires a successful official-engine build, crypto probes and runtime checks')
+        artifact = Path(result['candidate'])
+        manifest = dict(engine='quickjs', engine_distribution='official', sha256=result['candidate_sha256'],
+                        quickjs=inputs['quickjs'], cosmocc=inputs['toolchain'],
+                        cli_profile=inputs.get('cli_profile', 'full'))
+    else:
+        artifact = ROOT / 'dist/done.com'
+        manifest = json.loads((ROOT / 'dist/manifest.json').read_text())
     if manifest.get('engine_distribution') != 'official' or manifest.get('engine') != 'quickjs':
         raise ValueError('Node comparison requires an official Bellard QuickJS runtime')
     if sha256(artifact) != manifest['sha256']:
@@ -200,10 +214,13 @@ def main(argv=None):
     parser.add_argument('--discover', action='store_true', help='write complete inventory without executing runtime tests')
     parser.add_argument('--check-baseline', action='store_true',
                         help='reject regressions while reporting explicitly pinned known gaps as gaps')
+    parser.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
     parser.add_argument('--allow-stress', action='store_true', help='also run abort, pummel, and internet tests')
     parser.add_argument('--timeout', type=float, help='override all per-test timeouts in seconds')
-    parser.add_argument('--output', type=Path, default=ROOT / 'build/node-compat/results.json')
+    parser.add_argument('--output', type=Path)
     options = parser.parse_args(argv)
+    if options.output is None:
+        options.output = ROOT / 'build/node-compat' / ('candidate-results.json' if options.candidate else 'results.json')
     if options.limit is not None and options.limit < 1:
         parser.error('--limit must be positive')
     if options.timeout is not None and options.timeout <= 0:
@@ -245,7 +262,7 @@ def main(argv=None):
         if options.discover:
             report.update(discovery_only=True, passed=False)
         else:
-            artifact, manifest, loader = runtime_identity()
+            artifact, manifest, loader = runtime_identity(options.candidate)
             node_root = extract(config['node'], work)
             node = node_root / 'bin/node'
             node_digest = sha256(node)
@@ -253,6 +270,7 @@ def main(argv=None):
             if version != 'v' + config['node']['version']:
                 raise ValueError('Reference Node version differs from its pin')
             report['runtime'] = dict(artifact=str(artifact), sha256=manifest['sha256'], engine='quickjs',
+                                     artifact_source='candidate' if options.candidate else 'export',
                                      engine_distribution='official', quickjs=manifest.get('quickjs'),
                                      loader=str(loader), loader_sha256=sha256(loader))
             report['reference'] = dict(version=version, sha256=node_digest)

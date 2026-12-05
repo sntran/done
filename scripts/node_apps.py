@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run an unchanged npm Express application under pinned Node and dOne."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -68,12 +69,16 @@ def exercise(command, work, environment, name):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
+    options = parser.parse_args()
     config = json.loads((ROOT / 'tests/node_compat.json').read_text())
-    artifact, manifest, loader = runtime_identity()
+    artifact, manifest, loader = runtime_identity(options.candidate)
     root = ROOT / 'build/node-apps'
     root.mkdir(exist_ok=True)
     source = ROOT / 'tests/node_apps'
     report = dict(artifact_sha256=manifest['sha256'], engine_distribution='official',
+                  artifact_source='candidate' if options.candidate else 'export',
                   node_reference_pin=config['node'],
                   fixture_hashes={p.name: sha256(p) for p in source.iterdir() if p.is_file()})
     with tempfile.TemporaryDirectory(prefix='run-', dir=root) as temporary:
@@ -102,7 +107,7 @@ def main():
                                and all(sha256(app / name) == digest for name, digest in report['fixture_hashes'].items()))
         report['passed'] = (report['unchanged'] and len(report['runs']) == 2
                             and all(row['passed'] for row in report['runs']))
-    output = root / 'results.json'
+    output = root / ('candidate-results.json' if options.candidate else 'results.json')
     output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return 0 if report['passed'] else 1

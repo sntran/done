@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--hide-source', action='store_true',
                         help='copy the binary and hide its source in a private Linux mount namespace')
     parser.add_argument('--ape', action='store_true', help='verify the recorded Cosmopolitan runtime candidate')
+    parser.add_argument('--no-export', action='store_true', help='check an APE candidate without replacing dist/done.com')
     options = parser.parse_args()
     work = ROOT / ('build/ape-quickjs' if options.ape else 'build/native-quickjs')
     metadata = json.loads((work / ('result.json' if options.ape else 'build.json')).read_text())
@@ -67,7 +68,7 @@ def main():
     checks = [line for line in result.stdout.splitlines() if line.startswith(('ok ', 'not ok '))]
     passed = result.returncode == 0 and unchanged and bool(checks) and all(line.startswith('ok ') for line in checks)
     exported = None
-    if options.ape and passed:
+    if options.ape and passed and not options.no_export:
         exported = ROOT / 'dist/done.com'
         exported.parent.mkdir(exist_ok=True)
         pending = exported.with_name('.done.com.partial')
@@ -79,6 +80,7 @@ def main():
         inputs = json.loads((work / 'inputs.json').read_text())
         manifest = dict(product='done.com', name='dOne', pronunciation='The One',
                         stage='development', engine='quickjs', verified_platforms=['linux-x86_64'],
+                        cli_profile=inputs.get('cli_profile', 'full'),
                         engine_distribution='official', quickjs=inputs['quickjs'],
                         sha256=digest, bytes=exported.stat().st_size, source_hidden=options.hide_source,
                         deno=inputs['source_pin'], cosmocc=inputs['toolchain'], smoke_checks=len(checks))
@@ -93,7 +95,9 @@ def main():
         report['bytecode_cache_disabled'] = True
     if exported:
         report['artifact'] = str(exported)
-    (work / (label + '-validation.json')).write_text(json.dumps(report, indent=2) + '\n')
+    report['exported'] = exported is not None
+    suffix = '-candidate-validation.json' if options.no_export else '-validation.json'
+    (work / (label + suffix)).write_text(json.dumps(report, indent=2) + '\n')
     print(result.stdout, end='')
     print(result.stderr, end='', file=sys.stderr)
     print(json.dumps({k: v for k, v in report.items() if k not in {'stdout', 'stderr'}}, indent=2))
