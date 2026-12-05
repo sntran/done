@@ -9,7 +9,7 @@ retired.
 
 | Check                                                           | Result                                                                   |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Build, source restoration, launcher and mixed-archive contracts | 44 pass                                                                  |
+| Build, source restoration, launcher and mixed-archive contracts | 47 pass                                                                  |
 | Official C adapter, AddressSanitizer with leak detection        | 46 pass                                                                  |
 | Focused Rust lifetime/ownership cases                           | 18 pass: 7 isolate, 2 context, 9 WASM                                    |
 | Rust ABI/TLS diagnostics on Linux                               | 18 optimized and 18 unoptimized pass                                     |
@@ -20,9 +20,9 @@ retired.
 | Relocated APE, all upstream sources hidden                      | 17/17 pass                                                               |
 | APE practical workloads, sources hidden and fresh cache         | 15/15 pass                                                               |
 | Actual linked AWS-LC 0.40.0 and 0.46.0 archives                 | Four entropy success/failure checks pass                                 |
-| Repeated default build                                          | Cached Cargo link, all checks pass, identical APE SHA-256                |
 | Official engine-only probe                                      | Evaluation, exceptions and cyclic GC pass on Linux and Windows           |
-| Full APE on Windows                                             | Starts on native and WSL-share paths, then SIGSEGV before version output |
+| Portable reactor/socket boundary                               | 118 checks pass on Windows and Linux; 108 reactor checks under sanitizers |
+| Full local APE on Windows                                       | Application Control blocks latest hash before process creation         |
 
 The runtime suite checks scripts, relative modules and arguments, promises and
 timers, permitted/denied file, environment, network and process access, HTTP,
@@ -33,14 +33,14 @@ npm/JSR imports, signals, filesystem watching and a separate HTTP client.
 
 ## Exported APE
 
-`dist/done.com`: **87,124,604 bytes (83.09 MiB)**.
+`dist/done.com`: **87,439,996 bytes (83.39 MiB)**.
 
 ```text
-f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b
+cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b
 ```
 
 The retired unoptimized NG artifact was 253,106,812 bytes (241.38 MiB). This
-build is **65.58% smaller**, while carrying the Deno CLI, compiler and runtime.
+build is **65.45% smaller**, while carrying the Deno CLI, compiler and runtime.
 Bellard's standalone qjs executable is 3,320,398 bytes; it carries different
 facilities and broader verified OS/architecture support. No speed comparison is
 claimed.
@@ -57,10 +57,11 @@ python3 scripts/run.py run examples/hello.ts reader
 ```
 
 `make build` gates export on successful link, version, entropy and runtime
-checks, then runs the relocated/source-hidden suite. Repeating it performed zero
-new linker invocations, revalidated both unchanged crypto archives and
-reproduced the exact executable hash. Changed prepared sources are restored;
-unchanged files retain their timestamps/inodes so Cargo can reuse its outputs.
+checks, then runs the relocated/source-hidden suite. Link fingerprints include
+the TLS decoder/outliner and portable C source/header inputs. Changed prepared
+sources are restored; unchanged files retain their timestamps/inodes so Cargo
+can reuse its outputs. Earlier cache validation applies to the earlier hash;
+this artifact was relinked after its bridge inputs changed.
 
 ## Source independence and provenance
 
@@ -103,12 +104,14 @@ their JS-owning payloads now release before runtime destruction. Long-running
 memory/stability behavior and a full dependency license bundle remain release
 work. Assertions were not disabled to make teardown pass.
 
-Full Windows execution is unsupported: this artifact starts through both tested
-paths, then exits with SIGSEGV before `--version` prints. The unmodified
-engine-only probe passes Windows with assertions enabled and identical
-Linux/Windows bytes; that does not establish Rust/Deno runtime support. No
-security policy was changed. macOS, BSD and ARM64 are unverified; V8 is
-deferred. See [Windows findings](WINDOWS.md).
+The Windows direct-TLS crash is corrected: the first corrected candidate
+reached Tokio, exposing a nonblocking socketpair issue now covered by actual
+Windows boundary tests. The latest local full artifact is blocked before
+startup by Application Control on both tested paths. An independent workflow
+qualifies its Linux-built artifact on Windows; its result and hash are a
+separate acceptance record. Wider Windows raw syscalls, signal callbacks and
+ABI behavior remain incomplete. No security policy was changed. macOS, BSD
+and ARM64 are unverified; V8 is deferred. See [Windows findings](WINDOWS.md).
 
 The [earlier NG validation](VALIDATION-QUICKJS-NG.md) is historical evidence and
 must not be used to qualify current binaries.

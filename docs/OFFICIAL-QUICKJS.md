@@ -124,15 +124,24 @@ compressed bundled tool sources and section garbage collection. AWS-LC retains
 its upstream-supported development configuration for the portable C backend; its
 no-assembly configuration requires optimization level zero for that package.
 
-Optimized Rust can emit direct FS-relative TLS instructions that the compiler's
-existing indirect TLS fixup does not cover. The
-[Rust TLS bridge](../scripts/rust_tls.py) uses the pinned Rust LLVM tools to
-decode Rust object instructions and changes their segment prefix to
-Cosmopolitan's GS base, preserving instruction size, flags, operands and
-relocations. Plain thread-pointer loads remain handled by Cosmopolitan. Native
-C/archive members are preserved. Both optimized and unoptimized Linux Rust ABI
-suites pass all 18 checks, including thread-local initialization, isolation and
-destruction.
+Optimized Rust can fold its thread-pointer load into direct FS-relative
+memory instructions. A segment-prefix substitution is unsafe on Windows:
+GS points to the native TEB, while Cosmopolitan stores its thread pointer in a
+TEB TLS slot. The [Rust TLS decoder](../scripts/rust_tls.py) uses the pinned
+LLVM tools and the [outliner](../scripts/rust_tls_outline.py) replaces each
+supported direct access with an indirect operation using Cosmopolitan's
+canonical thread-pointer form. The platform startup code can then morph that
+form for Windows. The stubs preserve registers, incoming/outgoing flags,
+atomic prefixes, relocations and the SysV red zone. Native archive members and
+original Rust inputs remain unchanged. Unsupported encodings fail the build.
+The small libsui resource helper uses optimization level zero to avoid its
+four-byte direct accesses, which cannot hold a near jump safely.
+
+Executed instruction fixtures cover carry/compare flags, atomic operations,
+high-byte register aliases, indexed addresses and negative TLS relocations;
+a separate audit also checked COMDAT duplicate linking. The brief appended
+stubs make no calls and have no asynchronous unwind descriptions, so a stack
+walker interrupted inside one can lack unwind information.
 
 Both linked crypto versions are checked for guarded-buffer filling and
 fail-closed behavior when OS entropy fails. This is not an RNG quality or
@@ -146,8 +155,10 @@ sizes.
 
 Linux x86_64 is the full runtime bring-up target. The approximately 0.96 MiB
 unmodified-engine APE probe passes on both Linux and Windows, with identical
-bytes, but contains no Deno APIs or CLI. The current full Windows artifact
-starts but crashes before version output. Startup/TLS/ABI work and a portable
-Tokio reactor remain required. macOS, BSD, ARM64 and V8 are not verified. See
+bytes, but contains no Deno APIs or CLI. The full Windows direct-TLS fault is
+corrected, and the portable reactor/socket boundary passes actual Windows
+checks. The latest local full artifact is blocked by Application Control;
+full-runtime Windows CI and the remaining syscall/signal ABI paths have their
+own acceptance boundaries. macOS, BSD, ARM64 and V8 are not verified. See
 [Windows findings](WINDOWS.md) for launch policy versus runtime initialization,
 and [Rust ABI details](RUST-ABI.md) for portability boundaries.

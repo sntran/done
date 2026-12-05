@@ -1,43 +1,91 @@
 # Windows launch and runtime status
 
-## Current official-engine artifacts
+## Official-engine crash correction
 
-Verified on 2026-12-04. The full dOne APE is
-`f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b`.
-Byte-identical copies **start successfully** from both a native Windows
-temporary folder and the WSL network share. Application Control does not block
-these two measured launches. Both then terminate with SIGSEGV (exit 11) before
-`--version` produces output. Full Windows runtime support is **not
-implemented**.
+Verified on 2026-12-04/05. The earlier full artifact
+`f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b`
+started on Windows but exited with SIGSEGV before version output. An actual
+`--strace --version` run located the fault at `0x113e061`:
+`cmpb $1,%gs:0x18(%rcx)`. Windows GS addresses its native TEB; the direct
+access bypassed Cosmopolitan's thread pointer in a TEB TLS slot.
 
-The unmodified official QuickJS engine-only probe is
-`9dfad83e0501af3885eb1d380a63ef4ea0719099c591d26916c41c430be3e64b`. Its
-evaluation, exception and cyclic-GC checks pass on Windows and Linux using
-identical bytes, with engine assertions enabled. This validates the C engine
-bring-up; it does not validate Deno's Rust ABI, TLS or I/O backends.
+The [TLS outliner](../scripts/rust_tls_outline.py) replaces direct Rust TLS
+operations with canonical indirect accesses that Cosmopolitan can morph for
+each platform. It preserves flags, registers, TLS relocations and the red zone;
+unsupported encodings fail the build. The small libsui crate uses unoptimized
+code generation to avoid four-byte operations that cannot hold the jump.
+Eleven executed instruction fixtures and an independent COMDAT link check
+validate the transformation. The brief stubs lack asynchronous unwind metadata.
 
-No security policy, certificate store, Defender setting or executable handler
-was changed. Earlier generated binaries were blocked even from native temporary
-folders; launch decisions vary by artifact and must be measured again. The
-current successful start is not a general exception for unsigned software.
+The first corrected full artifact,
+`1955b388cb514ab81a2096e511c5e1e83544c22b27e7bfeb8fb31574fc0a78d2`,
+ran past the TLS fault and reached Tokio, where Windows socketpair rejected the
+nonblocking creation flag. The Rust adapter now applies that flag with fcntl
+after creation. The [portable reactor](../c_src/portable_poll.c) supplies the
+Linux-target Mio epoll/eventfd boundary on Windows through poll and pipes.
+Its event-counter generations handle Mio's undrained waker, and event delivery
+rotates to prevent starvation when the result buffer is small.
+
+The actual C reactor/socket boundary passes **118 checks on Windows and Linux
+using identical bytes**, including counter overflow, thread wakeups, close
+races, nonblocking socket pairs and fair delivery. The portable reactor alone
+passes 108 checks under host AddressSanitizer, UBSan and leak detection. These
+checks do not establish complete Deno runtime support.
+
+## Current full artifact and launch policy
+
+The latest local full artifact is **87,439,996 bytes**, SHA-256:
+
+```text
+cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b
+```
+
+It passes all 17 Linux runtime checks, the relocated/source-hidden checks and
+15 source-hidden practical workloads. On this Windows host, byte-identical
+copies are **blocked before process creation** from both native temporary
+storage and the WSL share. Code Integrity event 3033 records `RequestedPolicy=2`,
+`ValidatedPolicy=1` and status `0xC0E90002`; correlated event 3089 reports
+zero signatures. This is a launch-policy rejection, not evidence of another
+runtime crash. No policy, certificate store, Defender setting or executable
+handler was changed. Decisions have varied by artifact, so an earlier allowed
+hash cannot qualify newer bytes.
+
+The [cross-platform workflow](../.github/workflows/runtime.yml) builds and
+qualifies the full artifact on Linux, uploads those exact bytes, and runs
+Windows version/evaluation, TypeScript, timers, Node crypto, Web Crypto,
+WebAssembly and filesystem cases. It verifies the SHA-256 before and after
+execution and records each process result. Its independent Windows result must
+be checked before claiming full-runtime acceptance. The native PowerShell
+verifier is [verify_windows.ps1](../scripts/verify_windows.ps1); local WSL checks
+use [verify_windows.py](../scripts/verify_windows.py).
 
 ```sh
 make verify-ape-windows
 python3 scripts/verify_windows.py --wsl-share
-make verify-probe-windows
+make test-portable-poll-windows test-portable-poll-asan
 ```
 
-The full-runtime records are `build/ape-quickjs/windows-validation.json` and
-`windows-share-validation.json`; each records started/timed-out/exit status,
-output, location and hashes before/after. The engine-only result is recorded
-under `build/engine-probe/windows-verification.json`.
+Full-runtime local records are `build/ape-quickjs/windows-validation.json` and
+`windows-share-validation.json`. Boundary records are
+`build/portable-poll-test/result.json` and `asan-result.json`. Diagnostic
+startup traces and current Code Integrity records are under
+`build/windows-tls-audit/`.
 
-The precise current Windows fault location remains unresolved. The optimized
-Rust TLS transformation is verified on Linux; Windows startup/TLS/ABI behavior
-needs separate diagnosis. The earlier prototype also demonstrated the next
-platform gate: Linux-target Tokio reactor/waker paths are unavailable outside
-Linux. Wider errno, constants, platform discovery and callback ABI translation
-remain required. A successful launch alone would not establish runtime support.
+The unmodified official C engine-only probe remains
+`9dfad83e0501af3885eb1d380a63ef4ea0719099c591d26916c41c430be3e64b`;
+its evaluation, exception and cyclic-GC checks pass on Windows and Linux with
+engine assertions enabled. It contains no Deno runtime.
+
+## Remaining platform scope
+
+The reactor fallback can report extra level readiness for ordinary descriptors.
+Descriptor aliases, exclusive registrations, wake locks and async-signal-safe
+virtual-counter writes are unsupported. Unix signal callbacks, remaining raw
+Linux syscalls (including contended Rust futex paths), inotify/process paths,
+platform constants, errno translation and Linux-target OS/path reporting still
+need separate Windows work. The fork already provides many portable C
+facilities; their Rust ABI translation is a separate layer. See
+[Rust ABI details](RUST-ABI.md). macOS, BSD, ARM64 and V8 remain unverified.
 
 ## Earlier prototype findings (historical)
 

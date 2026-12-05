@@ -13,7 +13,7 @@ and TypeScript 6.0.3. V8 is a later backend.
 
 ## Current scope
 
-The verified APE is **83.09 MiB**, down **65.6%** from the retired 241 MiB
+The verified APE is **83.39 MiB**, down **65.5%** from the retired 241 MiB
 development build. It passes 17 runtime checks and 15 practical workloads with
 upstream sources hidden.
 
@@ -93,10 +93,12 @@ full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
 
 ## Limits
 
-The current Windows artifact starts on both tested paths, then crashes before
-version output. Full execution needs startup/TLS/ABI work and a portable Tokio
-reactor. Application Control decisions have also varied by artifact; no policy
-is disabled. macOS, BSD and ARM64 are unverified. Inspector, coverage,
+The Windows direct-TLS crash is corrected, with a portable reactor and
+nonblocking socket-pair adapter. The latest local full artifact is blocked
+before startup by Application Control; independent full-runtime Windows CI
+tests identical Linux/Windows bytes. The C boundary passes 118 checks on
+both platforms. Remaining Windows syscall, signal and ABI support is incomplete.
+No security policy is disabled. macOS, BSD and ARM64 are unverified. Inspector, coverage,
 interactive REPL parity, native npm addons, FFI, WebGPU, workers, WebSocket and
 `deno compile` are outside the verified scope. V8-specific error/stack behavior
 differs, and long-running stability is not established.

@@ -22,23 +22,40 @@ does not claim portable signal handling. The remaining libc structures,
 errno/constants, raw syscall users and runtime platform APIs still need
 work. ARM64 requires a separate layout and reserved-register implementation.
 
-The [Linux bring-up backend](../c_src/linux_runtime.c) supplies the thirteen
-previously missing public APIs through Rust-specific entry points calling
-the real Linux kernel. It also routes Rust std's raw syscalls, including
-contended futex waits. The backend checks `IsLinux()` before issuing any
-kernel call and returns `ENOSYS` elsewhere, except for random generation,
-which routes through Cosmopolitan's portable RNG on other OSes. It establishes Linux runtime
-bring-up, not portable epoll, inotify or process support.
+The [Linux bring-up backend](../c_src/linux_runtime.c) retains real kernel
+calls for Linux and rejects remaining raw syscall paths elsewhere. Randomness
+uses Cosmopolitan on other operating systems. The
+[portable reactor](../c_src/portable_poll.c) supplies epoll-style registrations
+and event counters through Cosmopolitan poll and pipes outside Linux. Rust's
+read/write/close calls use the virtual-descriptor adapters; native C calls
+retain the native ABI. Registrations rotate fairly when the output buffer is
+small. Event-counter generations handle Mio's waker, which intentionally does
+not drain its epoll eventfd.
+
+Ordinary descriptors use level readiness even when edge notifications are
+requested, allowing extra readiness reports. This is a bounded reactor
+fallback, not complete Linux epoll emulation. Descriptor aliases, exclusive
+registrations, wake locks and async-signal-safe virtual-counter writes are
+unsupported. The fork's Windows poll backend supports dynamic socket sets
+and batches file/pipe sets larger than 63; its larger-set polling costs and
+long-running server behavior are not qualified here. Linux retains native
+epoll and eventfd behavior.
+
+The pinned Windows socketpair implementation rejects a nonblocking creation
+flag. The Rust-specific adapter creates the pair and applies nonblocking mode
+to both descriptors through fcntl, retaining close-on-exec and cleanup on
+failure. Linux continues using its normal socketpair implementation.
 
 ## Verification
 
 ```sh
 make test
 make probe-rust
+make test-portable-poll-windows test-portable-poll-asan
 python3 scripts/probe_rust.py --unbridged
 ```
 
-Seventeen bridged checks pass on Linux x86_64 with the patched toolchain:
+Eighteen bridged checks pass on Linux x86_64 with the patched toolchain:
 
 | Check | Bridged | Direct ABI control |
 | --- | --- | --- |
