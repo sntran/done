@@ -94,7 +94,7 @@ def main():
             console.log(await response.text());
           } finally { await server.shutdown(); }
         """, "/portable\n", ["--allow-net=127.0.0.1"])
-        case("subprocess denied", "try { new Deno.Command('deno', {args:['--version']}).outputSync(); throw Error('permission bypass'); }" + denial, "denied\n")
+        case("subprocess denied", "try { new Deno.Command(Deno.execPath(), {args:['--version']}).outputSync(); throw Error('permission bypass'); }" + denial, "denied\n")
         case("subprocess exit and output", """
           const result = await new Deno.Command(Deno.execPath(), {
             args: ['eval', "console.log('child'); Deno.exit(7)"]

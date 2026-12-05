@@ -26,6 +26,7 @@ try {
     $start.Environment['DENO_DIR'] = ($cache -replace '\\', '/' -replace '^([A-Za-z]):/', '/$1/')
     $start.Environment['DENO_NO_UPDATE_CHECK'] = '1'
     $start.Environment['NO_COLOR'] = '1'
+    $start.Environment['RUST_BACKTRACE'] = '1'
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
     try {
