@@ -168,8 +168,8 @@ class BuildSafetyTests(unittest.TestCase):
             library = Path(temporary) / 'libcrypto.a'
             candidate.write_bytes(b'verified runtime')
             library.write_bytes(b'verified crypto')
-            previous = dict(passed=True, candidate_sha256=ape.sha256(candidate),
-                            entropy_probe={'results': [dict(passed=True, library=str(library),
+            previous = dict(passed=True, build_returncode=0, candidate_sha256=ape.sha256(candidate),
+                            entropy_probe={'tested': True, 'passed': True, 'results': [dict(passed=True, library=str(library),
                                                            library_sha256=ape.sha256(library))]})
             self.assertEqual(ape.cached_entropy_libraries(previous, candidate), {library})
             candidate.write_bytes(b'different runtime')
@@ -178,7 +178,17 @@ class BuildSafetyTests(unittest.TestCase):
             library.write_bytes(b'different crypto')
             self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
             library.write_bytes(b'verified crypto')
+            # Behavioral retries must still identify and retest the same
+            # actual crypto libraries after an unrelated smoke failure.
             previous['passed'] = False
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), {library})
+            previous['build_returncode'] = 1
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
+            previous['build_returncode'] = 0
+            previous['entropy_probe']['passed'] = False
+            self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
+            previous['entropy_probe']['passed'] = True
+            previous['entropy_probe']['tested'] = False
             self.assertEqual(ape.cached_entropy_libraries(previous, candidate), set())
 
     def test_backend_graph_requires_quickjs_and_rejects_rusty_v8(self):

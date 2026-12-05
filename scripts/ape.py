@@ -49,11 +49,19 @@ def dependency_sources(source, work):
 
 
 def cached_entropy_libraries(previous, candidate):
-    """Reuse library identity only for an unchanged, previously verified binary."""
-    if (not previous or not previous.get('passed') or not candidate.is_file()
+    """Reuse measured link/entropy identity; always rerun the actual probes.
+
+    A later smoke failure does not invalidate which libraries were linked.
+    Requiring overall runtime acceptance would make a cached retry lose that
+    identity precisely when it needs to rerun a corrected behavioral test.
+    """
+    if (not previous or previous.get('build_returncode') != 0 or not candidate.is_file()
             or previous.get('candidate_sha256') != sha256(candidate)):
         return set()
-    results = previous.get('entropy_probe', {}).get('results', [])
+    entropy = previous.get('entropy_probe', {})
+    if not entropy.get('tested') or not entropy.get('passed'):
+        return set()
+    results = entropy.get('results', [])
     if not results or not all(row.get('passed') for row in results):
         return set()
     libraries = set()
