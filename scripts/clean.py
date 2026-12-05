@@ -13,6 +13,7 @@ def obsolete(root):
     build = root / 'build'
     pin = json.loads((root / 'upstream.json').read_text())['cosmocc']['version']
     paths = [build / name for name in ['fork-audit', 'auditor', 'native-relocation', 'upstream']]
+    paths.append(build / 'engine-probe/source')
     # Old experimental exports predate the single deliverable under dist/.
     paths += [build / 'ape-quickjs' / name for name in
               ['deno.com', 'done.com', 'deno-linux-bringup.com', 'windows-candidate.com']]
