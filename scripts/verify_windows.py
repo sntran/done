@@ -58,6 +58,13 @@ def runtime_cases(version):
         ('filesystem', ['eval', 'const p=Deno.makeTempFileSync(); try {'
          'Deno.writeTextFileSync(p,"windows-file-ok"); console.log(Deno.readTextFileSync(p));'
          '} finally {Deno.removeSync(p)}'], 'windows-file-ok\n'),
+        ('async_filesystem', ['eval', 'const p=await Deno.makeTempFile(); try {'
+         'await Deno.writeTextFile(p,"async-file-ok"); console.log(await Deno.readTextFile(p));'
+         '} finally {await Deno.remove(p)}'], 'async-file-ok\n'),
+        ('async_crypto', ['eval', 'const hash=await crypto.subtle.digest("SHA-256",'
+         'new TextEncoder().encode("abc")); '
+         'console.log(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join(""))'],
+         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n'),
     ]
 
 
