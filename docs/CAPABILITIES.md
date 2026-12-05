@@ -2,7 +2,7 @@
 
 Verified on Linux x86_64 under WSL2 on 2026-12-05 using the actual official
 QuickJS `dist/done.com` APE, SHA-256
-`1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50`. All three
+`daf2bd5b0620fa992e9c9c303141f49c7eb4e27f61fbf2c41079611128cc9afc`. All three
 upstream source trees were hidden, the bytecode cache was disabled, and registry
 checks used a fresh Deno cache. The launcher selects the Linux APE interpreter;
 commands and the `Deno` namespace retain upstream names.
@@ -19,7 +19,8 @@ commands and the `Deno` namespace retain upstream names.
 | JSR package resolution                                 | Fresh download/import of `@std/assert@1.0.14`, including its internal dependency, passes       |
 | WebAssembly                                            | Instantiation and execution of an exported function returning 42 pass                          |
 | `Deno.test`                                            | Two tests pass, both with default type checking and with `--no-check`                          |
-| `check`, `fmt`, `lint`                                 | Pass against the examples; a deliberately invalid assignment produces TS2322                   |
+| `check`                                                | Pass; a deliberately invalid assignment produces TS2322                                       |
+| `fmt`, `lint` and other developer tools                 | Explicitly omitted from the runtime CLI; see [build profiles](SIZE.md)                          |
 | `task`                                                 | Pass; a task's `deno` command resolves to this dOne artifact, verified using `Deno.execPath()` |
 | Signals and filesystem watching                        | A delivered/removed SIGUSR1 listener and a watched file-create event pass                      |
 
@@ -37,8 +38,6 @@ python3 scripts/run.py run examples/node-crypto.ts
 python3 scripts/run.py run --allow-net=127.0.0.1:8000 examples/server.ts
 python3 scripts/run.py test examples/hello_test.ts
 python3 scripts/run.py check --no-remote examples/hello.ts
-python3 scripts/run.py fmt --check examples
-python3 scripts/run.py lint examples
 ```
 
 The server responds at `http://127.0.0.1:8000/hello`. See
@@ -65,8 +64,9 @@ interactive REPL, workers, WebSocket, `deno compile`, self-upgrade, long-running
 stability and a complete dependency license bundle remain release or acceptance
 work.
 
-The 17-case runtime suite and source-hidden copy both pass. Fifteen practical
-checks, including a real rejected TypeScript assignment, are recorded with
+The 17-case runtime suite and source-hidden copy both pass. Thirteen practical
+workloads, including a real rejected TypeScript assignment, and two explicit
+CLI-omission contracts pass. They are recorded with
 commands and outputs in `build/source-hidden-capabilities.json`. Build identity
 and broader limits are in [validation](VALIDATION.md).
 

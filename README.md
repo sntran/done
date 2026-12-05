@@ -18,13 +18,16 @@ Node.js compatibility is the primary acceptance target. The
 Node test comparison and unchanged npm application checks. Deno-specific APIs
 are secondary; the executable currently retains Deno's CLI syntax.
 
-The verified APE is **83.38 MiB**, down **65.5%** from the retired 241 MiB
-development build. It passes 17 runtime checks and 15 practical workloads with
-upstream sources hidden.
+The verified APE is **55.45 MiB**, down **33.5%** from the previous 83.38 MiB
+export. It passes 17 runtime checks, 13 practical workloads and two intentional
+CLI-omission checks with upstream sources hidden. [Size measurements and build
+profiles](docs/SIZE.md) explain the reduction and remaining opportunities.
 
 Linux x86_64 is the supported development target. The runtime provides
 TypeScript and JavaScript scripts, Deno APIs and permissions, Node builtins,
-npm/JSR resolution, HTTP/TLS, WebAssembly, tests and developer tools.
+npm/JSR resolution, HTTP/TLS, WebAssembly, tests and type checking. The default
+runtime CLI omits developer tools such as formatting, linting, documentation,
+LSP and desktop packaging; `--full-cli` retains their implementations.
 [Validation](docs/VALIDATION.md) records exact artifact identities and tested
 behavior; [capabilities](docs/CAPABILITIES.md) gives runnable examples and
 limits. This is a development port, not complete V8 or Deno conformance.
@@ -45,7 +48,7 @@ make build
 ```
 
 `make` defaults to `build`. It optimizes Rust and the C engine for size, runs
-runtime and entropy checks, and verifies a relocated executable with all three
+runtime, entropy and crypto-vector checks, and verifies a relocated executable with all three
 upstream source trees hidden and the bytecode cache disabled. Only a passing
 candidate is exported as `dist/done.com`, with its pins, byte count and SHA-256
 in `dist/manifest.json`.
@@ -65,8 +68,6 @@ python3 scripts/run.py run examples/node-crypto.ts
 python3 scripts/run.py run --allow-net=127.0.0.1:8000 examples/server.ts
 python3 scripts/run.py test examples/hello_test.ts
 python3 scripts/run.py check --no-remote examples/hello.ts
-python3 scripts/run.py fmt --check examples
-python3 scripts/run.py lint examples
 ```
 
 The launcher selects the pinned Linux APE interpreter, including under WSL,
@@ -81,6 +82,8 @@ engine.
 make test test-adapter-asan
 make verify-ape-relocated
 make capabilities-source-hidden   # fresh HTTPS/npm/JSR downloads included
+make node-compat-baseline node-apps
+make size
 ```
 
 For a host-native diagnostic build:

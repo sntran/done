@@ -206,8 +206,9 @@ suite, then upstream tests for each affected subsystem. No permission check
 may be weakened to obtain a passing result.
 
 Additional capability checks now establish fresh npm/JSR imports, a basic
-trusted HTTPS request, type checking, tests, formatting, linting and task
-self-execution on Linux; see [current capabilities](CAPABILITIES.md).
+trusted HTTPS request, type checking, tests and task self-execution on Linux.
+The runtime CLI explicitly excludes formatting and linting; see
+[current capabilities](CAPABILITIES.md) and [build profiles](SIZE.md).
 The baseline does not establish full registry compatibility, certificate-policy
 conformance, workers, WebSocket, full filesystem-watcher semantics, FFI, N-API, WebGPU,
 type checking or `deno compile` behavior. Two additional Deno-level Linux

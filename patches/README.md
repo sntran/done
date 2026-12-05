@@ -76,5 +76,13 @@ fails. No entropy counter, random data or success result is fabricated.
 Both crypto versions in the locked graph receive the same backend-selection
 change. The verifier derives their archive paths from the active link, exercises
 normal and injected-failure paths for each, and refuses export on failure. Rust
-remains size-optimized while these packages retain the upstream-supported
-optimization-level-zero configuration for their no-assembly C backend.
+remains size-optimized. The default crypto backend now enables assembly and
+`OPENSSL_SMALL` for both versions. The optional no-assembly diagnostic backend
+retains its upstream-required optimization level zero.
+
+The additional header patch adds a local absolute symbol for Cosmopolitan
+assembly translation units. Optional platform-guarded files can be empty;
+Cosmocc still requires a symbol table. This symbol contributes no executable
+code and cannot satisfy a missing crypto function. Both selected libraries
+receive 24 known-vector/authentication checks in addition to the entropy
+probes. See [size and profile details](../docs/SIZE.md).

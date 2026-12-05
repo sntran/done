@@ -120,9 +120,11 @@ Stripping saved only 55,420 bytes. Its sections were:
 The CLI snapshot was only 3,929,860 bytes. Most space came from unoptimized
 native code and bundled tools, rather than the engine or snapshot alone. The
 optimized build uses size-oriented Rust code generation, no debug data,
-compressed bundled tool sources and section garbage collection. AWS-LC retains
-its upstream-supported development configuration for the portable C backend; its
-no-assembly configuration requires optimization level zero for that package.
+compressed bundled extension/tool sources and section garbage collection.
+The runtime CLI excludes developer commands and uses `panic = "abort"`. AWS-LC
+now uses optimized assembly with `OPENSSL_SMALL`; the explicit portable-crypto
+diagnostic option keeps its required optimization level zero. The selected
+artifact is 55.45 MiB, down 33.5% from 83.38 MiB. See [measurements](SIZE.md).
 
 Optimized Rust can fold its thread-pointer load into direct FS-relative
 memory instructions. A segment-prefix substitution is unsafe on Windows:
@@ -156,7 +158,7 @@ sizes.
 Linux x86_64 is the full runtime bring-up target. The approximately 0.96 MiB
 unmodified-engine APE probe passes on both Linux and Windows, with identical
 bytes, but contains no Deno APIs or CLI. The full Windows direct-TLS fault is
-corrected. Ten basic full-runtime checks pass on native and WSL-share paths
+corrected. Thirteen basic full-runtime checks pass on native and WSL-share paths
 with identical Linux/Windows bytes; the portable reactor/socket boundary
 passes 144 checks. Wider Windows network, process, syscall and signal behavior
 has its own acceptance boundary. macOS, BSD, ARM64 and V8 are not verified. See

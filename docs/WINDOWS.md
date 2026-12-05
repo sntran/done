@@ -2,33 +2,34 @@
 
 ## Current verified full artifact
 
-Verified on 2026-12-05. The exported dOne executable is **87,427,708 bytes
-(83.38 MiB)**, SHA-256:
+Verified on 2026-12-05. The exported dOne executable is **58,145,404 bytes
+(55.45 MiB)**, SHA-256:
 
 ```text
-1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50
+daf2bd5b0620fa992e9c9c303141f49c7eb4e27f61fbf2c41079611128cc9afc
 ```
 
-These bytes come from [the passing portable-runtime CI run](https://github.com/sntran/done/actions/runs/47547877083).
-Byte-identical copies pass **13/13 basic runtime checks** on this Windows machine
-from native temporary storage and the WSL share, and on the independent Windows
-CI runner. They also pass 17 Linux runtime checks, 17 source-hidden checks and
-15 source-hidden practical workloads.
+This locally built compact runtime passes **13/13 basic runtime checks** on
+Windows from native temporary storage and the WSL share, using the exact bytes
+verified on Linux. Linux also passes 17 runtime checks, 17 source-hidden checks,
+13 practical workloads and two explicit CLI-omission contracts. The Node
+baseline and Express application are tested on Linux, separately from Windows.
 
-Windows acceptance includes startup/evaluation, TypeScript, short and longer
-timers, Node filesystem operations and an HTTP server/client round trip, Node
-crypto, Web Crypto, WebAssembly and sync/async filesystem and crypto operations.
-Three separate CI ABI diagnostics pass for IPv4/IPv6 sockets and error constants,
-Rust error strings, and contended mutex/condition-variable waits.
+Both actually linked AWS-LC libraries have 24 crypto-vector/authentication
+checks passing on Linux and Windows, using the same C probe executable per
+library. The probes cover SHA-256, HMAC, AES, AES-GCM tag rejection, P-256 key
+agreement and ECDSA rejection of a changed digest. They are separate from the
+full runtime's basic Windows checks.
 
-Application Control permits this measured CI-built hash on both local launch
-paths. The locally compiled candidate
+Application Control permits this measured local hash on both launch paths.
+The earlier local hash
 `f83959f500608c4234646879cf68cff61e1883cb40bf70170f6ae27af93f89fc`
-passes Linux checks but is blocked before process creation here. The export's
-manifest records its CI origin, archive digests and source commit separately
-from that local build receipt. No security policy, certificate store, Defender
-setting or executable handler changed. This is a measured result for these
-bytes, not a general signing/trust exception for future builds.
+was blocked before process creation. The previous 83.38 MiB export came from
+[passing CI](https://github.com/sntran/done/actions/runs/47547877083), with hash
+`1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50`.
+Those historical outcomes are distinct from this newly qualified executable.
+No security policy, certificate store, Defender setting or executable handler
+changed. A passing hash does not grant an exception to future builds.
 
 To check the current export from WSL:
 
@@ -36,11 +37,6 @@ To check the current export from WSL:
 python3 scripts/verify_windows.py --export
 python3 scripts/verify_windows.py --export --wsl-share
 ```
-
-One WSL-share launch exceeded the verifier's 30-second PowerShell host deadline
-while other verification was running. The sequential 13-case rerun passed.
-The failed attempt and rerun logs are retained; startup latency under load and
-long-running stability are not qualified by these checks.
 
 Without `--export`, the verifier checks the local build candidate. Wider Windows
 API coverage remains incomplete; see the scope below.

@@ -27,6 +27,8 @@ Pins and the deliberately bounded selection are in
 make node-compat                 # strict: any gap exits unsuccessfully
 make node-compat-baseline        # reject regressions against explicit known gaps
 make node-apps                  # locked Express app + independent HTTP client
+python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
+python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
 python3 scripts/node_compat.py --filter test-next-tick
 python3 scripts/node_compat.py --filter test-fs-promises --limit 30
@@ -41,7 +43,8 @@ pass; Node TAP and Deno test-report formatting are not compared byte-for-byte.
 The dOne side uses Deno's upstream `run -A --quiet --unsafe-proto` integration
 (or `test --no-check` for files using `node:test`).
 
-The report is `build/node-compat/results.json`. A skip or timeout never counts
+The exported-runtime report is `build/node-compat/results.json`; candidate
+checks write `candidate-results.json` separately. A skip or timeout never counts
 as a pass. Unsupported engine flags are explicit skips, and tests excluded by
 Deno remain visible. The complete inventory is included in the report;
 `--filter` searches it, and `--all` selects runnable files outside the baseline.
@@ -77,6 +80,10 @@ lifecycle-script compatibility. The exact same CommonJS server and ESM dependenc
 run under both engines from a directory containing spaces. An independent Python
 client checks route parameters/JSON, a JSON POST with Node crypto, FileHandle read/close, a streamed
 response and graceful shutdown. Evidence is in `build/node-apps/results.json`.
+
+The compact [runtime profile](SIZE.md) keeps this same selection and unchanged
+application fixture; removing developer CLI commands does not remove Node
+assertions from the acceptance gate.
 
 ## Known language and API gaps
 

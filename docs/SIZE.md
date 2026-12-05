@@ -10,6 +10,12 @@ That is **27.93 MiB (33.5%) smaller** than the preceding 83.38 MiB export.
 | Full CLI with abort-on-panic, portable crypto | 72.56 |
 | Runtime CLI, compressed sources, optimized small crypto | 55.45 |
 
+| Installed section | Previous MiB | Compact MiB |
+| --- | ---: | ---: |
+| Machine code | 43.54 | 29.94 |
+| Read-only data | 21.14 | 12.57 |
+| Data, including unwind metadata | 18.65 | 12.88 |
+
 The installed executable is the size target. A smaller download archive does
 not make the installed program smaller. `make size` prints the byte count,
 SHA-256 and PE section sizes without modifying the executable.
