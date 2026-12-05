@@ -87,6 +87,9 @@ def main():
         shutil.copy2(artifact, copy)
         runs = []
         cache = subprocess.check_output(['wslpath', '-w', str(Path(temporary) / 'cache')], text=True).strip()
+        cache = cache.replace('\\', '/')
+        if len(cache) >= 3 and cache[1:3] == ':/':
+            cache = '/' + cache[0] + cache[2:]
         environment = dict(DENO_DIR=cache, DENO_NO_UPDATE_CHECK='1', NO_COLOR='1')
         cases = runtime_cases(metadata['runtime_version']['stdout'])
         for case, arguments, expected in cases:

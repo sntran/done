@@ -1,0 +1,89 @@
+name: Portable runtime
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # actions/checkout uses git init; this repository uses SHA-256 objects.
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install pinned Rust components
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+          rustup component add --toolchain 1.95.0 llvm-tools-preview
+      - name: Build and qualify the Linux artifact
+        run: |
+          make test
+          python3 scripts/ape.py --optimize --jobs 2
+          # Use privileged private namespaces on the hosted Ubuntu runner;
+          # leave its AppArmor/user-namespace security settings unchanged.
+          sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
+          sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --hide-source
+          make test-portable-poll
+      - name: Package identical Windows test bytes
+        run: |
+          python3 - <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from bootstrap import sha256
+          from verify_windows import runtime_cases
+          result = json.loads(Path('build/ape-quickjs/result.json').read_text())
+          artifact = Path('dist/done.com')
+          assert result['passed'] and sha256(artifact) == result['candidate_sha256']
+          bundle = Path('build/windows-bundle')
+          bundle.mkdir()
+          shutil.copy2(artifact, bundle / 'done.com')
+          shutil.copy2('dist/manifest.json', bundle / 'manifest.json')
+          shutil.copy2('scripts/verify_windows.ps1', bundle / 'verify_windows.ps1')
+          cases = [dict(name=n, arguments=a, expected=e) for n, a, e in runtime_cases(result['runtime_version']['stdout'])]
+          (bundle / 'cases.json').write_text(json.dumps(dict(artifact_sha256=result['candidate_sha256'], cases=cases)))
+          PY
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: windows-runtime
+          path: build/windows-bundle/
+          retention-days: 7
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: linux-evidence
+          path: |
+            build/ape-quickjs/result.json
+            build/ape-quickjs/build.log
+            build/ape-quickjs/ape-relocated-validation.json
+            build/source-hidden-capabilities.json
+            build/portable-poll-test/result.json
+          retention-days: 7
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: windows-runtime
+          path: bundle
+      - name: Qualify the identical executable on Windows
+        shell: pwsh
+        run: ./bundle/verify_windows.ps1 -Bundle bundle -Report windows-validation.json
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: windows-evidence
+          path: windows-validation.json
+          retention-days: 7
