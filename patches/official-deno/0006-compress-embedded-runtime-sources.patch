@@ -1,0 +1,214 @@
+--- a/libs/core/Cargo.toml
++++ b/libs/core/Cargo.toml
+@@ -17,7 +17,7 @@
+ default = ["v8", "v8_use_custom_libcxx", "reactor-tokio"]
+ reactor-tokio = []
+ include_icu_data = ["deno_core_icudata"]
+-quickjs = ["v8/quickjs", "serde_v8/quickjs"]
++quickjs = ["v8/quickjs", "serde_v8/quickjs", "dep:miniz_oxide"]
+ v8_use_custom_libcxx = ["v8/use_custom_libcxx"]
+ v8_enable_pointer_compression = ["v8/v8_enable_pointer_compression"]
+ v8_enable_v8_checks = ["v8/v8_enable_v8_checks"]
+@@ -44,6 +44,7 @@
+ indexmap.workspace = true
+ inventory = "0.3.21"
+ libc.workspace = true
++miniz_oxide = { version = "=0.8.8", optional = true }
+ num-bigint.workspace = true
+ parking_lot.workspace = true
+ percent-encoding.workspace = true
+--- a/libs/core/lib.rs
++++ b/libs/core/lib.rs
+@@ -10,6 +10,8 @@
+   reason = "TODO: add safety comments"
+ )]
+ 
++#[cfg(feature = "quickjs")]
++mod compressed_source;
+ pub mod arena;
+ mod async_cancel;
+ mod async_cell;
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2273,6 +2273,7 @@
+  "indexmap",
+  "inventory",
+  "libc",
++ "miniz_oxide 0.8.8",
+  "num-bigint",
+  "parking_lot",
+  "paste",
+--- a/libs/core/extensions.rs
++++ b/libs/core/extensions.rs
+@@ -36,6 +36,10 @@
+   // during the build time and they will only be present in the V8 snapshot.
+   LoadedFromMemoryDuringSnapshot(FastStaticString),
+ 
++  /// Deflate-compressed, build-time embedded official QuickJS source.
++  #[cfg(feature = "quickjs")]
++  Compressed(&'static [u8]),
++
+   /// Source code may be computed at runtime.
+   Computed(Arc<str>),
+ }
+@@ -52,6 +56,8 @@
+         write!(f, "LoadedFromMemoryDuringSnapshot(..)")
+       }
+       Self::Computed(..) => write!(f, "Computed(..)"),
++      #[cfg(feature = "quickjs")]
++      Self::Compressed(..) => write!(f, "Compressed(..)"),
+     }
+   }
+ }
+@@ -77,6 +83,15 @@
+     Self {
+       specifier,
+       code: ExtensionFileSourceCode::IncludedInBinary(code),
++      _unconstructable_use_new: PhantomData,
++    }
++  }
++
++  #[cfg(feature = "quickjs")]
++  pub const fn compressed(specifier: &'static str, code: &'static [u8]) -> Self {
++    Self {
++      specifier,
++      code: ExtensionFileSourceCode::Compressed(code),
+       _unconstructable_use_new: PhantomData,
+     }
+   }
+@@ -128,6 +143,8 @@
+       | ExtensionFileSourceCode::LoadedFromMemoryDuringSnapshot(_)
+       | ExtensionFileSourceCode::Computed(_) => true,
+       ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(_) => false,
++      #[cfg(feature = "quickjs")]
++      ExtensionFileSourceCode::Compressed(_) => true,
+     }
+   }
+ 
+@@ -138,6 +155,10 @@
+   pub fn load(&self) -> Result<ModuleCodeString, std::io::Error> {
+     #[allow(deprecated, reason = "needed to match on deprecated variants")]
+     match &self.code {
++      #[cfg(feature = "quickjs")]
++      ExtensionFileSourceCode::Compressed(bytes) => {
++        Ok(crate::compressed_source::decode(bytes)?.into())
++      }
+       ExtensionFileSourceCode::LoadedFromMemoryDuringSnapshot(code)
+       | ExtensionFileSourceCode::IncludedInBinary(code) => {
+         debug_assert!(
+@@ -1105,7 +1126,29 @@
+   };
+   // included, file
+   (@item mode=included, dir=$dir:expr_2021, specifier=$specifier:expr_2021, file=$file:literal) => {
+-    $crate::ExtensionFileSource::new($specifier, $crate::ascii_str_include!(concat!($dir, "/", $file)))
++    $crate::__extension_include_source_file!($specifier, concat!($dir, "/", $file))
++  };
++}
++
++// Select this at deno_core's compilation site, not the caller's features.
++#[cfg(feature = "quickjs")]
++#[doc(hidden)]
++#[macro_export]
++macro_rules! __extension_include_source_file {
++  ($specifier:expr, $path:expr) => {
++    $crate::ExtensionFileSource::compressed(
++      $specifier,
++      include_bytes!(concat!($path, ".done-deflate")),
++    )
++  };
++}
++
++#[cfg(not(feature = "quickjs"))]
++#[doc(hidden)]
++#[macro_export]
++macro_rules! __extension_include_source_file {
++  ($specifier:expr, $path:expr) => {
++    $crate::ExtensionFileSource::new($specifier, $crate::ascii_str_include!($path))
+   };
+ }
+ 
+--- /dev/null
++++ b/libs/core/compressed_source.rs
+@@ -0,0 +1,57 @@
++// Copyright 2026 the dOne contributors. MIT license.
++
++use std::io::{Error, ErrorKind};
++
++pub(crate) fn decode(bytes: &[u8]) -> Result<String, Error> {
++  let invalid = || Error::new(ErrorKind::InvalidData, "Invalid embedded extension source");
++  let header: [u8; 4] = bytes.get(..4).ok_or_else(invalid)?.try_into().map_err(|_| invalid())?;
++  let length = u32::from_le_bytes(header) as usize;
++  // Sources are compiled into the executable. Bound allocations even when
++  // checking a damaged asset, and require the exact original byte length.
++  if length > 32 * 1024 * 1024 {
++    return Err(invalid());
++  }
++  let source = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[4..], length)
++    .map_err(|_| invalid())?;
++  if source.len() != length || !source.is_ascii() {
++    return Err(invalid());
++  }
++  String::from_utf8(source).map_err(|_| invalid())
++}
++
++#[cfg(test)]
++mod tests {
++  use super::decode;
++
++  fn asset(source: &[u8]) -> Vec<u8> {
++    let mut bytes = (source.len() as u32).to_le_bytes().to_vec();
++    bytes.extend(miniz_oxide::deflate::compress_to_vec(source, 9));
++    bytes
++  }
++
++  #[test]
++  fn roundtrip_including_empty_sources() {
++    for source in ["", "// kept line numbers\nexport const answer = 42;\n"] {
++      assert_eq!(decode(&asset(source.as_bytes())).unwrap(), source);
++    }
++  }
++
++  #[test]
++  fn python_deflate_compatibility() {
++    let encoded = &[41, 0, 0, 0, 211, 215, 87, 8, 168, 44, 201, 200, 207, 83, 40, 74, 44, 87, 112, 73, 77, 203, 73, 44, 73, 229, 74, 173, 40, 200, 47, 42, 81, 72, 73, 77, 75, 44, 205, 41, 81, 48, 49, 178, 230, 2, 0];
++    assert_eq!(decode(encoded).unwrap(), "// Python raw Deflate\nexport default 42;\n");
++  }
++
++  #[test]
++  fn reject_invalid_lengths_encoding_and_streams() {
++    for bytes in [vec![], vec![0; 4], vec![255; 4], asset("\u{e9}".as_bytes())] {
++      assert!(decode(&bytes).is_err());
++    }
++    let mut bytes = asset(b"export default 42;");
++    bytes[0] += 1;
++    assert!(decode(&bytes).is_err());
++    bytes[0] -= 2;
++    assert!(decode(&bytes).is_err());
++    assert!(decode(&asset(b"source")[..5]).is_err());
++  }
++}
+--- a/runtime/snapshot.rs
++++ b/runtime/snapshot.rs
+@@ -179,16 +179,12 @@
+   file: &ExtensionFileSource,
+   kind: LazyExtensionFileKind,
+ ) -> Option<LazyExtensionFile> {
+-  #[allow(deprecated, reason = "matching deprecated variant we still inspect")]
+-  let path = match &file.code {
+-    ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(p) => PathBuf::from(p),
+-    // After the macro change every lazy entry is LoadedFromFsDuringSnapshot;
+-    // the other variants only appear for ad-hoc entries pushed by customizers
+-    // (e.g. inline sources) that have no on-disk path and therefore can't be
+-    // re-embedded by the build script.
+-    ExtensionFileSourceCode::IncludedInBinary(_)
+-    | ExtensionFileSourceCode::LoadedFromMemoryDuringSnapshot(_)
+-    | ExtensionFileSourceCode::Computed(_) => return None,
++  // Only filesystem-backed entries need a residual on-disk source path.
++  // Included, computed and compressed sources are already embedded.
++  let path = if let ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(path) = &file.code {
++    PathBuf::from(path)
++  } else {
++    return None;
+   };
+   Some(LazyExtensionFile {
+     specifier: file.specifier.to_string(),

@@ -165,7 +165,8 @@ def runtime_identity(candidate=False):
         result = json.loads((work / 'result.json').read_text())
         inputs = json.loads((work / 'inputs.json').read_text())
         if (not result.get('passed') or result.get('build_returncode') != 0
-                or result.get('smoke_returncode') != 0 or not result.get('entropy_probe', {}).get('passed')
+                or result.get('smoke_returncode') != 0 or not result.get('entropy_probe', {}).get('tested')
+                or not result.get('entropy_probe', {}).get('passed')
                 or result.get('engine_distribution') != 'official'
                 or inputs.get('quickjs', {}).get('distribution') != 'official'):
             raise ValueError('Candidate requires a successful official-engine build, crypto probes and runtime checks')

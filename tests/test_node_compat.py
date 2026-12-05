@@ -23,7 +23,7 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
             binary.write_bytes(b'MZqFpD synthetic candidate identity fixture')
             digest = runner.sha256(binary)
             result = dict(passed=True, build_returncode=0, smoke_returncode=0,
-                          entropy_probe={'passed': True}, engine_distribution='official',
+                          entropy_probe={'tested': True, 'passed': True}, engine_distribution='official',
                           candidate=str(binary), candidate_sha256=digest)
             (work / 'inputs.json').write_text(json.dumps(dict(
                 quickjs={'distribution': 'official'}, toolchain={'version': 'fixture'}, cli_profile='runtime')))

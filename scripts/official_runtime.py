@@ -13,6 +13,8 @@ from quickjs import engine_source
 
 
 def prepare_backend(work):
+    from compressed_sources import prepare as prepare_compressed_sources
+    compressed_sources = prepare_compressed_sources(work / 'source', work / 'extension-sources.json')
     adapter = ROOT / 'c_src/official_quickjs/adapter.c'
     preparation = adapter.parent / 'prepare.py'
     patches = sorted((ROOT / 'patches/official-quickjs').glob('v8x-*.patch'))
@@ -44,7 +46,8 @@ def prepare_backend(work):
                                       for p in (ROOT / 'patches/official-quickjs').glob('*.patch')},
                       adapter={str(p.relative_to(ROOT)): sha256(p)
                                for p in [adapter, adapter.parent / 'hooks.h', preparation]},
-                      bootstrap='embedded-sources', snapshot=False, typescript_version=typescript_version)
+                      bootstrap='embedded-sources', snapshot=False, typescript_version=typescript_version,
+                      embedded_extensions=compressed_sources)
     return environment, provenance
 
 
@@ -54,3 +57,6 @@ def verify_backend_inputs(provenance):
         for name, digest in provenance[group].items():
             if sha256(ROOT / name) != digest:
                 raise ValueError('Official engine inputs changed during compilation; rebuild: ' + name)
+    if provenance.get('embedded_extensions'):
+        from compressed_sources import verify as verify_compressed_sources
+        verify_compressed_sources(provenance['embedded_extensions'])

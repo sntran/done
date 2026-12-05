@@ -118,11 +118,57 @@ def probe_entropy(work, toolchain, environment, link_records, cached_libraries=(
     return dict(tested=True, passed=all(result['passed'] for result in results), results=results)
 
 
+def probe_crypto(work, toolchain, environment, entropy):
+    """Check vectors with each exact crypto archive selected by the Rust link."""
+    if not entropy.get('tested') or not entropy.get('passed'):
+        return dict(tested=False, passed=False, reason='Active entropy libraries were not qualified')
+    libraries = {row['library']: row['library_sha256'] for row in entropy['results']}
+    results = []
+    for name, expected in sorted(libraries.items()):
+        library = Path(name)
+        if sha256(library) != expected:
+            raise ValueError('Crypto archive changed after the entropy probes')
+        prefix = library.stem.removeprefix('lib').removesuffix('_crypto')
+        version = prefix.removeprefix('aws_lc_').replace('_', '.')
+        sdk = work / 'dependencies' / ('aws-lc-sys-' + version)
+        artifact = work / (prefix + '-crypto-probe.com')
+        command = ['sh', str(toolchain / 'bin/x86_64-unknown-cosmo-cc'), '-O2',
+                   '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+                   '-I' + str(sdk / 'generated-include'), '-I' + str(sdk / 'aws-lc/include'),
+                   str(ROOT / 'tests/crypto.c'), str(library), '-o', str(artifact)]
+        compilation = subprocess.run(command, env=environment, text=True, capture_output=True)
+        run = None
+        passed = False
+        if compilation.returncode == 0:
+            run = subprocess.run([str(toolchain / 'bin/ape-x86_64.elf'), str(artifact)],
+                                 env=environment, text=True, capture_output=True, timeout=30)
+            try:
+                passed = (run.returncode == 0 and json.loads(run.stdout) ==
+                          dict(kind='crypto-vector-probe', checks=24, passed=True))
+            except ValueError:
+                pass
+        results.append(dict(library=str(library), library_sha256=expected,
+                            artifact=str(artifact), artifact_sha256=sha256(artifact) if run else None,
+                            command=command, returncode=run.returncode if run else compilation.returncode,
+                            stdout=run.stdout if run else compilation.stdout,
+                            stderr=run.stderr if run else compilation.stderr, passed=passed))
+    return dict(tested=True, passed=bool(results) and all(row['passed'] for row in results),
+                source_sha256=sha256(ROOT / 'tests/crypto.c'), results=results)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--optimize', action='store_true', help='optimize Rust code for size')
+    parser.add_argument('--lto', choices=('off', 'thin', 'fat'), default='off',
+                        help='experimental cross-crate optimization for --optimize (default: off)')
+    parser.add_argument('--panic', choices=('abort', 'unwind'), default='abort',
+                        help='Rust panic strategy for --optimize (default: abort)')
+    parser.add_argument('--full-cli', action='store_true',
+                        help='include Deno developer tools instead of the runtime CLI')
+    parser.add_argument('--crypto-backend', choices=('assembly', 'portable'), default='assembly',
+                        help='AWS-LC implementation (portable retains its supported opt-level zero)')
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error('--jobs must be positive')
@@ -132,7 +178,8 @@ def main():
     target_directory = ROOT / 'target/ape-quickjs'
     # Zstd's supported C backend avoids an empty Linux-assembly object under
     # Cosmopolitan. This selects an existing dependency feature, not a stub.
-    selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs,zstd/no_asm']
+    features = 'quickjs,zstd/no_asm' + ('' if options.full_cli else ',done-runtime')
+    selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', features]
     toolchain_pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
     link_inputs = [ROOT / 'scripts/ape_link.py', ROOT / 'scripts/rust_bridge.py', ROOT / 'scripts/rust_tls.py',
                    ROOT / 'scripts/rust_tls_outline.py',
@@ -148,16 +195,23 @@ def main():
         command[command.index('--'):command.index('--')] = [
             '--config', 'profile.dev.opt-level="z"', '--config', 'profile.dev.codegen-units=1',
             '--config', 'profile.dev.debug-assertions=false',
-            # Upstream AWS-LC only permits its portable no-assembly backend at
-            # OPT_LEVEL=0. Keep that supported crypto configuration while
-            # optimizing the Rust runtime and CLI. Do not bypass its guard.
-            '--config', 'profile.dev.package.aws-lc-sys.opt-level=0',
+            '--config', 'profile.dev.lto=' + ('false' if options.lto == 'off' else '"' + options.lto + '"'),
+            '--config', 'profile.dev.panic="' + options.panic + '"',
             # LLVM emits four-byte direct TLS instructions in this small
             # resource helper. Keep its canonical indirect accesses rather
             # than relocating neighboring instructions in the TLS bridge.
             '--config', 'profile.dev.package.libsui.opt-level=0']
+    if options.crypto_backend == 'portable':
+        # Upstream permits no-assembly builds only at this optimization level.
+        command[command.index('--'):command.index('--')] = [
+            '--config', 'profile.dev.package.aws-lc-sys.opt-level=0']
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command,
                 engine_distribution='official', bootstrap='embedded-sources',
+                rust_lto=options.lto if options.optimize else 'off',
+                rust_panic=options.panic if options.optimize else 'unwind',
+                cli_profile='full' if options.full_cli else 'runtime',
+                crypto_backend=options.crypto_backend,
+                crypto_small=options.optimize and options.crypto_backend == 'assembly',
                 optimization='size' if options.optimize else 'development')
     if options.dry_run:
         print(json.dumps(plan, indent=2))
@@ -206,10 +260,8 @@ def main():
         # still needs runtime tests; this bypass is recorded, not hidden.
         'DENO_SKIP_CROSS_BUILD_CHECK': '1',
         'DONE_COM_LINK_CONFIG': str(work / 'link-config.json'),
-        # AWS-LC's generated Linux assembly can preprocess to empty objects
-        # under Cosmopolitan. Its CMake backend supports omitting assembly;
-        # use the real portable C crypto implementations for this debug probe.
-        'AWS_LC_SYS_NO_ASM_x86_64_unknown_linux_musl': '1',
+        'AWS_LC_SYS_NO_ASM_x86_64_unknown_linux_musl': '1' if options.crypto_backend == 'portable' else '0',
+        'AWS_LC_SYS_SMALL_x86_64_unknown_linux_musl': '1' if plan['crypto_small'] else '0',
         'AWS_LC_SYS_CMAKE_BUILDER_x86_64_unknown_linux_musl': '1',
     })
     wrappers = work / 'wrappers'
@@ -238,6 +290,9 @@ def main():
         '    args=["-DCMAKE_C_COMPILER=' + prefix + 'cc", "-DCMAKE_ASM_COMPILER=' + prefix + 'cc", '
         '"-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", ' +
         repr('-DCMAKE_C_FLAGS=' + c_flags) + ']+args\n' +
+        # Both locked releases support this CMake option. The older build
+        # script predates the SMALL environment override used by the newer one.
+        f'    if redirected and {plan["crypto_small"]!r}: args += ["-DOPENSSL_SMALL=ON"]\n' +
         f'os.execv({cmake!r},[{cmake!r}]+args)\n')
     cmake_wrapper.chmod(0o755)
     environment['PATH'] = str(wrappers) + os.pathsep + environment['PATH']
@@ -280,12 +335,13 @@ def main():
     report['entropy_probe'] = (probe_entropy(work, toolchain, environment, new_links, cached_libraries)
                                if result.returncode == 0 else dict(tested=False, passed=False,
                                    reason='Current compilation did not produce a successful link'))
+    report['crypto_probe'] = probe_crypto(work, toolchain, environment, report['entropy_probe'])
     status = result.returncode
     if result.returncode == 0:
         with candidate.open('rb') as program:
             if program.read(6) != b'MZqFpD':
                 raise ValueError('Runtime candidate is not an APE')
-        if not report['entropy_probe'].get('passed'):
+        if not report['entropy_probe'].get('passed') or not report['crypto_probe'].get('passed'):
             status = 1
         report.update(candidate=str(candidate), candidate_sha256=sha256(candidate), artifact_format='ape-x86_64')
         # A successful link is only a candidate. Run the actual CLI before

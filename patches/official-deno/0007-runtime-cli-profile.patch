@@ -1,0 +1,355 @@
+--- a/cli/Cargo.toml
++++ b/cli/Cargo.toml
+@@ -30,6 +30,8 @@
+ v8 = ["__runtime_defaults", "deno_core/v8", "v8/v8"]
+ quickjs = ["__vendored_zlib_ng", "deno_core/quickjs", "v8/quickjs", "deno_snapshots/disable", "deno_runtime/quickjs"]
+ __runtime_defaults = ["upgrade", "__vendored_zlib_ng"]
++# Exclude developer commands while retaining the execution and Node runtime.
++done-runtime = ["deno_cli_parser/done-runtime"]
+ # A feature that enables heap profiling with dhat on Linux.
+ # 1. Compile with `cargo build --profile=release-with-debug --features=dhat-heap`
+ # 2. Run the executable. It will output a dhat-heap.json file.
+--- a/cli/lib.rs
++++ b/cli/lib.rs
+@@ -9,6 +9,7 @@
+ mod graph_util;
+ mod http_util;
+ mod jsr;
++#[cfg(not(feature = "done-runtime"))]
+ mod lsp;
+ mod module_loader;
+ mod node;
+@@ -127,6 +128,25 @@
+   roots: LibWorkerFactoryRoots,
+ ) -> Result<i32, AnyError> {
+   let handle = match flags.subcommand.clone() {
++    #[cfg(feature = "done-runtime")]
++    DenoSubcommand::Bench(_)
++    | DenoSubcommand::Bundle(_)
++    | DenoSubcommand::Deploy(_)
++    | DenoSubcommand::Doc(_)
++    | DenoSubcommand::Compile(_)
++    | DenoSubcommand::Desktop(_)
++    | DenoSubcommand::Coverage(_)
++    | DenoSubcommand::Fmt(_)
++    | DenoSubcommand::Init(_)
++    | DenoSubcommand::Jupyter(_)
++    | DenoSubcommand::Lsp
++    | DenoSubcommand::Lint(_)
++    | DenoSubcommand::BumpVersion(_)
++    | DenoSubcommand::Publish(_)
++    | DenoSubcommand::Pack(_) => {
++      return Err(AnyError::msg("This developer command is not included in the dOne runtime build"));
++    }
++
+     DenoSubcommand::Add(add_flags) => spawn_subcommand(async {
+       tools::pm::add(Arc::new(flags), add_flags, tools::pm::AddCommandName::Add)
+         .await
+@@ -148,6 +168,7 @@
+     DenoSubcommand::Unlink(unlink_flags) => spawn_subcommand(async {
+       tools::pm::unlink(Arc::new(flags), unlink_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Bench(bench_flags) => spawn_subcommand(async {
+       let flags = Arc::new(flags);
+       if flags.watch.is_some() {
+@@ -158,6 +179,7 @@
+         tools::bench::run_benchmarks(flags, bench_flags).await
+       }
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Bundle(bundle_flags) => spawn_subcommand(async {
+       log::warn!(
+         "⚠️  {} is experimental and subject to changes",
+@@ -165,9 +187,11 @@
+       );
+       tools::bundle::bundle(Arc::new(flags), bundle_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Deploy(deploy_flags) => spawn_subcommand(async move {
+       tools::deploy::deploy(flags, deploy_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Doc(doc_flags) => spawn_subcommand(async {
+       tools::doc::doc(Arc::new(flags), doc_flags).await
+     }),
+@@ -192,12 +216,15 @@
+     DenoSubcommand::Clean(clean_flags) => spawn_subcommand(async move {
+       tools::clean::clean(Arc::new(flags), clean_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Compile(compile_flags) => spawn_subcommand(async {
+       tools::compile::compile(flags, compile_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Desktop(desktop_flags) => spawn_subcommand(async {
+       Box::pin(tools::desktop::desktop(flags, desktop_flags)).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Coverage(coverage_flags) => spawn_subcommand(async move {
+       let reporter =
+         crate::tools::coverage::reporter::create(coverage_flags.r#type.clone());
+@@ -212,6 +239,7 @@
+         &[&*reporter],
+       )
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Fmt(fmt_flags) => spawn_subcommand(async move {
+       tools::fmt::format(Arc::new(flags), fmt_flags).await
+     }),
+@@ -224,6 +252,7 @@
+         tools::transpile::transpile(Arc::new(flags), transpile_flags).await
+       })
+     }
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Init(init_flags) => spawn_subcommand(async {
+       tools::init::init_project(flags, init_flags).await
+     }),
+@@ -244,12 +273,14 @@
+         display::write_json_to_stdout(&json_reference.json)
+       })
+     }
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Jupyter(jupyter_flags) => spawn_subcommand(async {
+       tools::jupyter::kernel(Arc::new(flags), jupyter_flags).await
+     }),
+     DenoSubcommand::Uninstall(uninstall_flags) => spawn_subcommand(async {
+       tools::installer::uninstall(Arc::new(flags), uninstall_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Lsp => spawn_subcommand(async move {
+       if std::io::stderr().is_terminal() {
+         log::warn!(
+@@ -263,6 +294,7 @@
+       }
+       lsp::start().await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Lint(lint_flags) => spawn_subcommand(async {
+       if lint_flags.rules {
+         tools::lint::print_rules_list(
+@@ -504,6 +536,7 @@
+     DenoSubcommand::Why(why_flags) => spawn_subcommand(async {
+       tools::pm::why(Arc::new(flags), why_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::BumpVersion(version_flags) => spawn_subcommand(async {
+       log::warn!(
+         "{}",
+@@ -517,9 +550,11 @@
+       "⚠️  `deno vendor` was removed in Deno 2.\n\nSee the Deno 1.x to 2.x Migration Guide for migration instructions: https://docs.deno.com/runtime/manual/advanced/migrate_deprecations",
+       1,
+     ),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Publish(publish_flags) => spawn_subcommand(async {
+       tools::publish::publish(Arc::new(flags), publish_flags).await
+     }),
++    #[cfg(not(feature = "done-runtime"))]
+     DenoSubcommand::Pack(pack_flags) => spawn_subcommand(async {
+       tools::pack::pack(flags.into(), pack_flags).await
+     }),
+@@ -1349,6 +1384,12 @@
+   Ok(output)
+ }
+ 
++#[cfg(feature = "done-runtime")]
++async fn initialize_tunnel(_flags: &Flags) -> Result<(), AnyError> {
++  Err(AnyError::msg("Deploy tunnels are not included in the dOne runtime build"))
++}
++
++#[cfg(not(feature = "done-runtime"))]
+ async fn initialize_tunnel(
+   flags: &Flags,
+ ) -> Result<(), deno_core::anyhow::Error> {
+--- a/cli/factory.rs
++++ b/cli/factory.rs
+@@ -1331,9 +1331,12 @@
+       self.sys(),
+       self.create_lib_main_worker_options()?,
+       roots,
+-      Some(Arc::new(crate::tools::bundle::CliBundleProvider::new(
+-        self.flags.clone(),
+-      ))),
++      {
++        #[cfg(feature = "done-runtime")]
++        { None }
++        #[cfg(not(feature = "done-runtime"))]
++        { Some(Arc::new(crate::tools::bundle::CliBundleProvider::new(self.flags.clone()))) }
++      },
+     );
+ 
+     Ok(CliMainWorkerFactory::new(
+--- a/cli/tools/installer/global.rs
++++ b/cli/tools/installer/global.rs
+@@ -324,6 +324,15 @@
+   Ok(())
+ }
+ 
++#[cfg(feature = "done-runtime")]
++async fn install_global_compiled(
++  _flags: Arc<Flags>,
++  _install_flags_global: InstallFlagsGlobal,
++) -> Result<(), AnyError> {
++  bail!("Standalone compilation is not included in the dOne runtime build")
++}
++
++#[cfg(not(feature = "done-runtime"))]
+ async fn install_global_compiled(
+   flags: Arc<Flags>,
+   install_flags_global: InstallFlagsGlobal,
+--- a/libs/cli_parser/Cargo.toml
++++ b/libs/cli_parser/Cargo.toml
+@@ -11,6 +11,9 @@
+ 
+ [lib]
+ path = "src/lib.rs"
++
++[features]
++done-runtime = []
+ 
+ [dependencies]
+ deno_bundle_runtime.workspace = true
+--- a/libs/cli_parser/src/lib.rs
++++ b/libs/cli_parser/src/lib.rs
+@@ -28,3 +28,10 @@
+ mod tests;
+ #[cfg(test)]
+ mod tests_full;
++
++/// Developer tools deliberately excluded from the compact dOne CLI.
++pub fn command_enabled(name: &str) -> bool {
++  !cfg!(feature = "done-runtime") || !matches!(name,
++    "bench" | "bundle" | "deploy" | "sandbox" | "doc" | "compile" | "desktop" | "coverage" | "fmt" | "init" | "create" | "jupyter" | "lsp" | "lint" | "bump-version" | "publish" | "pack" | "upgrade"
++  )
++}
+--- a/libs/cli_parser/src/help.rs
++++ b/libs/cli_parser/src/help.rs
+@@ -47,13 +47,13 @@
+     let max_name_len = cmd
+       .subcommands
+       .iter()
+-      .filter(|s| !s.name.starts_with("json_reference"))
++      .filter(|s| !s.name.starts_with("json_reference") && crate::command_enabled(s.name))
+       .map(|s| s.name.len())
+       .max()
+       .unwrap_or(0);
+ 
+     for sub in cmd.subcommands {
+-      if sub.name.starts_with("json_reference") {
++      if sub.name.starts_with("json_reference") || !crate::command_enabled(sub.name) {
+         continue;
+       }
+       // Only use the first line of about text in the commands table
+--- a/libs/cli_parser/src/completions.rs
++++ b/libs/cli_parser/src/completions.rs
+@@ -22,7 +22,7 @@
+   let mut out = String::new();
+ 
+   // Collect all subcommand names
+-  let subcmds: Vec<&str> = cmd.subcommands.iter().map(|s| s.name).collect();
++  let subcmds: Vec<&str> = cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)).map(|s| s.name).collect();
+   let subcmd_list = subcmds.join(" ");
+ 
+   out.push_str(&format!(
+@@ -44,7 +44,7 @@
+   ));
+ 
+   // Add subcommand detection
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     out.push_str(&format!(
+             "            \"{name},{}\")\n                cmd=\"{name}__{}\"\n                ;;\n",
+             sub.name,
+@@ -80,7 +80,7 @@
+   out.push_str("            return 0\n            ;;\n");
+ 
+   // Subcommand completions
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     let sub_flags: Vec<String> = sub
+       .all_args()
+       .filter(|a| !a.hidden && !a.positional)
+@@ -156,7 +156,7 @@
+ 
+   // Subcommands
+   out.push_str("_deno_commands() {\n    local commands; commands=(\n");
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -217,7 +217,7 @@
+   out.push_str("    case $state in\n    (args)\n");
+   out.push_str("        case $line[1] in\n");
+ 
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -261,7 +261,7 @@
+   out.push_str(&format!(
+     "function __fish_{name}_no_subcommand\n    for i in (commandline -opc)\n"
+   ));
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     out.push_str(&format!(
+       "        if test $i = '{}'\n            return 1\n        end\n",
+       sub.name
+@@ -270,7 +270,7 @@
+   out.push_str("    end\n    return 0\nend\n\n");
+ 
+   // Subcommand completions
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -298,7 +298,7 @@
+   out.push('\n');
+ 
+   // Per-subcommand flags
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -344,7 +344,7 @@
+ 
+   // Root completions
+   out.push_str(&format!("        '{name}' {{\n"));
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -357,7 +357,7 @@
+   out.push_str("        }\n");
+ 
+   // Subcommand completions
+-  for sub in cmd.subcommands {
++  for sub in cmd.subcommands.iter().filter(|s| crate::command_enabled(s.name)) {
+     if sub.name == "help" {
+       continue;
+     }
+@@ -647,6 +647,7 @@
+       root
+         .subcommands
+         .iter()
++        .filter(|s| crate::command_enabled(s.name))
+         .filter(|s| s.name != "help" && s.name != "json_reference")
+         .filter(|s| s.name.starts_with(current))
+         .map(|s| {
+--- a/libs/cli_parser/src/parse.rs
++++ b/libs/cli_parser/src/parse.rs
+@@ -20,6 +20,10 @@
+   // Determine if the first non-flag arg is a subcommand
+   let sub_def = resolve_subcommand(def, args);
+   if let Some(sub) = sub_def {
++    if !crate::command_enabled(sub.name) {
++      return Err(CliError::new(CliErrorKind::InvalidValue,
++        format!("The '{}' command is not included in the dOne runtime build", sub.name)));
++    }
+     result.subcommand = Some(sub.name.to_string());
+ 
+     // Parse full args (parse_args will skip the subcommand token)

@@ -1,0 +1,17 @@
+--- a/aws-lc/include/openssl/asm_base.h
++++ b/aws-lc/include/openssl/asm_base.h
+@@ -26,6 +26,14 @@
+ //   and SHSTK
+ 
+ #if defined(__ASSEMBLER__)
++
++#if defined(__COSMOPOLITAN__)
++// Optional assembly paths can be empty on this platform. Cosmocc requires
++// an ELF symbol table even then; this local absolute symbol emits no code
++// and cannot satisfy a missing cryptographic function.
++.local __done_crypto_asm_object
++.set __done_crypto_asm_object, 0
++#endif
+ 
+ #include <openssl/boringssl_prefix_symbols_asm.h>
+ 
