@@ -48,6 +48,12 @@ jobs:
           sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
           sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --hide-source
           make test-portable-poll
+          make test-socket-abi
+          python3 scripts/probe_rust.py --optimize
+      - name: Check Node compatibility baseline and unchanged npm application
+        run: |
+          python3 scripts/node_compat.py --check-baseline
+          make node-apps
       - name: Package identical Windows test bytes
         if: always()
         id: bundle
@@ -74,6 +80,26 @@ jobs:
           shutil.copy2(artifact, bundle / 'done.com')
           shutil.copy2(record, bundle / 'linux-result.json')
           shutil.copy2('scripts/verify_windows.ps1', bundle / 'verify_windows.ps1')
+          shutil.copy2('scripts/verify_windows_abi.ps1', bundle / 'verify_windows_abi.ps1')
+          abi = []
+          for program, report, checks in [
+              ('build/socket-abi-test/socket-abi.com', 'build/socket-abi-test/result.json',
+               [('socket-constants-errors-ipv4-ipv6', [], 'passed', True)]),
+              ('build/rust-entry-probe/rust-entry-bridge-optimized.com', 'build/rust-entry-probe/bridge-optimized-result.json',
+               [('rust-error-strings', ['--error-string'], 'error_string', True),
+                ('rust-thread-contention', ['--platform-contention'], 'platform', True)])
+          ]:
+              path, proof = Path(program), Path(report)
+              if not path.is_file() or not proof.is_file():
+                  continue
+              evidence = json.loads(proof.read_text())
+              if not evidence.get('passed') or sha256(path) != evidence['artifact_sha256']:
+                  continue
+              shutil.copy2(path, bundle / path.name)
+              for name, arguments, field, expected in checks:
+                  abi.append(dict(name=name, program=path.name, arguments=arguments,
+                                  field=field, expected=expected, sha256=evidence['artifact_sha256']))
+          (bundle / 'abi-cases.json').write_text(json.dumps(abi))
           cases = [dict(name=n, arguments=a, expected=e) for n, a, e in runtime_cases(result['runtime_version']['stdout'])]
           (bundle / 'cases.json').write_text(json.dumps(dict(artifact_sha256=result['candidate_sha256'], cases=cases)))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
@@ -97,6 +123,11 @@ jobs:
             build/ape-quickjs/ape-relocated-validation.json
             build/source-hidden-capabilities.json
             build/portable-poll-test/result.json
+            build/socket-abi-test/result.json
+            build/rust-entry-probe/bridge-optimized-result.json
+            build/node-compat/results.json
+            build/node-compat/results-logs/
+            build/node-apps/results.json
           retention-days: 7
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: always() && steps.cache.outputs.cache-hit != 'true'
@@ -121,9 +152,15 @@ jobs:
       - name: Qualify the identical executable on Windows
         shell: pwsh
         run: ./bundle/verify_windows.ps1 -Bundle bundle -Report windows-validation.json
+      - name: Qualify Rust ABI diagnostics on Windows
+        if: always()
+        shell: pwsh
+        run: ./bundle/verify_windows_abi.ps1 -Bundle bundle -Report windows-abi.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: windows-evidence
-          path: windows-validation.json
+          path: |
+            windows-validation.json
+            windows-abi.json
           retention-days: 7

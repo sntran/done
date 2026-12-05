@@ -80,5 +80,32 @@
     "parallel/test-require-json.js": "modules",
     "parallel/test-require-node-prefix.js": "modules",
     "parallel/test-require-dot.js": "modules"
+  },
+  "known_gaps": {
+    "parallel/test-assert.js": {
+      "status": "fail",
+      "contains": "message: 'false == true'",
+      "reason": "Assertion source-expression diagnostics differ from Node/V8."
+    },
+    "parallel/test-assert-async.js": {
+      "status": "fail",
+      "contains": "did not match the regular expression /rejects/",
+      "reason": "Async assertion stack omits a Node-expected function frame."
+    },
+    "parallel/test-buffer-alloc.js": {
+      "status": "fail",
+      "contains": "message: 'invalid array index'",
+      "reason": "The test asserts V8-specific Uint8Array allocation error text."
+    },
+    "parallel/test-process-env.js": {
+      "status": "fail",
+      "contains": "DataCloneError: unsupported object class",
+      "reason": "QuickJS serialization does not clone the process.env proxy."
+    },
+    "parallel/test-crypto-hash.js": {
+      "status": "skip",
+      "contains": "upstream Deno ignore: Flaky on CI",
+      "reason": "Pinned Deno configuration disables this test as flaky."
+    }
   }
 }

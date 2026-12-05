@@ -13,6 +13,11 @@ and TypeScript 6.0.3. V8 is a later backend.
 
 ## Current scope
 
+Node.js compatibility is the primary acceptance target. The
+[Node compatibility guide](docs/NODE-COMPAT.md) describes the pinned upstream
+Node test comparison and unchanged npm application checks. Deno-specific APIs
+are secondary; the executable currently retains Deno's CLI syntax.
+
 The verified APE is **83.39 MiB**, down **65.5%** from the retired 241 MiB
 development build. It passes 17 runtime checks and 15 practical workloads with
 upstream sources hidden.

@@ -83,3 +83,25 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
                 manifest.write_text(json.dumps({'engine_distribution': 'quickjs-ng', 'engine': 'quickjs'}))
                 with self.assertRaisesRegex(ValueError, 'official Bellard'):
                     runner.runtime_identity()
+
+    def test_baseline_gaps_require_matching_failure_and_passing_reference(self):
+        row = {'test': 'parallel/test-a.js', 'test_unchanged': True,
+               'node': {'status': 'pass'}, 'done': {'status': 'fail', 'returncode': 1, 'stderr': 'known mismatch'},
+               'comparable_pass': False}
+        gaps = {row['test']: {'status': 'fail', 'contains': 'known mismatch'}}
+        self.assertTrue(runner.check_baseline([row], gaps))
+        self.assertFalse(row['comparable_pass'])
+        row['done']['stderr'] = 'new panic'
+        self.assertFalse(runner.check_baseline([row], gaps))
+        row['done']['stderr'] = 'known mismatch\nDeno has panicked.'
+        self.assertFalse(runner.check_baseline([row], gaps))
+        row['done']['stderr'] = 'known mismatch'
+        row['done']['returncode'] = -11
+        self.assertFalse(runner.check_baseline([row], gaps))
+        row['done']['returncode'] = 1
+        row['node']['status'] = 'fail'
+        self.assertFalse(runner.check_baseline([row], gaps))
+        row['node']['status'] = 'pass'
+        row['test_unchanged'] = False
+        self.assertFalse(runner.check_baseline([row], gaps))
+        self.assertFalse(runner.check_baseline([], gaps))

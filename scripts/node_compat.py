@@ -63,12 +63,6 @@ def deno_flags(flags):
         normalized = flag.replace('_', '-') if flag.startswith('--') else flag
         if normalized in NODE_OPTIONS or normalized.startswith(('--dns-result-order=', '--title=')):
             options.append(normalized)
-        elif normalized == '--inspect' or normalized.startswith('--inspect='):
-            address = normalized.partition('=')[2]
-            address = '127.0.0.1:' + (address or '0') if not address or address.isdigit() else address
-            args.append('--inspect=' + address)
-        elif normalized == '--experimental-network-inspection':
-            pass  # Deno inspector enables network events without a separate flag.
         else:
             unsupported.append(flag)
     return options, args, unsupported
@@ -145,7 +139,10 @@ def execute(command, environment, cwd, timeout, logs, label):
             code = child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            os.killpg(child.pid, signal.SIGKILL)
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             code = child.wait()
     result = dict(command=command, env=environment, cwd=str(cwd), timeout_seconds=timeout,
                   returncode=code, timed_out=timed_out, seconds=round(time.monotonic() - start, 3))
@@ -180,6 +177,20 @@ def runtime_identity():
     return artifact, manifest, loader
 
 
+def check_baseline(rows, gaps):
+    """Keep measured gaps visible while rejecting new failures and skips."""
+    for row in rows:
+        expected = gaps.get(row['test'])
+        text = '\n'.join(str(row['done'].get(key, '')) for key in ('stdout', 'stderr', 'reason'))
+        row['known_gap'] = bool(expected and row['test_unchanged'] and
+                                row['node']['status'] == 'pass' and
+                                row['done']['status'] == expected['status'] and
+                                expected['contains'] in text and 'Deno has panicked.' not in text and
+                                (expected['status'] != 'fail' or row['done'].get('returncode') == 1))
+        row['baseline_accepted'] = row['comparable_pass'] or row['known_gap']
+    return bool(rows) and all(row['baseline_accepted'] for row in rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=ROOT / 'tests/node_compat.json')
@@ -187,6 +198,8 @@ def main(argv=None):
     parser.add_argument('--limit', type=int)
     parser.add_argument('--all', action='store_true', help='select every runnable upstream test, including unlisted failures')
     parser.add_argument('--discover', action='store_true', help='write complete inventory without executing runtime tests')
+    parser.add_argument('--check-baseline', action='store_true',
+                        help='reject regressions while reporting explicitly pinned known gaps as gaps')
     parser.add_argument('--allow-stress', action='store_true', help='also run abort, pummel, and internet tests')
     parser.add_argument('--timeout', type=float, help='override all per-test timeouts in seconds')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/node-compat/results.json')
@@ -288,10 +301,12 @@ def main(argv=None):
             report['counts'] = {label: dict(Counter(row[label]['status'] for row in report['runs'])) for label in ('node', 'done')}
             report['comparable_passes'] = sum(row['comparable_pass'] for row in report['runs'])
             report['passed'] = bool(report['runs']) and all(row['comparable_pass'] for row in report['runs']) and report['runtime']['unchanged'] and report['reference']['unchanged']
+            report['baseline_passed'] = (check_baseline(report['runs'], config.get('known_gaps', {}))
+                                          and report['runtime']['unchanged'] and report['reference']['unchanged'])
     options.output.write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps({key: report[key] for key in ['inventory_counts', 'counts', 'comparable_passes', 'passed'] if key in report}, indent=2))
+    print(json.dumps({key: report[key] for key in ['inventory_counts', 'counts', 'comparable_passes', 'passed', 'baseline_passed'] if key in report}, indent=2))
     print('Evidence: ' + str(options.output))
-    return 0 if options.discover or report['passed'] else 1
+    return 0 if options.discover or report.get('baseline_passed' if options.check_baseline else 'passed') else 1
 
 
 if __name__ == '__main__':

@@ -106,3 +106,17 @@ run:
 .PHONY: node-compat
 node-compat:
 	$(PYTHON) scripts/node_compat.py
+
+.PHONY: node-apps test-socket-abi test-socket-abi-windows
+node-apps:
+	$(PYTHON) scripts/node_apps.py
+
+test-socket-abi:
+	$(PYTHON) scripts/test_socket_abi.py
+
+test-socket-abi-windows:
+	$(PYTHON) scripts/test_socket_abi.py --windows
+
+.PHONY: node-compat-baseline
+node-compat-baseline:
+	$(PYTHON) scripts/node_compat.py --check-baseline

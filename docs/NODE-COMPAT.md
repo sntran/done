@@ -15,7 +15,9 @@ Pins and the deliberately bounded selection are in
 [the configuration](../tests/node_compat.json).
 
 ```sh
-make node-compat
+make node-compat                 # strict: any gap exits unsuccessfully
+make node-compat-baseline        # reject regressions against explicit known gaps
+make node-apps                  # locked Express app + independent HTTP client
 python3 scripts/node_compat.py --discover
 python3 scripts/node_compat.py --filter test-next-tick
 python3 scripts/node_compat.py --filter test-fs-promises --limit 30
@@ -48,3 +50,21 @@ This runner currently measures Linux x86_64. Windows runtime and ABI checks are
 separate evidence; Linux Node-test passes do not establish Windows parity.
 Native addons, V8 internals and complete Node CLI compatibility remain outside
 this bounded baseline.
+
+## Regression gate and application check
+
+The strict report's `passed` field means every selected file passed under both
+runtimes. `--check-baseline` separately checks `baseline_passed`: every required
+file must pass, and each explicitly documented gap must match its expected
+failure/skip status and diagnostic text, with a passing Node reference. New
+panics, different failures, unexpected skips and reference failures fail this
+gate. Known gaps remain failures/skips in the compatibility counts. They are
+listed in the configuration with reasons; successful fixes count as passes.
+
+The application fixture uses Express 5.3.0 and a committed npm lockfile. The
+matching official Node/npm installs dependencies with `npm ci --ignore-scripts`;
+this verifies dOne's ability to run the installed packages, not npm CLI or
+lifecycle-script compatibility. The exact same CommonJS server and ESM dependency
+run under both engines from a directory containing spaces. An independent Python
+client checks route parameters/JSON, a JSON POST with Node crypto, a streamed
+response and graceful shutdown. Evidence is in `build/node-apps/results.json`.
