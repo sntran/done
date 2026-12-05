@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $Bundle = (Resolve-Path $Bundle).Path
 $artifact = Join-Path $Bundle 'done.com'
 $spec = Get-Content -Raw (Join-Path $Bundle 'cases.json') | ConvertFrom-Json
+$linux = Get-Content -Raw (Join-Path $Bundle 'linux-result.json') | ConvertFrom-Json
 $digest = (Get-FileHash -Algorithm SHA256 $artifact).Hash.ToLowerInvariant()
 if ($digest -ne $spec.artifact_sha256) { throw 'Windows artifact differs from Linux-qualified bytes' }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('done-ci-' + [Guid]::NewGuid())
@@ -59,7 +60,11 @@ $passed = $unchanged -and $runs.Count -eq $spec.cases.Count -and @($runs | Where
 $result = [ordered]@{
   platform = 'windows-x86_64'; artifact_sha256 = $digest; unchanged = $unchanged
   fresh_cache = $true; runs = $runs; passed = $passed
+  linux_smoke_passed = $linux.passed; source_commit = $env:GITHUB_SHA
 }
 $result | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 $Report
 Get-Content -Raw $Report | Write-Host
+if ($passed -and $env:GITHUB_ACTIONS -eq 'true') {
+  Write-Host "::notice::Windows $($runs.Count)/$($spec.cases.Count) passed; SHA-256 $digest; Linux smoke passed: $($linux.passed)"
+}
 if (-not $passed) { exit 1 }

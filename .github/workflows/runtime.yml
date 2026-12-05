@@ -2,6 +2,7 @@ name: Portable runtime
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
@@ -15,16 +16,29 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      # actions/checkout uses git init; this repository uses SHA-256 objects.
-      GIT_DEFAULT_HASH: sha256
+    outputs:
+      bundle_ready: ${{ steps.bundle.outputs.ready }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        env:
+          # checkout uses git init; upstream Cargo repositories may use SHA-1.
+          GIT_DEFAULT_HASH: sha256
       - name: Install pinned Rust components
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
           rustup component add --toolchain 1.95.0 llvm-tools-preview
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cache
+        with:
+          path: |
+            target/ape-quickjs
+            build/ape-quickjs
+            build/downloads
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: runtime-linux-v1-${{ hashFiles('upstream.json', 'patches/**', 'c_src/**', 'scripts/**') }}
+          restore-keys: runtime-linux-v1-
       - name: Build and qualify the Linux artifact
         run: |
           make test
@@ -35,42 +49,68 @@ jobs:
           sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --hide-source
           make test-portable-poll
       - name: Package identical Windows test bytes
+        if: always()
+        id: bundle
         run: |
           python3 - <<'PY'
-          import json, shutil, sys
+          import json, os, shutil, sys
           from pathlib import Path
           sys.path.insert(0, 'scripts')
           from bootstrap import sha256
           from verify_windows import runtime_cases
-          result = json.loads(Path('build/ape-quickjs/result.json').read_text())
-          artifact = Path('dist/done.com')
-          assert result['passed'] and sha256(artifact) == result['candidate_sha256']
+          record = Path('build/ape-quickjs/result.json')
+          if not record.is_file():
+              raise SystemExit(0)
+          result = json.loads(record.read_text())
+          if result['build_returncode'] or result.get('runtime_version', {}).get('returncode') != 0 or not result.get('entropy_probe', {}).get('passed'):
+              raise SystemExit(0)
+          # A diagnostic Windows candidate may still have failed Linux smoke.
+          # Preserve that failure as a red Linux job; do not label it an export.
+          artifact = Path(result['candidate'])
+          assert sha256(artifact) == result['candidate_sha256']
           bundle = Path('build/windows-bundle')
+          shutil.rmtree(bundle, ignore_errors=True)
           bundle.mkdir()
           shutil.copy2(artifact, bundle / 'done.com')
-          shutil.copy2('dist/manifest.json', bundle / 'manifest.json')
+          shutil.copy2(record, bundle / 'linux-result.json')
           shutil.copy2('scripts/verify_windows.ps1', bundle / 'verify_windows.ps1')
           cases = [dict(name=n, arguments=a, expected=e) for n, a, e in runtime_cases(result['runtime_version']['stdout'])]
           (bundle / 'cases.json').write_text(json.dumps(dict(artifact_sha256=result['candidate_sha256'], cases=cases)))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('ready=true\n')
           PY
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && steps.bundle.outputs.ready == 'true'
         with:
           name: windows-runtime
           path: build/windows-bundle/
           retention-days: 7
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: linux-evidence
           path: |
             build/ape-quickjs/result.json
             build/ape-quickjs/build.log
+            build/ape-quickjs/smoke.log
+            build/ape-quickjs/inputs.json
             build/ape-quickjs/ape-relocated-validation.json
             build/source-hidden-capabilities.json
             build/portable-poll-test/result.json
           retention-days: 7
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            target/ape-quickjs
+            build/ape-quickjs
+            build/downloads
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cache.outputs.cache-primary-key }}
   windows:
     needs: linux
+    if: always() && needs.linux.outputs.bundle_ready == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -81,7 +121,7 @@ jobs:
       - name: Qualify the identical executable on Windows
         shell: pwsh
         run: ./bundle/verify_windows.ps1 -Bundle bundle -Report windows-validation.json
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: windows-evidence
