@@ -103,6 +103,10 @@ clean:
 run:
 	$(PYTHON) scripts/run.py $(ARGS)
 
+.PHONY: size
+size:
+	$(PYTHON) scripts/binary_size.py
+
 .PHONY: node-compat
 node-compat:
 	$(PYTHON) scripts/node_compat.py
