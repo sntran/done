@@ -101,7 +101,8 @@ full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
 Windows x86_64 passes 13 basic runtime checks from native storage and the WSL
 share using the same bytes verified on Linux. These cover startup, TypeScript,
 timers, Node filesystem and HTTP, crypto, WebAssembly and sync/async filesystem operations. The C
-reactor/socket boundary passes 144 Windows/Linux checks. Wider Windows
+reactor/socket boundary has a separate earlier 144-check Linux/Windows baseline;
+the current Rust socket ABI diagnostic also passes on both systems. Wider Windows
 syscall, signal, network and process ABI coverage remains incomplete. No
 security policy was changed. macOS, BSD and ARM64 are unverified. Inspector, coverage,
 interactive REPL parity, native npm addons, FFI, WebGPU, workers, WebSocket and

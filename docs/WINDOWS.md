@@ -90,14 +90,14 @@ The previous hash
 `cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b`
 was blocked before process creation on both local paths. Code Integrity event
 3033 recorded `RequestedPolicy=2`, `ValidatedPolicy=1` and status
-`0xC0E90002`; event 3089 reported zero signatures. The current successful hash
-is different because the required Mio alias support changed its code.
+`0xC0E90002`; event 3089 reported zero signatures. At that checkpoint, the successful hash differed because the required Mio
+alias support changed its code.
 Launch-policy rejection and runtime failure are distinct measurements.
 
 The [cross-platform workflow](../.github/workflows/runtime.yml) builds and
 qualifies the full artifact on Linux, uploads those exact bytes, and runs
-Windows version/evaluation, TypeScript, timers, Node crypto, Web Crypto,
-WebAssembly and sync/async filesystem and crypto cases. It verifies the SHA-256 before and after
+Windows version/evaluation, TypeScript, short/long timers, Node filesystem and
+HTTP, Node/Web Crypto, WebAssembly and sync/async filesystem and crypto cases. It verifies the SHA-256 before and after
 execution and records each process result. Linux smoke failures remain visible
 even when a diagnostic Windows candidate is tested independently. The native PowerShell
 verifier is [verify_windows.ps1](../scripts/verify_windows.ps1); local WSL checks
@@ -105,12 +105,13 @@ use [verify_windows.py](../scripts/verify_windows.py).
 
 ```sh
 make verify-ape-windows
-python3 scripts/verify_windows.py --wsl-share
+python3 scripts/verify_windows.py --export --wsl-share
 make test-portable-poll-windows test-portable-poll-asan
 ```
 
-Full-runtime local records are `build/ape-quickjs/windows-validation.json` and
-`windows-share-validation.json`. Boundary records are
+Current export records are `build/ape-quickjs/windows-export-validation.json`
+and `windows-export-share-validation.json`. Records without `export` refer to
+the separate local build candidate. Boundary records are
 `build/portable-poll-test/result.json` and `asan-result.json`. Diagnostic
 startup traces and current Code Integrity records are under
 `build/windows-tls-audit/`.

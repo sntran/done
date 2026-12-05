@@ -116,10 +116,10 @@ memory/stability behavior and a full dependency license bundle remain release
 work. Assertions were not disabled to make teardown pass.
 
 The Windows direct-TLS crash and subsequent Tokio startup failures are fixed.
-Ten basic full-runtime cases pass from both native storage and the WSL share,
+Thirteen basic full-runtime cases pass from both native storage and the WSL share,
 using this exact Linux-verified artifact. They cover startup/evaluation,
-TypeScript, timers, Node/Web Crypto, WebAssembly and sync/async filesystem
-operations. Independent Windows CI also passes these cases on its separately
+TypeScript, short/long timers, Node filesystem/HTTP, Node/Web Crypto,
+WebAssembly and sync/async filesystem operations. Independent Windows CI also passes these cases on its separately
 built artifact. This is bounded Windows acceptance: wider network/process
 APIs, Unix signal callbacks, raw syscalls, constants/errno translation and
 Linux-target OS/path reporting remain incomplete. No security policy was
