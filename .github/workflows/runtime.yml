@@ -45,15 +45,19 @@ jobs:
           python3 scripts/ape.py --optimize --jobs 2
           # Use privileged private namespaces on the hosted Ubuntu runner;
           # leave its AppArmor/user-namespace security settings unchanged.
-          sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
-          sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --hide-source
+          sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source --no-export
+          sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --candidate --hide-source
           make test-portable-poll
           make test-socket-abi
           python3 scripts/probe_rust.py --optimize
       - name: Check Node compatibility baseline and unchanged npm application
         run: |
-          python3 scripts/node_compat.py --check-baseline
-          make node-apps
+          python3 scripts/node_compat.py --candidate --check-baseline
+          python3 scripts/node_apps.py --candidate
+      - name: Export the qualified Linux bytes and check installed size
+        run: |
+          sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
+          python3 scripts/binary_size.py --max-mib 64 --output build/ape-quickjs/size.json
       - name: Package identical Windows test bytes
         if: always()
         id: bundle
@@ -68,7 +72,7 @@ jobs:
           if not record.is_file():
               raise SystemExit(0)
           result = json.loads(record.read_text())
-          if result['build_returncode'] or result.get('runtime_version', {}).get('returncode') != 0 or not result.get('entropy_probe', {}).get('passed'):
+          if result['build_returncode'] or result.get('runtime_version', {}).get('returncode') != 0 or not result.get('entropy_probe', {}).get('passed') or not result.get('crypto_probe', {}).get('passed'):
               raise SystemExit(0)
           # A diagnostic Windows candidate may still have failed Linux smoke.
           # Preserve that failure as a red Linux job; do not label it an export.
@@ -99,6 +103,12 @@ jobs:
               for name, arguments, field, expected in checks:
                   abi.append(dict(name=name, program=path.name, arguments=arguments,
                                   field=field, expected=expected, sha256=evidence['artifact_sha256']))
+          for check in result['crypto_probe']['results']:
+              path = Path(check['artifact'])
+              assert check['passed'] and sha256(path) == check['artifact_sha256']
+              shutil.copy2(path, bundle / path.name)
+              abi.append(dict(name=path.stem, program=path.name, arguments=[],
+                              field='passed', expected=True, sha256=check['artifact_sha256']))
           (bundle / 'abi-cases.json').write_text(json.dumps(abi))
           cases = [dict(name=n, arguments=a, expected=e) for n, a, e in runtime_cases(result['runtime_version']['stdout'])]
           (bundle / 'cases.json').write_text(json.dumps(dict(artifact_sha256=result['candidate_sha256'], cases=cases)))
@@ -120,14 +130,16 @@ jobs:
             build/ape-quickjs/build.log
             build/ape-quickjs/smoke.log
             build/ape-quickjs/inputs.json
+            build/ape-quickjs/size.json
             build/ape-quickjs/ape-relocated-validation.json
-            build/source-hidden-capabilities.json
+            build/ape-quickjs/ape-relocated-candidate-validation.json
+            build/candidate-source-hidden-capabilities.json
             build/portable-poll-test/result.json
             build/socket-abi-test/result.json
             build/rust-entry-probe/bridge-optimized-result.json
-            build/node-compat/results.json
-            build/node-compat/results-logs/
-            build/node-apps/results.json
+            build/node-compat/candidate-results.json
+            build/node-compat/candidate-results-logs/
+            build/node-apps/candidate-results.json
           retention-days: 7
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: always() && steps.cache.outputs.cache-hit != 'true'
@@ -152,7 +164,7 @@ jobs:
       - name: Qualify the identical executable on Windows
         shell: pwsh
         run: ./bundle/verify_windows.ps1 -Bundle bundle -Report windows-validation.json
-      - name: Qualify Rust ABI diagnostics on Windows
+      - name: Qualify ABI and crypto diagnostics on Windows
         if: always()
         shell: pwsh
         run: ./bundle/verify_windows_abi.ps1 -Bundle bundle -Report windows-abi.json
