@@ -1,7 +1,33 @@
-param([Parameter(Mandatory=$true)][string]$Bundle, [string]$Report='windows-abi.json')
+param([Parameter(Mandatory=$true)][string]$Bundle, [string]$Report='windows-abi.json', [switch]$InventoryOnly)
 $ErrorActionPreference='Stop'
 $Bundle=(Resolve-Path $Bundle).Path
 $cases=Get-Content -Raw (Join-Path $Bundle 'abi-cases.json') | ConvertFrom-Json
+$linux=Get-Content -Raw (Join-Path $Bundle 'linux-result.json') | ConvertFrom-Json
+$required=@('socket-constants-errors-ipv4-ipv6','rust-error-strings','rust-thread-contention')
+$crypto=@($linux.crypto_probe.results)
+$inventoryGood=$linux.crypto_probe.passed -eq $true -and $crypto.Count -gt 0
+foreach ($probe in $crypto) {
+  $program=[IO.Path]::GetFileName($probe.artifact)
+  $name=[IO.Path]::GetFileNameWithoutExtension($program)
+  $required+= $name
+  $matching=@($cases | Where-Object {$_.name -eq $name})
+  if ($matching.Count -ne 1) { $inventoryGood=$false; continue }
+  $case=$matching[0]
+  if (-not $probe.passed -or $case.program -ne $program -or $case.sha256 -ne $probe.artifact_sha256 -or
+      $case.field -ne 'passed' -or $case.expected -ne $true -or @($case.arguments).Count -ne 0) {
+    $inventoryGood=$false
+  }
+}
+$names=@($cases | ForEach-Object {$_.name})
+$inventoryGood=$inventoryGood -and $cases.Count -eq $required.Count -and
+  @($names | Select-Object -Unique).Count -eq $required.Count -and
+  @($required | Where-Object {$_ -notin $names}).Count -eq 0
+if ($InventoryOnly) {
+  @{scope='diagnostic inventory only';required_cases=$required;passed=$inventoryGood} |
+    ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $Report
+  if (-not $inventoryGood) {exit 1}
+  exit 0
+}
 $runs=@()
 foreach ($case in $cases) {
   $artifact=Join-Path $Bundle $case.program
@@ -37,8 +63,8 @@ foreach ($case in $cases) {
     Write-Host "::error::$message"
   }
 }
-$passed=$cases.Count -eq 3 -and $runs.Count -eq $cases.Count -and @($runs | Where-Object {-not $_.passed}).Count -eq 0
-@{platform='windows-x86_64';scope='Rust ABI diagnostics, separate from full runtime';runs=$runs;passed=$passed;
+$passed=$inventoryGood -and $runs.Count -eq $cases.Count -and @($runs | Where-Object {-not $_.passed}).Count -eq 0
+@{platform='windows-x86_64';scope='ABI and crypto diagnostics, separate from full runtime';required_cases=$required;runs=$runs;passed=$passed;
   source_commit=$env:GITHUB_SHA} | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 $Report
 Get-Content -Raw $Report | Write-Host
 if (-not $passed) {exit 1}
