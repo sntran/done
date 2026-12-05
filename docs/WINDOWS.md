@@ -1,22 +1,58 @@
 # Windows launch and runtime status
 
-> **Engine migration:** The runtime findings below concern the retired
-> QuickJS-ng prototype. The current official QuickJS engine-only probe passes
-> on Windows with the same bytes as Linux; the official-engine Deno runtime
-> is still pending. See [migration status](OFFICIAL-QUICKJS.md).
+## Current official-engine artifacts
 
-The observed launch-policy block and the port's missing runtime adapters are
-separate gates. The current rebuilt artifact gets past the first gate on both
-tested paths; Windows is not yet a supported dOne runtime.
+Verified on 2026-12-04. The full dOne APE is
+`f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b`.
+Byte-identical copies **start successfully** from both a native Windows
+temporary folder and the WSL network share. Application Control does not block
+these two measured launches. Both then terminate with SIGSEGV (exit 11) before
+`--version` produces output. Full Windows runtime support is **not
+implemented**.
 
-## What was measured
+The unmodified official QuickJS engine-only probe is
+`9dfad83e0501af3885eb1d380a63ef4ea0719099c591d26916c41c430be3e64b`. Its
+evaluation, exception and cyclic-GC checks pass on Windows and Linux using
+identical bytes, with engine assertions enabled. This validates the C engine
+bring-up; it does not validate Deno's Rust ABI, TLS or I/O backends.
 
-The host reports Smart App Control `On`. Code Integrity event 3077 names the
-`VerifiedAndReputableDesktop` policy and the APE's exact SHA-256 for an attempt
-through `\\wsl.localhost\Debian\...`. The correlated event 3089 reports
-`TotalSignatureCount = 0`. Policy enumeration with CiTool returned access
-denied, so these findings come from the accessible enforcement log, not an
-assumption about every installed policy.
+No security policy, certificate store, Defender setting or executable handler
+was changed. Earlier generated binaries were blocked even from native temporary
+folders; launch decisions vary by artifact and must be measured again. The
+current successful start is not a general exception for unsigned software.
+
+```sh
+make verify-ape-windows
+python3 scripts/verify_windows.py --wsl-share
+make verify-probe-windows
+```
+
+The full-runtime records are `build/ape-quickjs/windows-validation.json` and
+`windows-share-validation.json`; each records started/timed-out/exit status,
+output, location and hashes before/after. The engine-only result is recorded
+under `build/engine-probe/windows-verification.json`.
+
+The precise current Windows fault location remains unresolved. The optimized
+Rust TLS transformation is verified on Linux; Windows startup/TLS/ABI behavior
+needs separate diagnosis. The earlier prototype also demonstrated the next
+platform gate: Linux-target Tokio reactor/waker paths are unavailable outside
+Linux. Wider errno, constants, platform discovery and callback ABI translation
+remain required. A successful launch alone would not establish runtime support.
+
+## Earlier prototype findings (historical)
+
+The details below describe the retired NG prototype and its earlier hashes,
+including an observed Application Control rejection and a later artifact that
+reached Tokio initialization. They are not proof for the current binary.
+
+### What was measured
+
+The earlier host audit reported Smart App Control `On`. Code Integrity event
+3077 names the `VerifiedAndReputableDesktop` policy and the APE's exact SHA-256
+for an attempt through `\\wsl.localhost\Debian\...`. The correlated event 3089
+reports `TotalSignatureCount = 0`. Policy enumeration with CiTool returned
+access denied, so these findings come from the accessible enforcement log, not
+an assumption about every installed policy.
 
 A byte-identical copy in a temporary folder on the Windows filesystem starts
 successfully. Its Authenticode status is `NotSigned`, and its only stream is the
@@ -35,7 +71,7 @@ as the enforcement and correlated signature events. Its
 [Smart App Control guidance](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/overview)
 explains the trust/reputation decision.
 
-## Reproduce
+### Reproduce
 
 ```sh
 make verify-ape-windows
@@ -52,7 +88,7 @@ Records are under `build/ape-quickjs/windows-validation.json` and
 `windows-share-validation.json`. The diagnostic policy/signature records are
 under `build/windows-audit/`.
 
-## Runtime progress after launch
+### Runtime progress after launch
 
 The first native-folder attempt reached Rust but panicked while obtaining random
 data. The Linux-target std library was using a Linux syscall number on Windows.
@@ -61,14 +97,14 @@ outside Linux, preserving actual Linux syscall behavior on Linux. A Rust probe
 fills guarded buffers through both call paths and initializes a randomized
 HashMap successfully on Windows.
 
-The full application now advances to Tokio runtime construction, where it fails.
-The current build still selects Linux reactor/waker paths; those entry points
-intentionally fail outside Linux. Windows also needs the wider errno, constant,
-platform-discovery, TLS and callback ABI audit. The panic's error-kind label is
-affected by the missing errno translation. Moving the file does not implement
-these adapters.
+That earlier application advanced to Tokio runtime construction, where it
+failed. The current build still selects Linux reactor/waker paths; those entry
+points intentionally fail outside Linux. Windows also needs the wider errno,
+constant, platform-discovery, TLS and callback ABI audit. The panic's error-kind
+label is affected by the missing errno translation. Moving the file does not
+implement these adapters.
 
-## Distribution work
+### Distribution work
 
 For a trusted release, investigate Authenticode signing and verify the signed
 artifact on every intended platform. Microsoft requires a certificate from a

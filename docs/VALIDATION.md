@@ -1,243 +1,114 @@
-# Validation: QuickJS-first port
+# Validation: official QuickJS dOne
 
-> **Historical QuickJS-ng results:** On 2026-12-02 the project switched to
-> official Bellard QuickJS only. The full Deno runtime described below
-> is retired pending the facade/snapshot port; its build, export and run
-> commands are gated. The current engine-only probe uses official QuickJS.
-> See [current migration status](OFFICIAL-QUICKJS.md).
+Verified on 2026-12-04 on Debian Linux x86_64 under WSL2. These results apply to
+the exact artifacts below. The runtime uses official Bellard QuickJS with
+[tracked embedder/correctness patches](OFFICIAL-QUICKJS.md); QuickJS-ng is
+retired.
 
-Verified on 2026-12-02, on Linux x86_64 under WSL2. Results apply to the
-specific artifacts below. The Deno APE works on Linux x86_64; cross-OS
-runtime support remains incomplete.
+## Results
 
-| Check | Result |
-| --- | --- |
-| Build orchestration, cleanup and mixed-archive contracts | 28/28 pass |
-| Native Deno 2.9.8 with QuickJS | 17/17 smoke checks pass |
-| Copied native Deno with its source hidden | Same 17/17 pass |
-| Focused upstream module and snapshot cases | 4 passed individually |
-| QuickJS C engine APE on Linux | Evaluation, exceptions and cyclic GC pass |
-| Same engine APE on Windows | Two final strict checks pass; earlier Device Guard blocks |
-| Compiler-generated Rust entry APE on Linux | Entry and thread checks pass |
-| Bridged Rust ABI/platform diagnostics on Linux x86_64 | 17/17 pass; scope below |
-| Rust random/HashMap probe on Windows | Pass from a native Windows folder |
-| Direct Rust ABI control | Executable lookup, signal flags, full masks and pthread guards fail |
-| Direct Rust-musl/Cosmopolitan layout compatibility | Fails for signals/pthread attributes |
-| Patched AWS-LC entropy backend | Buffer fill and failure-path checks pass |
-| Full Deno/Cosmopolitan APE on Linux | Builds, identifies as APE, 17/17 smoke checks pass |
-| Relocated Deno APE with its source hidden | Same 17/17 pass |
-| Focused Deno signal and filesystem-watcher checks | 2/2 pass on Linux |
-| Same Deno APE on Windows | Both native-folder and share-path launches reach Tokio backend failure |
-| Additional Linux capability examples | 12 checks pass: CLI tools, HTTPS, npm, JSR, HTTP and task identity |
+| Check                                                           | Result                                                                   |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Build, source restoration, launcher and mixed-archive contracts | 44 pass                                                                  |
+| Official C adapter, AddressSanitizer with leak detection        | 46 pass                                                                  |
+| Focused Rust lifetime/ownership cases                           | 18 pass: 7 isolate, 2 context, 9 WASM                                    |
+| Rust ABI/TLS diagnostics on Linux                               | 18 optimized and 18 unoptimized pass                                     |
+| Native Deno CLI                                                 | 17/17 runtime checks pass                                                |
+| Relocated native CLI, all upstream sources hidden               | 17/17 pass                                                               |
+| Native practical workloads, sources hidden and fresh cache      | 15/15 pass                                                               |
+| Optimized Cosmopolitan APE                                      | 17/17 runtime checks pass                                                |
+| Relocated APE, all upstream sources hidden                      | 17/17 pass                                                               |
+| APE practical workloads, sources hidden and fresh cache         | 15/15 pass                                                               |
+| Actual linked AWS-LC 0.40.0 and 0.46.0 archives                 | Four entropy success/failure checks pass                                 |
+| Repeated default build                                          | Cached Cargo link, all checks pass, identical APE SHA-256                |
+| Official engine-only probe                                      | Evaluation, exceptions and cyclic GC pass on Linux and Windows           |
+| Full APE on Windows                                             | Starts on native and WSL-share paths, then SIGSEGV before version output |
 
-## Deno APE on Linux
+The runtime suite checks scripts, relative modules and arguments, promises and
+timers, permitted/denied file, environment, network and process access, HTTP,
+self-spawning, Node Buffer/crypto/path, WebAssembly, exceptions and exit status.
+The practical suite also checks real TypeScript diagnostics (including TS2322),
+CLI tools/tests, task executable identity, HTTPS certificate validation, fresh
+npm/JSR imports, signals, filesystem watching and a separate HTTP client.
 
-```sh
-make ape-attempt
-make verify-ape
-make verify-ape-relocated
-make verify-ape-windows
-```
+## Exported APE
 
-The first three commands pass on the exercised Linux x86_64 WSL2 host.
-The Windows command copies to a native Windows temp folder and now reaches a
-Tokio runtime-construction failure. The current artifact's `--wsl-share`
-check reaches the same failure; the earlier build was policy-blocked.
-See [the Windows findings](WINDOWS.md).
-
-Verified local artifact: `dist/done.com` (253,106,812 bytes),
-exported after runtime verification. SHA-256:
+`dist/done.com`: **87,124,604 bytes (83.09 MiB)**.
 
 ```text
-d8143f0cb38bbbda37462c2ba38d58bf744d5b273a2838b7c7687cfa4b4fc381
+f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b
 ```
 
-The candidate has `MZqFpD` APE magic. Its exact bytes pass all seventeen
-behavior checks, including allowed/denied permissions, HTTP/fetch,
-self-spawning, Node crypto and execution of a WebAssembly export. A copied
-artifact passes the same suite with the complete Deno build source mounted
-out of view in a private namespace. Both verifiers confirm the original hash
-remains unchanged. The host source directory remains visible afterward.
+The retired unoptimized NG artifact was 253,106,812 bytes (241.38 MiB). This
+build is **65.58% smaller**, while carrying the Deno CLI, compiler and runtime.
+Bellard's standalone qjs executable is 3,320,398 bytes; it carries different
+facilities and broader verified OS/architecture support. No speed comparison is
+claimed.
 
-Two additional JavaScript checks exercise Deno's public APIs directly:
-`addSignalListener` receives a self-sent `SIGUSR1` and the listener is removed;
-`watchFs` reports creation of the requested temporary file and the watcher
-closes. Both pass with bounded timeouts. Their complete JavaScript sources
-and outputs are recorded in `platform-validation.json`. This is focused
-Linux coverage, not full signal/watcher conformance.
-
-The successful link uses the patched toolchain, scoped Rust ABI adapters and
-real Linux kernel implementations of the thirteen formerly missing APIs.
-The artifact still needs non-Linux backends. Native-folder Windows launch
-and portable random generation now pass their gates, but the reactor fails.
-
-Earlier extensionless Rust links were ELF files, even though linked against
-Cosmopolitan. The adapter now requests a `.com` output, validates the format
-and returns the APE bytes to Cargo. The first true APE passed 16/17 Linux
-checks; WSL dispatched its self-spawned child to Windows. The process bridge
-now preserves the running Linux interpreter and checks execute permission.
-Both Rust spawn paths and the actual Deno subprocess case pass. No global
-WSL executable-handler setting was changed.
-
-## Native Deno
+The export is a development APE with `MZqFpD` magic, built from Deno 2.9.8,
+Bellard QuickJS 2026-06-04, Rust 1.95.0 and Cosmocc 4.0.2-patched.6. TypeScript
+is 6.0.3. `--version` reports the actual Bellard engine. The V8 compatibility
+field in `Deno.version` remains part of the facade.
 
 ```sh
-make native
-make verify-native
-make verify-native-relocated
+make build
+make capabilities-source-hidden
+python3 scripts/run.py run examples/hello.ts reader
 ```
 
-Artifact: `build/native-quickjs/deno` (unoptimized, host-native Linux ELF).
+`make build` gates export on successful link, version, entropy and runtime
+checks, then runs the relocated/source-hidden suite. Repeating it performed zero
+new linker invocations, revalidated both unchanged crypto archives and
+reproduced the exact executable hash. Changed prepared sources are restored;
+unchanged files retain their timestamps/inodes so Cargo can reuse its outputs.
 
-SHA-256:
+## Source independence and provenance
+
+Relocation copies the executable, checks its hash, and mounts empty tmpfs
+filesystems over the Deno source, v8x facade and QuickJS source directories in a
+private user/mount namespace. The bytecode cache is disabled. The host's source
+trees remain visible after the child exits. Practical workload checks also hide
+all three source trees and use a fresh Deno cache, including actual registry
+downloads. They validate the embedded typechecker and lazy modules.
+
+`dist/manifest.json` binds the export to its engine/source pins and digest.
+Detailed records are generated locally:
+
+- `build/ape-quickjs/inputs.json`, `result.json` and `link-config.json` record
+  source/dependency/tool pins, patched inputs, flags and the LLVM TLS decoder.
+- `build/ape-quickjs/ape-relocated-validation.json` records the copied artifact,
+  hidden source directories and all 17 checks.
+- `build/source-hidden-capabilities.json` records all 15 APE workloads and the
+  exact executable hash; the native counterpart is
+  `build/native-source-hidden-capabilities.json`.
+- `build/official-adapter-test/asan-result.json` records the 46 C checks.
+- `build/rust-entry-probe/result.json` and `bridge-optimized-result.json` record
+  the 18-case ABI/TLS runs in each profile.
+
+The native diagnostic ELF is 407,756,376 bytes, with unoptimized Rust code. It
+is not the distribution artifact:
 
 ```text
-8ba25e42c9cd5aa76b03dc1c7817d7afc360999324c67edbe864bc6a1058195c
+de18e1d1529acb61a67e4ae35dfa9e086596ebf96d1805d04741ef70f2792e98
 ```
 
-The verifier checks this against `build.json` before running and verifies
-that it remains unchanged afterward. Its source-isolation mode copies the
-binary and mounts an empty tmpfs over the source in a private child mount
-namespace. It checks that the directory is empty before running the suite.
-The host's source remains visible and unchanged.
+## Limits
 
-The smoke suite checks TypeScript execution and relative ES modules,
-arguments, promises/timers, allowed and denied file/environment/network
-capabilities, HTTP serving/fetch, allowed and denied subprocesses, Node
-Buffer/crypto/path, a WebAssembly export returning 42, exceptions and exit
-status. The unmodified native build failed its Node crypto case; the tracked
-import-edge retention patch makes that exact regression pass.
+These are bounded behavioral cases, not complete Deno/V8 or ecosystem
+conformance. V8-specific stack/error behavior, REPL lexical redeclarations and
+heap inspection/accounting still differ. Inspector/coverage, native npm addons,
+FFI, WebGPU, workers, WebSocket and `deno compile` remain outside acceptance.
+WAMR native store/module/instance handles retain their existing thread lifetime;
+their JS-owning payloads now release before runtime destruction. Long-running
+memory/stability behavior and a full dependency license bundle remain release
+work. Assertions were not disabled to make teardown pass.
 
-The resolved graph selects `deno_v8` QuickJS and v8x's `engine_quickjs` and
-`link_quickjs`, with no rusty_v8 crate. The binary also defines `JS_Eval`,
-`JS_NewRuntime`, `JS_RunGC` and the v8x facade's module-instantiation symbol.
-Its version output's `v8 14.9.207.2-rusty` is a compatibility string.
+Full Windows execution is unsupported: this artifact starts through both tested
+paths, then exits with SIGSEGV before `--version` prints. The unmodified
+engine-only probe passes Windows with assertions enabled and identical
+Linux/Windows bytes; that does not establish Rust/Deno runtime support. No
+security policy was changed. macOS, BSD and ARM64 are unverified; V8 is
+deferred. See [Windows findings](WINDOWS.md).
 
-The focused upstream test was run from `build/native-quickjs/source`:
-
-```sh
-cargo +1.95.0 test --locked -p deno_core --lib --no-default-features \
-  --features quickjs,reactor-tokio,v8_use_custom_libcxx --jobs 1 \
-  --target-dir ../../../target/native-quickjs \
-  --config profile.dev.debug=0 --config profile.dev.incremental=false \
-  test_lazy_load_esm_evaluates_pre_instantiated_sibling -- --nocapture
-```
-
-The same compiled test harness also passed `test_mods`,
-`dynamic_imports_snapshot` and `import_meta_snapshot` under `modules::tests`.
-The import-retention test expectation is backend-specific: QuickJS retains
-its edge, V8 drops it, and the cloned accessor returns the original edge for
-both. Four focused cases pass; the entire 482-test suite was not run.
-
-## QuickJS engine APE
-
-```sh
-make probe
-make verify-probe
-make verify-probe-windows
-```
-
-Artifact: `build/engine-probe/quickjs-engine-probe.com`.
-
-Rebuilt with Cosmocc 4.0.2-patched.6 from sntran/cosmopolitan. SHA-256:
-
-```text
-61e579f976b289b7bbd075e21f7836c9a765d156a4c0120852bfe41c57568010
-```
-
-This artifact passes strict Linux and Windows checks with unchanged bytes.
-The earlier stock-4.0.2 artifact had SHA-256
-`22e8a8f790684aa1d4847d98c22ca41fb354daea9f6e42d5c301528563660a68`.
-
-Linux returned:
-
-```json
-{"kind":"engine-probe","engine":"quickjs-ng","evaluation":42,"exceptions":true,"gc":true,"os":"linux"}
-```
-
-The unavailable Rust-integration callback self-test exits 70 as intended.
-This C-only probe does not validate Deno APIs, the full v8x facade or WAMR.
-Earlier Windows attempts returned 199 with Device Guard's policy-block
-message and no probe JSON. The final two checks returned zero and:
-
-```json
-{"kind":"engine-probe","engine":"quickjs-ng","evaluation":42,"exceptions":true,"gc":true,"os":"windows"}
-```
-
-The SHA-256 remained identical to Linux. The final passes validate this
-specific engine probe on Windows; the earlier policy gate was intermittent.
-They do not establish a working Deno runtime on Windows.
-
-## Rust entry and libc boundary
-
-```sh
-rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
-make audit-abi
-make probe-rust
-```
-
-The Rust-entry probe uses a normal `main`, including the compiler-generated
-entry and standard-library initialization. It links through the same adapter
-as the Deno experiment. Entry and thread checks return 42 on Linux.
-
-Its signal case installs a handler with `SA_RESTART`, then queries the action
-without raising a signal. Both libc calls return success, but the requested
-flag is lost because the layouts differ:
-
-```json
-{"kind":"rust-entry-probe","signal":false,"set":0,"get":0,"expected_flag":268435456,"actual_flags":0}
-```
-
-This remains the result of the `--unbridged` control. `make probe-rust` now
-uses the bridge and passes all seventeen Linux x86_64 checks, including
-real signal delivery, a pthread attribute buffer-overflow guard, unwinding,
-epoll/eventfd readiness, inotify, UDP batch receive, interface lookup,
-extended attributes, child waiting, contended mutexes, executable discovery,
-APE self-spawning, subprocess environment/output and portable RNG dispatch. The
-bridged artifact SHA-256 is
-`18c262db22472cb4436ed5f86b2a7e6f2b84a588f1c1a333cac5c9021a766cf4`.
-See [bridge scope and verification](RUST-ABI.md).
-
-The structure measurements independently report 152 versus
-32 bytes for `sigaction`, 128 versus 8 bytes for `sigset_t`, and 56 versus
-64 bytes for `pthread_attr_t`. See [porting details](PORTING.md).
-
-## Scope and local records
-
-The actual patched AWS-LC target archive was linked into a C probe. It filled
-512 requested bytes without changing buffer guards. A separate build that
-forces `getentropy` to fail printed the upstream error and terminated with
-SIGABRT, without returning data. This checks the selected backend's interface
-and failure behavior, not statistical randomness quality. The integration
-driver records these checks in its result when the library is available.
-
-The initial final-link failure involved thirteen missing symbols covering
-epoll/eventfd, inotify, network helpers, extended attributes, `waitid` and
-the real-time signal limit. [The exact list](PORTING.md#observed-final-link-failure)
-remains useful for identifying the backend work. The current Linux backend
-supplies them, and the target passes its actual runtime suite. No release is
-published and no cross-OS runtime result is claimed.
-
-Build orchestration tests check locked QuickJS-only selection, rejected
-backends, verified source derivation, patch application, failure cleanup,
-environment overrides, archive extraction and link-argument preservation.
-They are separate from execution tests.
-
-Generated logs and provenance remain outside version control under `build/`:
-
-- `native-quickjs/build.json`, `native-validation.json`, `relocated-validation.json`
-- `history/core-module-test.log`
-- `history/core-module-test-mods.log`, `history/core-module-additional.json`
-- `engine-probe/probe.json`, `linux-verification.json`, `windows-verification.json`
-- `abi-probe/result.json`, `rust-entry-probe/result.json`
-- `rust-entry-probe/direct-result.json`, `rust-entry-probe/rust-bridge/bridge.json`
-- `ape-quickjs/inputs.json`, `build.log`, `result.json`, and link argument records
-- `ape-quickjs/rust-bridge/bridge.json`
-- `ape-quickjs/ape-validation.json`, `ape-relocated-validation.json`, `windows-validation.json`
-- `ape-quickjs/platform-validation.json`
-- `capabilities.json`, `windows-audit/`
-
-No release package, cross-platform runtime support, full npm/JSR compatibility,
-certificate-policy conformance, complete upstream conformance or deployment
-is claimed. The [additional capability checks](CAPABILITIES.md) establish
-specific successful registry and HTTPS use cases, not all those acceptance gates.
+The [earlier NG validation](VALIDATION-QUICKJS-NG.md) is historical evidence and
+must not be used to qualify current binaries.

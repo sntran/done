@@ -1,8 +1,8 @@
 # Official QuickJS backend
 
 The runtime uses **official Bellard QuickJS**, with a small tracked embedder
-port. QuickJS-ng is retired. Selecting a Cargo feature named `quickjs` alone
-is not accepted as evidence of the engine used.
+port. QuickJS-ng is retired. Selecting a Cargo feature named `quickjs` alone is
+not accepted as evidence of the engine used.
 
 ## Source and integration
 
@@ -10,9 +10,9 @@ is not accepted as evidence of the engine used.
 `b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a`.
 [Source preparation](../scripts/quickjs.py) verifies the release archive and
 restores the pristine source tree before deriving each build's private copy.
-[The runtime preparation](../scripts/official_runtime.py) also verifies the
-v8x crate against the checksum in Deno's locked source archive. Cargo's registry
-is never edited. Build provenance records the source pins, patches and adapter
+[The runtime preparation](../scripts/official_runtime.py) also verifies the v8x
+crate against the checksum in Deno's locked source archive. Cargo's registry is
+never edited. Build provenance records the source pins, patches and adapter
 hashes; a change during compilation invalidates the result.
 
 [The facade patch](../patches/official-quickjs/v8x-0001-official-backend.patch)
@@ -22,24 +22,33 @@ layout, bool/int and inline-function ABI, reference ownership, module lifecycle,
 constructor callbacks and context initialization.
 
 [The C adapter](../c_src/official_quickjs/adapter.c) provides the private-engine
-operations needed by that facade. [The engine patch](../patches/official-quickjs/0001-embedder-hooks.patch)
-adds context, promise, weak-reference, memory and stack hooks. It also backports
-two fixes from official Bellard development:
+operations needed by that facade.
+[The engine patch](../patches/official-quickjs/0001-embedder-hooks.patch) adds
+context, promise, weak-reference, memory and stack hooks. It also backports two
+fixes from official Bellard development:
 
 - [BigInt signed wrapping](https://github.com/bellard/quickjs/commit/c17f7fc1db6ee691bb73cb3aad82ea4c08ba66b8).
 - [Destructured module exports](https://github.com/bellard/quickjs/commit/ef661c39dba9158b4464b19323fe3da72b360daa).
 
-The complete NG engine is not transplanted. Operations without an implementation,
-including inspector/heap graph and live editing hooks, report unsupported behavior.
+Two additional local correctness patches accept a class field named `async` and
+classify exports of imported bindings as indirect exports. Both bugs reproduce
+with the unmodified official release; the latter crashed circular imports used
+by Node streams. Tests cover live bindings, aliases, default/namespace imports,
+and diamond re-exports.
+
+The complete NG engine is not transplanted. Operations without an
+implementation, including inspector/heap graph and live editing hooks, report
+unsupported behavior.
 
 ## Bootstrap and lifetime
 
 The [Deno bootstrap patches](../patches/official-deno/) use Deno's supported
 snapshot-free path and embed eager and lazy extension sources. Normal execution
-boots each context from these bundled sources. It does not restore an NG snapshot
-or require a filesystem copy of upstream Deno. The TypeScript compiler and Node
-VM contexts use the same bootstrap strategy. The CLI reports the actual Bellard
-version; the compatibility field `Deno.version.v8` remains part of the V8 facade.
+boots each context from these bundled sources. It does not restore an NG
+snapshot or require a filesystem copy of upstream Deno. The TypeScript compiler
+and Node VM contexts use the same bootstrap strategy. The CLI reports the actual
+Bellard version; the compatibility field `Deno.version.v8` remains part of the
+V8 facade.
 
 Official QuickJS cannot serialize arbitrary captured closures through its normal
 bytecode writer. The separate engine probe demonstrates that boundary; snapshot
@@ -50,7 +59,10 @@ object templates, dispatch data, context embedder values, security tokens,
 accessors and weak wrappers before freeing their contexts and runtime. Cleanup
 is scoped to the owning context/runtime and preserves live nested isolates and
 callback indices. Borrowed host pointers are not freed as JS values. QuickJS's
-runtime leak assertions remain enabled.
+runtime leak assertions remain enabled. Native cppgc payloads are destroyed
+through their existing Rust destructor while their owning context is alive.
+Detached cppgc heaps and complete V8 heap lifecycle conformance remain
+unverified.
 
 ## Validation
 
@@ -61,12 +73,18 @@ make native verify-native verify-native-relocated
 make capabilities-native
 ```
 
-The adapter has 39 behavioral checks, including explicit module linking before
-evaluation, nested source-line adjustments across LEB widths, promise jobs,
-weak references, error stacks, BigInt and destructured exports. AddressSanitizer
-with leak detection passes. Separate Rust facade tests cover repeated bootstrap,
-compiled and synthetic module teardown, template data, nested isolates, sibling
-contexts and repeated cleanup. Those tests live in the tracked facade patch.
+The adapter has 46 behavioral checks, including explicit module linking before
+evaluation, nested source-line adjustments across LEB widths, promise jobs, weak
+references, error stacks, BigInt, destructured exports, contextual class fields
+and six cyclic/re-export graphs. AddressSanitizer with leak detection passes.
+Separate Rust facade tests cover repeated bootstrap, compiled and synthetic
+module teardown, template data, nested isolates, sibling contexts, repeated
+cleanup and native payloads holding traced JS references. The tracked facade
+patch contains seven actual-isolate lifetime cases, two context ownership cases,
+and nine WASM cases, including rejected streams and repeated runtimes. WAMR
+native store/module/instance handles still retain their existing thread
+lifetime; their JS-owning payloads are released before runtime destruction. This
+is not a complete WASM or native-heap lifetime conformance claim.
 
 The broader v8x raw test suite is not fully passing. Remaining differences
 include V8-specific error wording and structured stack metadata, reconstructed
@@ -74,16 +92,18 @@ async stacks, REPL lexical redeclaration, heap accounting assumptions and
 collection inspection. Passing the focused checks does not establish full V8
 conformance. `build/official-quickjs/raw-conformance.log` records the local run.
 
-[Runtime verification](../scripts/verify_native.py) binds results to the executable
-hash. Relocation checks mount empty directories over Deno, v8x and QuickJS sources
-and disable the facade's bytecode cache. Export requires successful build,
-crypto entropy checks and runtime smoke checks. [Practical workload checks](../scripts/capabilities.py)
-use a fresh Deno cache for HTTPS, npm/JSR imports, tools, tests, tasks and HTTP.
+[Runtime verification](../scripts/verify_native.py) binds results to the
+executable hash. Relocation checks mount empty directories over Deno, v8x and
+QuickJS sources and disable the facade's bytecode cache. Export requires
+successful build, crypto entropy checks and runtime smoke checks.
+[Practical workload checks](../scripts/capabilities.py) use a fresh Deno cache
+for HTTPS, npm/JSR imports, tools, tests, tasks and HTTP.
 
 The older `make audit-engine` compares the unported crate's declarations with
 the official header. Its 45 missing names and sampled incompatible signatures
 explain why a facade was needed; its expected failure is not a test of the
-adapted backend. Matching symbol names alone never established ABI compatibility.
+adapted backend. Matching symbol names alone never established ABI
+compatibility.
 
 ## Binary size and platform scope
 
@@ -91,29 +111,43 @@ The historical unoptimized NG runtime was **253,106,812 bytes** (241.38 MiB),
 SHA-256 `d8143f0cb38bbbda37462c2ba38d58bf744d5b273a2838b7c7687cfa4b4fc381`.
 Stripping saved only 55,420 bytes. Its sections were:
 
-| Section | Bytes | MiB |
-| --- | ---: | ---: |
-| `.text` | 176,148,480 | 167.99 |
-| `.rdata` | 42,254,336 | 40.30 |
-| `.data` | 34,648,064 | 33.04 |
+| Section  |       Bytes |    MiB |
+| -------- | ----------: | -----: |
+| `.text`  | 176,148,480 | 167.99 |
+| `.rdata` |  42,254,336 |  40.30 |
+| `.data`  |  34,648,064 |  33.04 |
 
 The CLI snapshot was only 3,929,860 bytes. Most space came from unoptimized
-native code and bundled tools, rather than the engine or snapshot alone.
-The optimized build uses size-oriented Rust code generation, no debug data,
+native code and bundled tools, rather than the engine or snapshot alone. The
+optimized build uses size-oriented Rust code generation, no debug data,
 compressed bundled tool sources and section garbage collection. AWS-LC retains
-its upstream-supported development configuration for the portable C backend;
-its no-assembly configuration requires optimization level zero for that package.
-Both linked crypto versions are checked for guarded-buffer filling and fail-closed
-behavior when OS entropy fails. This is not an RNG quality or performance claim.
+its upstream-supported development configuration for the portable C backend; its
+no-assembly configuration requires optimization level zero for that package.
 
-Bellard's multiarchitecture qjs executable is 3,320,398 bytes. It already supports
-JS modules and std/os facilities. dOne additionally carries Deno APIs, permissions,
-TypeScript tooling, Node compatibility, package resolution and CLI tools; those
-features must be verified on the full artifact when comparing sizes.
+Optimized Rust can emit direct FS-relative TLS instructions that the compiler's
+existing indirect TLS fixup does not cover. The
+[Rust TLS bridge](../scripts/rust_tls.py) uses the pinned Rust LLVM tools to
+decode Rust object instructions and changes their segment prefix to
+Cosmopolitan's GS base, preserving instruction size, flags, operands and
+relocations. Plain thread-pointer loads remain handled by Cosmopolitan. Native
+C/archive members are preserved. Both optimized and unoptimized Linux Rust ABI
+suites pass all 18 checks, including thread-local initialization, isolation and
+destruction.
 
-Linux x86_64 is the full runtime bring-up target. The approximately 0.95 MiB
+Both linked crypto versions are checked for guarded-buffer filling and
+fail-closed behavior when OS entropy fails. This is not an RNG quality or
+performance claim.
+
+Bellard's multiarchitecture qjs executable is 3,320,398 bytes. It already
+supports JS modules and std/os facilities. dOne additionally carries Deno APIs,
+permissions, TypeScript tooling, Node compatibility, package resolution and CLI
+tools; those features must be verified on the full artifact when comparing
+sizes.
+
+Linux x86_64 is the full runtime bring-up target. The approximately 0.96 MiB
 unmodified-engine APE probe passes on both Linux and Windows, with identical
-bytes, but contains no Deno APIs or CLI. Full Windows runtime support still needs
-a portable Tokio reactor and further ABI work. macOS, BSD, ARM64 and V8 are not
-verified. See [Windows findings](WINDOWS.md) for launch policy versus runtime
-initialization, and [Rust ABI details](RUST-ABI.md) for portability boundaries.
+bytes, but contains no Deno APIs or CLI. The current full Windows artifact
+starts but crashes before version output. Startup/TLS/ABI work and a portable
+Tokio reactor remain required. macOS, BSD, ARM64 and V8 are not verified. See
+[Windows findings](WINDOWS.md) for launch policy versus runtime initialization,
+and [Rust ABI details](RUST-ABI.md) for portability boundaries.

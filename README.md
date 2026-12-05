@@ -1,88 +1,114 @@
 # done.com — dOne
 
-**dOne**, read as **The One**, aims to package upstream Deno with official
+**dOne**, read as **The One**, packages Deno with official
 [QuickJS](https://bellard.org/quickjs/) in an
 [Actually Portable Executable](https://justine.lol/ape.html), using
-[sntran's patched Cosmopolitan](https://github.com/sntran/cosmopolitan).
-V8 is a later backend. It follows [BEAM.com](https://github.com/sntran/BEAM.com)
-and [tailwind.com](https://github.com/sntran/tailwind.com).
+[sntran's patched Cosmopolitan](https://github.com/sntran/cosmopolitan). It
+follows [BEAM.com](https://github.com/sntran/BEAM.com) and
+[tailwind.com](https://github.com/sntran/tailwind.com).
 
-## Current status
+The backend uses Bellard QuickJS 2026-06-04 with tracked embedder and
+correctness patches. **QuickJS-ng is retired.** The runtime carries Deno 2.9.8
+and TypeScript 6.0.3. V8 is a later backend.
 
-**Official Bellard QuickJS is required. QuickJS-ng is retired.**
+## Current scope
 
-The unmodified, pinned official QuickJS 2026-06-04 engine builds as a
-size-optimized x86_64 APE. Evaluation, exceptions and cycle collection pass
-on Linux and Windows with identical executable bytes. This is an engine
-probe, **not a Deno runtime or a replacement for the official qjs shell**.
+The verified APE is **83.09 MiB**, down **65.6%** from the retired 241 MiB
+development build. It passes 17 runtime checks and 15 practical workloads with
+upstream sources hidden.
 
-The earlier Deno experiment used v8x's patched QuickJS-ng backend. Its Linux
-TypeScript, web API, package and CLI results are retained as historical
-[capability evidence](docs/CAPABILITIES.md). They do not establish official
-QuickJS support. The old binary is not exported or launched as done.com.
+Linux x86_64 is the supported development target. The runtime provides
+TypeScript and JavaScript scripts, Deno APIs and permissions, Node builtins,
+npm/JSR resolution, HTTP/TLS, WebAssembly, tests and developer tools.
+[Validation](docs/VALIDATION.md) records exact artifact identities and tested
+behavior; [capabilities](docs/CAPABILITIES.md) gives runnable examples and
+limits. This is a development port, not complete V8 or Deno conformance.
 
-The full Deno build and export commands currently stop explicitly: the
-locked v8x facade and its custom snapshots still require a port to official
-QuickJS. See the [migration and size findings](docs/OFFICIAL-QUICKJS.md).
+## Build
 
-## Build and verify the official engine
-
-The exercised build host is Debian x86_64 under WSL2. Python 3.12+ and Git
-are required. The build downloads SHA-256-checked official QuickJS and
-Cosmocc archives and extracts the compiler locally; no system packages or
-security settings are changed.
-
-```sh
-make probe verify-probe
-make verify-probe-windows     # optional, from WSL with cmd.exe and wslpath
-make test
-```
-
-`make` defaults to the official engine probe. The executable and provenance
-are written under `build/engine-probe/`. The Linux launcher is recorded in
-its provenance; loading explicitly avoids WSL's automatic Windows executable
-selection. Windows verification requires the same hash and OS detection.
-
-To reproduce the Deno integration audit, also install a host C compiler:
+The exercised host is Debian x86_64 under WSL2. Install Python 3.12+, Rustup,
+Git with SHA-256 repository support, a host C/C++ compiler, Make, CMake,
+pkg-config, GNU patch and dpkg-deb. The verifier requires Linux user/mount
+namespaces. Cosmocc and libclang are extracted locally from checked archives;
+the scripts do not install system packages or change security settings.
 
 ```sh
-make audit-engine
+rustup toolchain install 1.95.0 --profile minimal
+rustup target add --toolchain 1.95.0 x86_64-unknown-linux-musl
+rustup component add --toolchain 1.95.0 llvm-tools-preview
+make build
 ```
 
-That audit intentionally exits nonzero while missing APIs or incompatible
-signatures remain. Its checked inputs and diagnostics are recorded under
-`build/official-quickjs/`. A matching symbol name alone is not ABI proof.
+`make` defaults to `build`. It optimizes Rust and the C engine for size, runs
+runtime and entropy checks, and verifies a relocated executable with all three
+upstream source trees hidden and the bytecode cache disabled. Only a passing
+candidate is exported as `dist/done.com`, with its pins, byte count and SHA-256
+in `dist/manifest.json`.
 
-Inputs are pinned in [upstream.json](upstream.json). Source is freshly derived
-from checked archives, including restoring modified files. Keep port changes
-in [tracked patches](patches/README.md), not only in generated sources.
+Build inputs are pinned in [upstream.json](upstream.json). Port changes live in
+[tracked patches](patches/README.md) and [adapters](c_src/), while generated
+sources and logs stay under `build/`, Cargo outputs under `target/`, and
+verified outputs under `dist/`.
 
-## Remaining work
+## Run
 
-Port v8x's FFI, runtime hooks and snapshot handling to official QuickJS;
-then rebuild both the native snapshot generator and the Cosmopolitan target.
-Repeat the runtime, source-hidden, permission, registry and tool suites before
-restoring a done.com export. Full Deno support on Windows additionally needs
-a portable Tokio reactor and ABI work. macOS, BSD, ARM64 and V8 remain
-unverified. [Windows findings](docs/WINDOWS.md) retain the earlier diagnosis.
+From the checkout root:
 
-The previous 241 MiB artifact was an unoptimized development runtime. Simply
-stripping it saved about 54 KiB. A small engine probe is not evidence that a
-complete Deno runtime will fit in 1–3 MiB. Optimization and feature selection
-must be measured against the same runtime capabilities after the engine port.
+```sh
+python3 scripts/run.py run examples/hello.ts reader
+python3 scripts/run.py run examples/node-crypto.ts
+python3 scripts/run.py run --allow-net=127.0.0.1:8000 examples/server.ts
+python3 scripts/run.py test examples/hello_test.ts
+python3 scripts/run.py check --no-remote examples/hello.ts
+python3 scripts/run.py fmt --check examples
+python3 scripts/run.py lint examples
+```
 
-## Project files
+The launcher selects the pinned Linux APE interpreter, including under WSL,
+forwards Deno arguments and grants no permissions automatically. The HTTP
+example responds at `http://127.0.0.1:8000/hello`. Commands and the `Deno`
+namespace retain upstream names; `--version` identifies the actual Bellard
+engine.
 
-- [Porting details](docs/PORTING.md), [validation](docs/VALIDATION.md) and the
-  [implementation plan](docs/plans/quickjs-port.md) retain earlier milestones.
-- [Rust ABI bridge](docs/RUST-ABI.md) and
-  [Cosmopolitan fork audit](docs/COSMOPOLITAN-FORK.md) describe reusable work.
-- [Examples](examples/README.md) are regression inputs for restoring the runtime.
-- `make clean` prunes obsolete generated files while retaining active caches;
-  `python3 scripts/clean.py` previews the changes.
+## Verify
+
+```sh
+make test test-adapter-asan
+make verify-ape-relocated
+make capabilities-source-hidden   # fresh HTTPS/npm/JSR downloads included
+```
+
+For a host-native diagnostic build:
+
+```sh
+make native verify-native verify-native-relocated
+make capabilities-native-source-hidden
+```
+
+The separate `make probe verify-probe` checks an unmodified official engine
+without Deno. It is useful for compiler/OS diagnosis, not a substitute for the
+full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
+[Rust ABI details](docs/RUST-ABI.md), and the
+[Cosmopolitan fork audit](docs/COSMOPOLITAN-FORK.md).
+
+## Limits
+
+The current Windows artifact starts on both tested paths, then crashes before
+version output. Full execution needs startup/TLS/ABI work and a portable Tokio
+reactor. Application Control decisions have also varied by artifact; no policy
+is disabled. macOS, BSD and ARM64 are unverified. Inspector, coverage,
+interactive REPL parity, native npm addons, FFI, WebGPU, workers, WebSocket and
+`deno compile` are outside the verified scope. V8-specific error/stack behavior
+differs, and long-running stability is not established.
+[Windows findings](docs/WINDOWS.md) distinguish launch policy from runtime
+support.
+
+`make clean` prunes obsolete generated files while retaining current inputs and
+caches; `python3 scripts/clean.py` previews the changes. Development stays
+directly on `main`, as documented in [AGENTS.md](AGENTS.md).
 
 ## License
 
-This project's code is licensed under [Apache-2.0](LICENSE). Dependency
-licenses remain their respective owners' licenses; a complete distributable
-license bundle is still release work.
+This project's code is [Apache-2.0](LICENSE). Dependencies retain their
+respective licenses; a complete distributable license bundle remains release
+work.
