@@ -5,6 +5,9 @@ Official QuickJS embedder hooks, plus upstream Bellard semantic fixes:
   Array destructuring module exports.
 These fixes are backported to the checksummed 2026-06-04 release.
 
+Local embedder extension: link Node wrappers importing a synchronously evaluating
+module while retaining module-state assertions.
+
 Local official-engine correctness fixes: async named class fields and circular
 re-exports of imported bindings (both reproduce with the unmodified release).
 
@@ -273,6 +276,28 @@ re-exports of imported bindings (both reproduce with the unmodified release).
                      if (need_var_reference(s, tok)) {
                          /* Must make a reference for proper `with` semantics */
                          emit_op(s, OP_scope_get_var);
+@@ -30525,7 +30525,10 @@
+     }
+ #endif
+ 
+-    if (m->status == JS_MODULE_STATUS_LINKING ||
++    /* Node require() can link a new wrapper during synchronous evaluation.
++     * Its evaluating dependency already owns initialized import bindings. */
++    if (m->status == JS_MODULE_STATUS_EVALUATING ||
++        m->status == JS_MODULE_STATUS_LINKING ||
+         m->status == JS_MODULE_STATUS_LINKED ||
+         m->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
+         m->status == JS_MODULE_STATUS_EVALUATED)
+@@ -30546,7 +30549,8 @@
+         index = js_inner_module_linking(ctx, m1, pstack_top, index);
+         if (index < 0)
+             goto fail;
+-        assert(m1->status == JS_MODULE_STATUS_LINKING ||
++        assert(m1->status == JS_MODULE_STATUS_EVALUATING ||
++               m1->status == JS_MODULE_STATUS_LINKING ||
+                m1->status == JS_MODULE_STATUS_LINKED ||
+                m1->status == JS_MODULE_STATUS_EVALUATING_ASYNC ||
+                m1->status == JS_MODULE_STATUS_EVALUATED);
 @@ -30806,6 +30882,8 @@
          JS_ThrowTypeError(ctx, "import.meta not supported in this context");
          return JS_EXCEPTION;

@@ -257,6 +257,62 @@ static void test_module_bindings(JSContext *ctx, JSValue global)
     JS_FreeValue(ctx, module);
 }
 
+static JSModuleDef *reentrant_parent;
+static JSModuleDef *reentrant_loader(JSContext *ctx, const char *name, void *opaque)
+{
+    if (!strcmp(name, "reentrant-parent.js")) return reentrant_parent;
+    JS_ThrowReferenceError(ctx, "unknown test module");
+    return NULL;
+}
+static JSValue link_during_evaluation(JSContext *ctx, JSValueConst receiver,
+                                      int argc, JSValueConst *argv)
+{
+    check(reentrant_parent->status == JS_MODULE_STATUS_EVALUATING,
+          "parent is synchronously evaluating during require-like callback");
+    const char *source = "import {answer} from 'reentrant-parent.js';"
+                         "globalThis.reentrantAnswer=answer;";
+    JSValue child = JS_Eval(ctx, source, strlen(source), "reentrant-child.js",
+                           JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(child)) return child;
+    if (done_qjs_v82jsc_link_module(ctx, JS_VALUE_GET_PTR(child)) < 0) {
+        JS_FreeValue(ctx, child);
+        return JS_EXCEPTION;
+    }
+    return JS_EvalFunction(ctx, child);
+}
+static void test_reentrant_module_link(JSContext *ctx, JSValue global)
+{
+    JS_SetPropertyStr(ctx, global, "linkDuringEvaluation",
+        JS_NewCFunction(ctx, link_during_evaluation, "linkDuringEvaluation", 0));
+    JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), NULL, reentrant_loader, NULL);
+    const char *source = "export const answer=42; linkDuringEvaluation();";
+    JSValue parent = JS_Eval(ctx, source, strlen(source), "reentrant-parent.js",
+                            JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    check(JS_VALUE_GET_TAG(parent) == JS_TAG_MODULE, "reentrant parent compiles");
+    if (JS_VALUE_GET_TAG(parent) != JS_TAG_MODULE) { JS_FreeValue(ctx, parent); return; }
+    reentrant_parent = JS_VALUE_GET_PTR(parent);
+    JSValue result = JS_EvalFunction(ctx, parent);
+    check(!JS_IsException(result) && JS_PromiseState(ctx, result) == JS_PROMISE_FULFILLED,
+          "require-like module links and evaluates during parent evaluation");
+    JS_FreeValue(ctx, result);
+    test_boolean(ctx, "globalThis.reentrantAnswer===42", "reentrant importer reads live export");
+    JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), NULL, NULL, NULL);
+}
+static void test_native_microtasks(JSContext *ctx)
+{
+    test_boolean(ctx, "typeof queueMicrotask==='function'", "host queueMicrotask exists before bootstrap");
+    test_boolean(ctx,
+        "globalThis.microtasks=[];"
+        "Promise.resolve().then(()=>microtasks.push(1));"
+        "queueMicrotask(()=>microtasks.push(2))===undefined &&"
+        "(Promise.resolve().then(()=>microtasks.push(3)),microtasks.length===0)",
+        "queueMicrotask returns undefined and defers callbacks");
+    drain(JS_GetRuntime(ctx));
+    test_boolean(ctx, "microtasks.join(',')==='1,2,3'", "host and Promise microtasks preserve FIFO order");
+    test_boolean(ctx, "(()=>{try{queueMicrotask(42)}catch(e){return e instanceof TypeError}})()",
+                 "queueMicrotask rejects non-callable arguments");
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -281,6 +337,8 @@ int main(void)
         "&&BigInt.asIntN(width,value)===signed})})",
         "BigInt width conversion wraps negative and limb-aligned values");
     test_module_bindings(ctx, global);
+    test_reentrant_module_link(ctx, global);
+    test_native_microtasks(ctx);
     test_function_line_adjustment(ctx, -1, 2);
     test_function_line_adjustment(ctx, 200, 203);
 

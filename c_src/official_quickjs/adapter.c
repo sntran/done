@@ -533,11 +533,28 @@ static JSValue done_capture_stack(JSContext *ctx, JSValue this_val, int argc, JS
     rt->done_stack_skip = skip;
     return JS_UNDEFINED;
 }
+/* Install the host queue before Deno captures its native scheduling function.
+ * JS_EnqueueJob owns duplicates of its arguments and preserves Promise FIFO. */
+static JSValue done_microtask_job(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, 0, NULL);
+}
+static JSValue done_queue_microtask(JSContext *ctx, JSValueConst receiver,
+                                    int argc, JSValueConst *argv)
+{
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
+        return JS_ThrowTypeError(ctx, "expected a function");
+    if (JS_EnqueueJob(ctx, done_microtask_job, 1, argv) < 0)
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
 JSContext *done_qjs_JS_NewContext(JSRuntime *rt)
 {
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) return NULL;
     JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "queueMicrotask",
+        JS_NewCFunction(ctx, done_queue_microtask, "queueMicrotask", 1));
     JSValue ctor = JS_GetPropertyStr(ctx, global, "Error");
     JS_DefinePropertyValueStr(ctx, ctor, "captureStackTrace",
         JS_NewCFunction(ctx, done_capture_stack, "captureStackTrace", 2), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
