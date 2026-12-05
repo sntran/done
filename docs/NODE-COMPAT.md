@@ -68,3 +68,18 @@ lifecycle-script compatibility. The exact same CommonJS server and ESM dependenc
 run under both engines from a directory containing spaces. An independent Python
 client checks route parameters/JSON, a JSON POST with Node crypto, a streamed
 response and graceful shutdown. Evidence is in `build/node-apps/results.json`.
+
+## Known language and API gaps
+
+The selected FileHandle readFile upstream test contains `await using` declarations.
+Bellard QuickJS 2026-06-04 cannot parse that syntax. Deno's CommonJS fallback
+currently reports an uninitialized `module.exports` binding for this file; it is
+an explicit failed test, not a passing FileHandle test. The npm application
+separately exercises ordinary `fs.open`, `FileHandle.readFile`, `close` and cleanup
+without rewriting the upstream test or using Deno APIs.
+
+Other recorded gaps are assertion source-expression diagnostics, async assertion
+stack frames, V8-specific typed-array error text and cloning the `process.env`
+proxy. The crypto hash file remains a visible skip from pinned Deno's flaky-test
+configuration. These are bounded known gaps; thousands of additional upstream
+files are not qualified by the default selection.

@@ -52,6 +52,7 @@ def exercise(command, work, environment, name):
 
             request('/hello/reader', {'greeting': 'Hello, reader!', 'runtime': 'node-compatible'})
             request('/digest', {'sha256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}, {'text': 'abc'})
+            request('/file', {'text': 'file-handle-ok'}, {'text': 'file-handle-ok'})
             request('/stream', 'one\ntwo\nthree\n')
             request('/shutdown', 'bye', {})
             child.wait(timeout=10)
