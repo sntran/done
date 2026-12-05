@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify version and evaluation of the recorded runtime candidate on Windows."""
+"""Verify the recorded runtime candidate using actual Windows processes."""
 
 import argparse
 import json
@@ -12,15 +12,18 @@ import tempfile
 from bootstrap import ROOT, sha256
 
 
-def run_windows(artifact, arguments):
+def run_windows(artifact, arguments, environment=None):
     path = subprocess.check_output(['wslpath', '-w', str(artifact)], text=True).strip()
     quote = lambda text: "'" + text.replace("'", "''") + "'"
+    variables = ''.join("$s.EnvironmentVariables[" + quote(key) + "]=" + quote(value) + ";"
+                        for key, value in (environment or {}).items())
     script = (
         "$ErrorActionPreference='Stop'; try {"
         "$s=New-Object System.Diagnostics.ProcessStartInfo;"
         "$s.FileName=" + quote(path) + ";"
         "$s.Arguments=" + quote(subprocess.list2cmdline(arguments)) + ";"
         "$s.UseShellExecute=$false; $s.RedirectStandardOutput=$true; $s.RedirectStandardError=$true;"
+        + variables +
         "$p=New-Object System.Diagnostics.Process; $p.StartInfo=$s; [void]$p.Start();"
         "$o=$p.StandardOutput.ReadToEndAsync(); $e=$p.StandardError.ReadToEndAsync();"
         "$done=$p.WaitForExit(15000); if (-not $done) {$p.Kill();$p.WaitForExit()};"
@@ -36,6 +39,26 @@ def run_windows(artifact, arguments):
         report = dict(started=False, error='Windows runner returned invalid JSON', stdout=result.stdout)
     report.update(arguments=arguments, runner_returncode=result.returncode, runner_stderr=result.stderr)
     return report
+
+
+def runtime_cases(version):
+    return [
+        ('version', ['--version'], version),
+        ('evaluation', ['eval', 'console.log(6 * 7)'], '42\n'),
+        ('typescript', ['eval', 'const n: number = 42; console.log(n)'], '42\n'),
+        ('timers', ['eval', 'await new Promise(r=>setTimeout(r,10)); console.log("timer-ok")'], 'timer-ok\n'),
+        ('node_crypto', ['eval', 'import {createHash} from "node:crypto"; '
+         'console.log(createHash("sha256").update("abc").digest("hex"))'],
+         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n'),
+        ('webcrypto', ['eval', 'const b=crypto.getRandomValues(new Uint8Array(32)); '
+         'console.log(b.some(n=>n!==0) ? "random-ok" : "zero")'], 'random-ok\n'),
+        ('webassembly', ['eval', 'const b=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,'
+         '3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]); '
+         'const {instance}=await WebAssembly.instantiate(b); console.log(instance.exports.answer())'], '42\n'),
+        ('filesystem', ['eval', 'const p=Deno.makeTempFileSync(); try {'
+         'Deno.writeTextFileSync(p,"windows-file-ok"); console.log(Deno.readTextFileSync(p));'
+         '} finally {Deno.removeSync(p)}'], 'windows-file-ok\n'),
+    ]
 
 
 def main():
@@ -63,9 +86,12 @@ def main():
         copy = Path(temporary) / 'done.com'
         shutil.copy2(artifact, copy)
         runs = []
-        for arguments, expected in [(['--version'], metadata['runtime_version']['stdout']),
-                                    (['eval', 'console.log(6 * 7)'], '42\n')]:
-            run = run_windows(copy, arguments)
+        cache = subprocess.check_output(['wslpath', '-w', str(Path(temporary) / 'cache')], text=True).strip()
+        environment = dict(DENO_DIR=cache, DENO_NO_UPDATE_CHECK='1', NO_COLOR='1')
+        cases = runtime_cases(metadata['runtime_version']['stdout'])
+        for case, arguments, expected in cases:
+            run = run_windows(copy, arguments, environment)
+            run['case'] = case
             stdout = (run.get('stdout') or '').replace('\r\n', '\n')
             run['passed'] = bool(run.get('started') and not run.get('timed_out') and
                                  run['runner_returncode'] == 0 and run.get('exit') == 0 and stdout == expected)
@@ -75,7 +101,8 @@ def main():
         unchanged = sha256(artifact) == digest and sha256(copy) == digest
     report = dict(platform='windows', artifact_sha256=digest, unchanged=unchanged,
                   location='wsl-share' if options.wsl_share else 'windows-local',
-                  runs=runs, passed=unchanged and len(runs) == 2 and all(x['passed'] for x in runs))
+                  runs=runs, fresh_cache=True,
+                  passed=unchanged and len(runs) == len(cases) and all(x['passed'] for x in runs))
     name = 'windows-share-validation.json' if options.wsl_share else 'windows-validation.json'
     (work / name).write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))

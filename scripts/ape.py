@@ -127,6 +127,8 @@ def main():
     selection = ['--locked', '-p', 'deno', '--no-default-features', '--features', 'quickjs,zstd/no_asm']
     toolchain_pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
     link_inputs = [ROOT / 'scripts/ape_link.py', ROOT / 'scripts/rust_bridge.py', ROOT / 'scripts/rust_tls.py',
+                   ROOT / 'scripts/rust_tls_outline.py',
+                   ROOT / 'c_src/portable_poll.h',
                    *sorted((ROOT / 'c_src').glob('*.c'))]
     link_identity = hashlib.sha256((json.dumps(toolchain_pin, sort_keys=True) +
         ''.join(sha256(path) for path in link_inputs)).encode()).hexdigest()
@@ -141,7 +143,11 @@ def main():
             # Upstream AWS-LC only permits its portable no-assembly backend at
             # OPT_LEVEL=0. Keep that supported crypto configuration while
             # optimizing the Rust runtime and CLI. Do not bypass its guard.
-            '--config', 'profile.dev.package.aws-lc-sys.opt-level=0']
+            '--config', 'profile.dev.package.aws-lc-sys.opt-level=0',
+            # LLVM emits four-byte direct TLS instructions in this small
+            # resource helper. Keep its canonical indirect accesses rather
+            # than relocating neighboring instructions in the TLS bridge.
+            '--config', 'profile.dev.package.libsui.opt-level=0']
     plan = dict(kind='runtime-integration-experiment', engine='quickjs', target=TARGET, command=command,
                 engine_distribution='official', bootstrap='embedded-sources',
                 optimization='size' if options.optimize else 'development')

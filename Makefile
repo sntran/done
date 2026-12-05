@@ -87,6 +87,16 @@ smoke-native:
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 
+.PHONY: test-portable-poll test-portable-poll-windows test-portable-poll-asan
+test-portable-poll:
+	$(PYTHON) scripts/test_portable_poll.py
+
+test-portable-poll-windows:
+	$(PYTHON) scripts/test_portable_poll.py --windows
+
+test-portable-poll-asan:
+	$(PYTHON) scripts/test_portable_poll.py --asan
+
 clean:
 	$(PYTHON) scripts/clean.py --apply
 

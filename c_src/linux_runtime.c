@@ -1,8 +1,9 @@
-/* Backend for Rust's Linux syscall ABI. Randomness uses Cosmopolitan on
- * other OSes; reactor, watcher and process calls still require Linux.
- * Unsupported OS paths fail explicitly until portable backends are added. */
+/* Backend for Rust's Linux syscall ABI. Randomness and the poll-based reactor
+ * use Cosmopolitan on other OSes. Remaining raw syscall paths require Linux. */
+#include "portable_poll.h"
 #include <cosmo.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <signal.h>
 #include <stdint.h>
@@ -49,16 +50,54 @@ long done_rs_syscall(long number, long a, long b, long c, long d, long e, long f
 }
 
 int done_rs_epoll_create1(int flags) {
+  if (!IsLinux()) return done_poll_epoll_create1(flags);
   return kernel(291, flags, 0, 0, 0, 0, 0);
 }
 int done_rs_epoll_ctl(int epfd, int operation, int fd, void *event) {
+  if (!IsLinux()) return done_poll_epoll_ctl(epfd, operation, fd, event);
   return kernel(233, epfd, operation, fd, (long)event, 0, 0);
 }
 int done_rs_epoll_wait(int epfd, void *events, int count, int timeout) {
+  if (!IsLinux()) return done_poll_epoll_wait(epfd, events, count, timeout);
   return kernel(232, epfd, (long)events, count, timeout, 0, 0);
 }
 int done_rs_eventfd(unsigned initial, int flags) {
+  if (!IsLinux()) return done_poll_eventfd(initial, flags);
   return kernel(290, initial, flags, 0, 0, 0, 0);
+}
+
+ssize_t done_rs_read(int fd, void *buffer, size_t size) {
+  return IsLinux() ? read(fd, buffer, size) : done_poll_read(fd, buffer, size);
+}
+ssize_t done_rs_write(int fd, const void *buffer, size_t size) {
+  return IsLinux() ? write(fd, buffer, size) : done_poll_write(fd, buffer, size);
+}
+int done_rs_close(int fd) {
+  return IsLinux() ? close(fd) : done_poll_close(fd);
+}
+
+/* The pinned Windows socketpair backend handles CLOEXEC but rejects the
+ * NONBLOCK creation flag. Apply that flag through its supported fcntl path. */
+int done_rs_socketpair(int family, int type, int protocol, int pair[2]) {
+  if (IsLinux()) return socketpair(family, type, protocol, pair);
+  if (family != 0 && family != 1) { errno = EAFNOSUPPORT; return -1; }
+  int nonblock = type & 0x800;
+  int native = type & ~(0x800 | 0x80000);
+  if (type & 0x80000) native |= SOCK_CLOEXEC;
+  if (socketpair(AF_UNIX, native, protocol, pair)) return -1;
+  if (nonblock) {
+    for (int i = 0; i < 2; ++i) {
+      int flags = fcntl(pair[i], F_GETFL);
+      if (flags == -1 || fcntl(pair[i], F_SETFL, flags | O_NONBLOCK) == -1) {
+        int error = errno;
+        close(pair[0]);
+        close(pair[1]);
+        errno = error;
+        return -1;
+      }
+    }
+  }
+  return 0;
 }
 int done_rs_inotify_init1(int flags) {
   return kernel(294, flags, 0, 0, 0, 0, 0);

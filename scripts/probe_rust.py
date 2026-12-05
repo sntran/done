@@ -41,7 +41,9 @@ def main():
     # Separate these tiny diagnostic builds by all linker inputs, not just rustc.
     identity = hashlib.sha256((config.read_text() + str(options.optimize) + ''.join(sha256(ROOT / path) for path in
         ['scripts/ape_link.py', 'scripts/rust_bridge.py', 'c_src/rust_abi.c',
-         'c_src/linux_runtime.c', 'c_src/ape_exec.c', 'scripts/rust_tls.py'])).encode()).hexdigest()[:16]
+         'c_src/linux_runtime.c', 'c_src/ape_exec.c', 'scripts/rust_tls.py',
+         'scripts/rust_tls_outline.py', 'c_src/portable_poll.c',
+         'c_src/portable_poll.h'])).encode()).hexdigest()[:16]
     target = work / 'target' / identity
     environment = compiler_environment(build_environment(os.environ))
     environment['DONE_COM_LINK_CONFIG'] = str(config)

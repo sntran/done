@@ -26,7 +26,8 @@ fixture:
     mov %fs:0, %rax
     mov %fs:local@tpoff, %rax
     cmpb $1, %fs:0x18(%rcx)
-    lock incl %fs:(%rcx)
+    lock incl %fs:0x18(%rcx)
+    andq $0, %fs:local@tpoff
     mov $0x64807918, %eax
     ret
 .section .tdata,"awT",@progbits
@@ -42,11 +43,12 @@ local: .quad 42
             member = self.fixture(Path(temporary))
             before = member.read_bytes()
             accesses = rust_tls.inspect(member, shutil.which('objdump'))[member.name]
-            self.assertEqual(len(accesses), 3)
+            self.assertEqual(len(accesses), 4)
+            self.assertEqual(len(accesses[-1]['bytes']), 10)
             rust_tls.rewrite_member(member, accesses)
             after = member.read_bytes()
-            differences = [(a, b) for a, b in zip(before, after) if a != b]
-            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+            self.assertGreater(len(after), len(before))
+            self.assertEqual(rust_tls.inspect(member, shutil.which('objdump')), {})
             self.assertIn(b'\x64\x48\x8b\x04\x25\0\0\0\0', after)
             self.assertIn(b'\xb8\x18\x79\x80\x64', after)
 
@@ -66,8 +68,10 @@ local: .quad 42
             native_after = subprocess.check_output(['ar', 'p', str(translated), native.name])
             self.assertEqual(native_after, native.read_bytes())
             rust_after = subprocess.check_output(['ar', 'p', str(translated), member.name])
-            differences = [(a, b) for a, b in zip(member.read_bytes(), rust_after) if a != b]
-            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+            self.assertGreater(len(rust_after), member.stat().st_size)
+            checked = root / 'checked.rcgu.o'
+            checked.write_bytes(rust_after)
+            self.assertEqual(rust_tls.inspect(checked, shutil.which('objdump')), {})
             self.assertEqual(translated, rust_bridge.rewrite(
                 archive, root / 'cache', shutil.which('ar'), shutil.which('objcopy')))
 
@@ -84,14 +88,16 @@ local: .quad 42
             gnu = rust_tls.inspect(archive, shutil.which('objdump'))
             actual = rust_tls.inspect(archive, llvm)
             self.assertEqual(actual, gnu)
-            self.assertEqual(len(actual[member.name]), 3)
+            self.assertEqual(len(actual[member.name]), 4)
             before = archive.read_bytes()
             translated = rust_bridge.rewrite(archive, root / 'cache', shutil.which('ar'),
                                              shutil.which('objcopy'), llvm)
             self.assertEqual(archive.read_bytes(), before)
             after = subprocess.check_output(['ar', 'p', str(translated), member.name])
-            self.assertEqual([(a, b) for a, b in zip(member.read_bytes(), after) if a != b],
-                             [(0x64, 0x65)] * 3)
+            self.assertGreater(len(after), member.stat().st_size)
+            checked = root / 'checked.rcgu.o'
+            checked.write_bytes(after)
+            self.assertEqual(rust_tls.inspect(checked, llvm), {})
 
     def test_rejects_changed_instruction_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -113,8 +119,8 @@ local: .quad 42
             member.write_bytes(data)
             accesses = rust_tls.inspect(member, shutil.which('objdump'))[member.name]
             rust_tls.rewrite_member(member, accesses)
-            differences = [(a, b) for a, b in zip(data, member.read_bytes()) if a != b]
-            self.assertEqual(differences, [(0x64, 0x65)] * 3)
+            self.assertGreater(member.stat().st_size, len(data))
+            self.assertEqual(rust_tls.inspect(member, shutil.which('objdump')), {})
 
     def test_rejects_incompatible_object_and_truncated_section_table(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -122,14 +128,14 @@ local: .quad 42
             original = member.read_bytes()
             for offset, value, message in [(16, 2, 'relocatable object'),
                                            (18, 183, 'relocatable object'),
-                                           (62, 0xfffe, 'table index')]:
+                                           (62, 0xfffe, 'table')]:
                 data = bytearray(original)
                 struct.pack_into('<H', data, offset, value)
                 member.write_bytes(data)
                 with self.assertRaisesRegex(ValueError, message):
                     rust_tls.rewrite_member(member, [])
             member.write_bytes(original[:-64])
-            with self.assertRaisesRegex(ValueError, 'table exceeds'):
+            with self.assertRaisesRegex(ValueError, 'table.*exceeds'):
                 rust_tls.rewrite_member(member, [])
 
 

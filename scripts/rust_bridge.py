@@ -11,6 +11,7 @@ from bootstrap import ROOT, sha256
 from rust_tls import inspect as inspect_tls, rewrite_member as rewrite_tls_member
 
 SYMBOLS = (
+    'read', 'write', 'close', 'socketpair',
     'sigaction', 'sigemptyset', 'sigfillset', 'sigaddset', 'sigdelset',
     'sigismember', 'sigprocmask', 'pthread_sigmask', 'sigpending', 'sigsuspend',
     'pthread_attr_init', 'pthread_attr_destroy', 'pthread_attr_setstacksize',
@@ -32,7 +33,8 @@ def rewrite(path, cache, ar, objcopy, objdump=None, decoder_sha=None):
     decoder_sha = decoder_sha or sha256(objdump)
     identity = hashlib.sha256((sha256(path) + '\n' + '\n'.join(SYMBOLS) +
                                '\n' + decoder_sha + '\n' + sha256(Path(__file__)) + '\n' +
-                               sha256(ROOT / 'scripts/rust_tls.py')).encode()).hexdigest()
+                               sha256(ROOT / 'scripts/rust_tls.py') + '\n' +
+                               sha256(ROOT / 'scripts/rust_tls_outline.py')).encode()).hexdigest()
     destination = cache / identity / path.name
     if destination.exists():
         return destination
@@ -103,7 +105,8 @@ def rewrite(path, cache, ar, objcopy, objdump=None, decoder_sha=None):
 def prepare(arguments, toolchain, work, environment, objdump=None):
     """Build the bridge and substitute checked copies of Rust linker inputs."""
     work.mkdir(parents=True, exist_ok=True)
-    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c', ROOT / 'c_src/ape_exec.c']
+    sources = [ROOT / 'c_src/rust_abi.c', ROOT / 'c_src/linux_runtime.c',
+               ROOT / 'c_src/portable_poll.c', ROOT / 'c_src/ape_exec.c']
     bridges = []
     for source in sources:
         bridge = work / (source.stem + '.o')
@@ -125,10 +128,11 @@ def prepare(arguments, toolchain, work, environment, objdump=None):
                                 translated=str(replacement), translated_sha256=sha256(replacement)))
         else:
             output.append(argument)
-    report = dict(sources={str(p.relative_to(ROOT)): sha256(p) for p in sources},
+    report = dict(sources={str(p.relative_to(ROOT)): sha256(p)
+                          for p in [*sources, ROOT / 'c_src/portable_poll.h']},
                   symbols=list(SYMBOLS), inputs=records,
                   tls_decoder=dict(path=str(objdump), sha256=decoder_sha),
-                  tls='decoded Rust direct FS memory operations use GS; '
-                      'indirect thread-pointer loads use Cosmopolitan fixupobj')
+                  tls='decoded Rust direct TLS operations use outlined indirect accesses; '
+                      'canonical thread-pointer loads use Cosmopolitan TLS morphing')
     (work / 'bridge.json').write_text(json.dumps(report, indent=2) + '\n')
     return [*output, *bridges]
