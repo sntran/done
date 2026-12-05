@@ -1,0 +1,20 @@
+--- a/cli/worker.rs
++++ b/cli/worker.rs
+@@ -147,7 +147,7 @@
+ 
+     // Like Node.js, allow activating the inspector on an already running
+     // process by sending it SIGUSR1.
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(feature = "quickjs")))]
+     self.spawn_sigusr1_inspector_listener();
+ 
+     let mut result = self
+@@ -181,7 +181,7 @@
+   /// the signal is received, mirroring Node.js behavior. Listening starts
+   /// after a short grace period so that short-lived programs don't pay the
+   /// cost of installing a process-wide signal handler.
+-  #[cfg(unix)]
++  #[cfg(all(unix, not(feature = "quickjs")))]
+   fn spawn_sigusr1_inspector_listener(&mut self) {
+     use deno_runtime::deno_inspector_server::activate_default_inspector_server;
+ 

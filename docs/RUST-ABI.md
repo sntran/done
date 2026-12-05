@@ -115,3 +115,27 @@ that wider APE-launching behavior is not established by the self-spawn check.
 These diagnostics alone do not establish complete signal or Deno conformance.
 The separate Deno APE passes its Linux smoke suite. Concurrent handler replacement,
 context inspection/modification and cross-OS callbacks are not established.
+
+## Node compatibility boundaries
+
+Rust's Linux standard library declares `__xpg_strerror_r` with an integer POSIX
+result, while Cosmopolitan exports a pointer-returning variant under that name.
+The Rust-only adapter calls Cosmopolitan's integer-returning `strerror_r` to avoid
+interpreting stack addresses as errors and panicking while formatting errors.
+
+The socket bridge translates Windows socket errors, IPv6 families, common
+socket options and send/receive flags at Rust call sites. Linux passes through;
+native C libraries keep their original ABI. Unsupported Windows socket options
+fail explicitly. DNS address-info structures, ancillary messages and the wider
+socket API are not established by this bounded TCP bridge.
+
+Rust's private futex waits/wakes on Windows use Cosmopolitan's futex backend.
+Supported operations are WAIT, WAKE and full-mask WAIT_BITSET, with relative
+WAIT deadlines converted to absolute monotonic time and errors translated back
+to Linux numbers. Other operations and shared futexes remain unsupported.
+The Rust diagnostic includes actual contention and a condition-variable timeout.
+
+QuickJS builds no longer install the delayed SIGUSR1 inspector listener: the
+V8 inspector is outside their supported scope, and the automatic listener
+previously panicked on Windows after 500 milliseconds. Explicit signal APIs
+retain the separate limitations above.

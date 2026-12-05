@@ -1,0 +1,18 @@
+--- a/src/quickjs/module.rs
++++ b/src/quickjs/module.rs
+@@ -3209,6 +3209,15 @@
+     if !visited.insert(handle_key(m)) {
+       continue;
+     }
++    // An already linked dependency owns its resolved requests. Calling the
++    // new root's resolver on those requests uses the wrong resolution scope
++    // (notably when Node wraps an evaluated ESM for require()).
++    if with_module_state(m, |state| {
++      !matches!(state.status, ModuleStatus::Uninstantiated | ModuleStatus::Instantiating)
++    }).unwrap_or(false) {
++      continue;
++    }
++
+     let Some((base, specs, attrs, src_imports, deferred_imports)) =
+       with_module_state(m, |st| {
+         (

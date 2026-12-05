@@ -47,6 +47,17 @@ def runtime_cases(version):
         ('evaluation', ['eval', 'console.log(6 * 7)'], '42\n'),
         ('typescript', ['eval', 'const n: number = 42; console.log(n)'], '42\n'),
         ('timers', ['eval', 'await new Promise(r=>setTimeout(r,10)); console.log("timer-ok")'], 'timer-ok\n'),
+        ('long_timer', ['eval', 'await new Promise(r=>setTimeout(r,800)); console.log("long-timer-ok")'], 'long-timer-ok\n'),
+        ('node_filesystem', ['eval', 'import fs from "node:fs/promises"; import os from "node:os"; '
+         'import path from "node:path"; const d=await fs.mkdtemp(path.join(os.tmpdir(),"done-node-")); '
+         'try {await fs.writeFile(path.join(d,"a"),"node-file-ok"); '
+         'console.log(await fs.readFile(path.join(d,"a"),"utf8"));} '
+         'finally {await fs.rm(d,{recursive:true});}'], 'node-file-ok\n'),
+        ('node_http', ['eval', 'import http from "node:http"; '
+         'const s=http.createServer((q,r)=>r.end("node-http-ok")); '
+         's.listen(0,"127.0.0.1",()=>{http.get("http://127.0.0.1:"+s.address().port,r=>{'
+         'let b="";r.on("data",c=>b+=c);r.on("end",()=>{console.log(b);s.close();});'
+         '}).on("error",e=>{console.error(e);s.close();process.exitCode=1;});});'], 'node-http-ok\n'),
         ('node_crypto', ['eval', 'import {createHash} from "node:crypto"; '
          'console.log(createHash("sha256").update("abc").digest("hex"))'],
          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n'),
