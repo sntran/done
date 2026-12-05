@@ -34,7 +34,10 @@ not drain its epoll eventfd.
 
 Ordinary descriptors use level readiness even when edge notifications are
 requested, allowing extra readiness reports. This is a bounded reactor
-fallback, not complete Linux epoll emulation. Descriptor aliases, exclusive
+fallback, not complete Linux epoll emulation. Poll-descriptor fcntl aliases
+share the same reference-counted instance, as required by Mio registry clones.
+Closing one alias leaves the others usable, including during an active wait.
+Counter aliases, arbitrary watched-file alias semantics, exclusive
 registrations, wake locks and async-signal-safe virtual-counter writes are
 unsupported. The fork's Windows poll backend supports dynamic socket sets
 and batches file/pipe sets larger than 63; its larger-set polling costs and

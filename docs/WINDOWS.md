@@ -1,5 +1,33 @@
 # Windows launch and runtime status
 
+## Current verified full artifact
+
+Verified on 2026-12-05. The full dOne executable is **87,439,996 bytes
+(83.39 MiB)**, SHA-256:
+
+```text
+2b6063b08ca926fa73bb79c99228772cd3f556361323a4e8979597669a4a6c0f
+```
+
+Byte-identical copies pass **10/10 basic runtime checks** on actual Windows
+from both native temporary storage and the WSL share. The same executable
+passes 17 Linux runtime checks, relocated/source-hidden checks and 15
+source-hidden practical workloads. Windows acceptance covers startup and
+evaluation, TypeScript, timers, Node crypto, Web Crypto, WebAssembly, and
+synchronous/asynchronous filesystem and crypto operations. An independent
+Windows CI runner also passes these cases on its own Linux-built artifact.
+
+Application Control permits this measured hash on both local launch paths.
+No security policy, certificate store, Defender setting or executable handler
+was changed. Earlier hashes were blocked, so these successful launches are
+not a general signing/trust exception. Wider Windows API coverage remains
+incomplete; see the scope below.
+
+```powershell
+.\done.com --version
+.\done.com eval 'console.log(6 * 7)'
+```
+
 ## Official-engine crash correction
 
 Verified on 2026-12-04/05. The earlier full artifact
@@ -24,38 +52,32 @@ nonblocking creation flag. The Rust adapter now applies that flag with fcntl
 after creation. The [portable reactor](../c_src/portable_poll.c) supplies the
 Linux-target Mio epoll/eventfd boundary on Windows through poll and pipes.
 Its event-counter generations handle Mio's undrained waker, and event delivery
-rotates to prevent starvation when the result buffer is small.
+rotates to prevent starvation when the result buffer is small. Tokio also
+clones Mio's registry through fcntl: poll aliases now share one reference-counted
+instance, including when the original descriptor closes during a wait.
 
-The actual C reactor/socket boundary passes **118 checks on Windows and Linux
+The actual C reactor/socket boundary passes **144 checks on Windows and Linux
 using identical bytes**, including counter overflow, thread wakeups, close
 races, nonblocking socket pairs and fair delivery. The portable reactor alone
-passes 108 checks under host AddressSanitizer, UBSan and leak detection. These
+passes 127 checks under host AddressSanitizer, UBSan and leak detection. These
 checks do not establish complete Deno runtime support.
 
-## Current full artifact and launch policy
+## Reproduction and evidence
 
-The latest local full artifact is **87,439,996 bytes**, SHA-256:
-
-```text
-cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b
-```
-
-It passes all 17 Linux runtime checks, the relocated/source-hidden checks and
-15 source-hidden practical workloads. On this Windows host, byte-identical
-copies are **blocked before process creation** from both native temporary
-storage and the WSL share. Code Integrity event 3033 records `RequestedPolicy=2`,
-`ValidatedPolicy=1` and status `0xC0E90002`; correlated event 3089 reports
-zero signatures. This is a launch-policy rejection, not evidence of another
-runtime crash. No policy, certificate store, Defender setting or executable
-handler was changed. Decisions have varied by artifact, so an earlier allowed
-hash cannot qualify newer bytes.
+The previous hash
+`cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b`
+was blocked before process creation on both local paths. Code Integrity event
+3033 recorded `RequestedPolicy=2`, `ValidatedPolicy=1` and status
+`0xC0E90002`; event 3089 reported zero signatures. The current successful hash
+is different because the required Mio alias support changed its code.
+Launch-policy rejection and runtime failure are distinct measurements.
 
 The [cross-platform workflow](../.github/workflows/runtime.yml) builds and
 qualifies the full artifact on Linux, uploads those exact bytes, and runs
 Windows version/evaluation, TypeScript, timers, Node crypto, Web Crypto,
-WebAssembly and filesystem cases. It verifies the SHA-256 before and after
-execution and records each process result. Its independent Windows result must
-be checked before claiming full-runtime acceptance. The native PowerShell
+WebAssembly and sync/async filesystem and crypto cases. It verifies the SHA-256 before and after
+execution and records each process result. Linux smoke failures remain visible
+even when a diagnostic Windows candidate is tested independently. The native PowerShell
 verifier is [verify_windows.ps1](../scripts/verify_windows.ps1); local WSL checks
 use [verify_windows.py](../scripts/verify_windows.py).
 
@@ -79,8 +101,8 @@ engine assertions enabled. It contains no Deno runtime.
 ## Remaining platform scope
 
 The reactor fallback can report extra level readiness for ordinary descriptors.
-Descriptor aliases, exclusive registrations, wake locks and async-signal-safe
-virtual-counter writes are unsupported. Unix signal callbacks, remaining raw
+Counter aliases, arbitrary watched-file alias semantics, exclusive registrations,
+wake locks and async-signal-safe virtual-counter writes are unsupported. Unix signal callbacks, remaining raw
 Linux syscalls (including contended Rust futex paths), inotify/process paths,
 platform constants, errno translation and Linux-target OS/path reporting still
 need separate Windows work. The fork already provides many portable C

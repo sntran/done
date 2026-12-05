@@ -156,9 +156,9 @@ sizes.
 Linux x86_64 is the full runtime bring-up target. The approximately 0.96 MiB
 unmodified-engine APE probe passes on both Linux and Windows, with identical
 bytes, but contains no Deno APIs or CLI. The full Windows direct-TLS fault is
-corrected, and the portable reactor/socket boundary passes actual Windows
-checks. The latest local full artifact is blocked by Application Control;
-full-runtime Windows CI and the remaining syscall/signal ABI paths have their
-own acceptance boundaries. macOS, BSD, ARM64 and V8 are not verified. See
+corrected. Ten basic full-runtime checks pass on native and WSL-share paths
+with identical Linux/Windows bytes; the portable reactor/socket boundary
+passes 144 checks. Wider Windows network, process, syscall and signal behavior
+has its own acceptance boundary. macOS, BSD, ARM64 and V8 are not verified. See
 [Windows findings](WINDOWS.md) for launch policy versus runtime initialization,
 and [Rust ABI details](RUST-ABI.md) for portability boundaries.

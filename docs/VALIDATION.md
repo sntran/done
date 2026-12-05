@@ -9,7 +9,7 @@ retired.
 
 | Check                                                           | Result                                                                   |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Build, source restoration, launcher and mixed-archive contracts | 47 pass                                                                  |
+| Build, source restoration, launcher and mixed-archive contracts | 49 pass                                                                  |
 | Official C adapter, AddressSanitizer with leak detection        | 46 pass                                                                  |
 | Focused Rust lifetime/ownership cases                           | 18 pass: 7 isolate, 2 context, 9 WASM                                    |
 | Rust ABI/TLS diagnostics on Linux                               | 18 optimized and 18 unoptimized pass                                     |
@@ -20,9 +20,10 @@ retired.
 | Relocated APE, all upstream sources hidden                      | 17/17 pass                                                               |
 | APE practical workloads, sources hidden and fresh cache         | 15/15 pass                                                               |
 | Actual linked AWS-LC 0.40.0 and 0.46.0 archives                 | Four entropy success/failure checks pass                                 |
+| Repeated default build                                          | Zero new links; identical SHA-256; entropy and 17+17 checks pass         |
 | Official engine-only probe                                      | Evaluation, exceptions and cyclic GC pass on Linux and Windows           |
-| Portable reactor/socket boundary                               | 118 checks pass on Windows and Linux; 108 reactor checks under sanitizers |
-| Full local APE on Windows                                       | Application Control blocks latest hash before process creation         |
+| Portable reactor/socket boundary                               | 144 checks pass on Windows and Linux; 127 reactor checks under sanitizers |
+| Full local APE on Windows                                       | 10/10 pass on native storage and WSL share, identical Linux/Windows bytes         |
 
 The runtime suite checks scripts, relative modules and arguments, promises and
 timers, permitted/denied file, environment, network and process access, HTTP,
@@ -36,7 +37,7 @@ npm/JSR imports, signals, filesystem watching and a separate HTTP client.
 `dist/done.com`: **87,439,996 bytes (83.39 MiB)**.
 
 ```text
-cbbe318a3b29a066603f28cd054a141c569f82836accf400b755b6db3872838b
+2b6063b08ca926fa73bb79c99228772cd3f556361323a4e8979597669a4a6c0f
 ```
 
 The retired unoptimized NG artifact was 253,106,812 bytes (241.38 MiB). This
@@ -60,8 +61,10 @@ python3 scripts/run.py run examples/hello.ts reader
 checks, then runs the relocated/source-hidden suite. Link fingerprints include
 the TLS decoder/outliner and portable C source/header inputs. Changed prepared
 sources are restored; unchanged files retain their timestamps/inodes so Cargo
-can reuse its outputs. Earlier cache validation applies to the earlier hash;
-this artifact was relinked after its bridge inputs changed.
+can reuse its outputs. A repeated default build performed zero new links,
+retested the actual crypto libraries and reproduced this exact artifact hash.
+A behavioral failure no longer discards a valid binary/library identity; a
+cached retry still reruns all entropy and runtime checks.
 
 ## Source independence and provenance
 
@@ -104,14 +107,16 @@ their JS-owning payloads now release before runtime destruction. Long-running
 memory/stability behavior and a full dependency license bundle remain release
 work. Assertions were not disabled to make teardown pass.
 
-The Windows direct-TLS crash is corrected: the first corrected candidate
-reached Tokio, exposing a nonblocking socketpair issue now covered by actual
-Windows boundary tests. The latest local full artifact is blocked before
-startup by Application Control on both tested paths. An independent workflow
-qualifies its Linux-built artifact on Windows; its result and hash are a
-separate acceptance record. Wider Windows raw syscalls, signal callbacks and
-ABI behavior remain incomplete. No security policy was changed. macOS, BSD
-and ARM64 are unverified; V8 is deferred. See [Windows findings](WINDOWS.md).
+The Windows direct-TLS crash and subsequent Tokio startup failures are fixed.
+Ten basic full-runtime cases pass from both native storage and the WSL share,
+using this exact Linux-verified artifact. They cover startup/evaluation,
+TypeScript, timers, Node/Web Crypto, WebAssembly and sync/async filesystem
+operations. Independent Windows CI also passes these cases on its separately
+built artifact. This is bounded Windows acceptance: wider network/process
+APIs, Unix signal callbacks, raw syscalls, constants/errno translation and
+Linux-target OS/path reporting remain incomplete. No security policy was
+changed. macOS, BSD and ARM64 are unverified; V8 is deferred. See
+[Windows findings](WINDOWS.md).
 
 The [earlier NG validation](VALIDATION-QUICKJS-NG.md) is historical evidence and
 must not be used to qualify current binaries.

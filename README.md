@@ -93,12 +93,12 @@ full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
 
 ## Limits
 
-The Windows direct-TLS crash is corrected, with a portable reactor and
-nonblocking socket-pair adapter. The latest local full artifact is blocked
-before startup by Application Control; independent full-runtime Windows CI
-tests identical Linux/Windows bytes. The C boundary passes 118 checks on
-both platforms. Remaining Windows syscall, signal and ABI support is incomplete.
-No security policy is disabled. macOS, BSD and ARM64 are unverified. Inspector, coverage,
+Windows x86_64 passes 10 basic runtime checks from native storage and the WSL
+share using the same bytes verified on Linux. These cover startup, TypeScript,
+timers, crypto, WebAssembly and sync/async filesystem operations. The C
+reactor/socket boundary passes 144 Windows/Linux checks. Wider Windows
+syscall, signal, network and process ABI coverage remains incomplete. No
+security policy was changed. macOS, BSD and ARM64 are unverified. Inspector, coverage,
 interactive REPL parity, native npm addons, FFI, WebGPU, workers, WebSocket and
 `deno compile` are outside the verified scope. V8-specific error/stack behavior
 differs, and long-running stability is not established.

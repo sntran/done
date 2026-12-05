@@ -56,10 +56,10 @@ permission flags when you need Deno's permission boundary.
 
 ## Still outside the verified scope
 
-The original Windows direct-TLS crash is corrected. The latest full artifact
-is blocked by Application Control on the local Windows host; the independent
-Windows CI result must qualify its own exact artifact. Reactor/socket boundary
-checks pass, but wider Windows runtime support remains incomplete. macOS, BSD
+Windows passes 10 basic full-runtime checks on native and WSL-share paths:
+version/evaluation, TypeScript, timers, Node/Web Crypto, WebAssembly and
+sync/async filesystem operations. Wider Windows network, process, signal and
+syscall behavior remains outside acceptance. macOS, BSD
 and ARM64 are not verified. V8 is deferred. Native npm addons, FFI, WebGPU, the
 interactive REPL, workers, WebSocket, `deno compile`, self-upgrade, long-running
 stability and a complete dependency license bundle remain release or acceptance
