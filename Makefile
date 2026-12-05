@@ -102,3 +102,7 @@ clean:
 
 run:
 	$(PYTHON) scripts/run.py $(ARGS)
+
+.PHONY: node-compat
+node-compat:
+	$(PYTHON) scripts/node_compat.py

@@ -1,0 +1,50 @@
+# Node.js compatibility
+
+Node.js compatibility is dOne's primary acceptance target. Deno-specific APIs
+are secondary. dOne currently retains Deno's command-line syntax and permissions;
+Node-style command-line compatibility is separate work.
+
+## Upstream test baseline
+
+The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned
+`tests/node_compat/runner/suite` submodule. The suite and matching official Linux
+Node executable are downloaded from pinned, SHA-256-verified archives. Test
+bodies and assertions are not rewritten. The Deno archive provides its upstream
+runner configuration, including environment variables and explicit exclusions.
+Pins and the deliberately bounded selection are in
+[the configuration](../tests/node_compat.json).
+
+```sh
+make node-compat
+python3 scripts/node_compat.py --discover
+python3 scripts/node_compat.py --filter test-next-tick
+python3 scripts/node_compat.py --filter test-fs-promises --limit 30
+```
+
+Each selected file runs separately under the matching Node release and the
+recorded official Bellard QuickJS dOne artifact. Linux uses the explicit APE
+loader. The runner records commands, environment, exit status, output logs,
+timeouts, per-test source hashes and executable hashes before/after execution.
+Both runtimes must pass a file's own assertions for it to count as a comparable
+pass; Node TAP and Deno test-report formatting are not compared byte-for-byte.
+The dOne side uses Deno's upstream `run -A --quiet --unsafe-proto` integration
+(or `test --no-check` for files using `node:test`).
+
+The report is `build/node-compat/results.json`. A skip or timeout never counts
+as a pass. Unsupported engine flags are explicit skips, and tests excluded by
+Deno remain visible. The complete inventory is included in the report;
+`--filter` searches it, and `--all` selects runnable files outside the baseline.
+Stress, abort and internet tests require `--allow-stress`. Tests receive full
+runtime permissions: run expanded selections only in a suitable test environment.
+
+The initial Linux measurement selected 58 files from 5,482 runnable upstream
+files: dOne passed 49, failed 8 and skipped 1. Filesystem failures included actual
+Rust panics. These initial results describe artifact
+`2b6063b08ca926fa73bb79c99228772cd3f556361323a4e8979597669a4a6c0f`,
+not a full Node compatibility percentage. Updated measurements and fixes will
+retain the same selection so improvements remain comparable.
+
+This runner currently measures Linux x86_64. Windows runtime and ABI checks are
+separate evidence; Linux Node-test passes do not establish Windows parity.
+Native addons, V8 internals and complete Node CLI compatibility remain outside
+this bounded baseline.

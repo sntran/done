@@ -1,0 +1,85 @@
+"""The compatibility harness must distinguish actual passes, skips and failures."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import node_compat as runner
+
+
+class NodeCompatibilityHarnessTests(unittest.TestCase):
+    def test_jsonc_preserves_urls_and_comment_tokens_in_strings(self):
+        self.assertEqual(runner.parse_jsonc('''{
+          // Test URLs must not lose their double slash.
+          "url": "https://example.com/a,}", /* block */
+          "quoted": "/* no comment */", "array": [1,2,],
+        }'''), {'url': 'https://example.com/a,}', 'quoted': '/* no comment */', 'array': [1, 2]})
+
+    def test_skip_is_never_a_pass_even_when_exit_is_zero(self):
+        self.assertEqual(runner.status(0, '1..0 # Skipped: no crypto\n', ''), 'skip')
+        self.assertEqual(runner.status(0, 'ok 1 # SKIP platform\n', ''), 'skip')
+        self.assertEqual(runner.status(0, 'ok 1\n', ''), 'pass')
+        self.assertEqual(runner.status(1, 'ok 1\n', ''), 'fail')
+        self.assertEqual(runner.status(0, '', '', timed_out=True), 'timeout')
+
+    def test_multiple_flag_lines_and_quoted_environment(self):
+        result = runner.metadata('// Flags: --expose-gc\n// Flags: --no-warnings\n'
+                                 '// Env: MESSAGE="two words" ANSWER=42\nrequire("node:test");')
+        self.assertEqual(result['flags'], ['--expose-gc', '--no-warnings'])
+        self.assertEqual(result['env'], {'MESSAGE': 'two words', 'ANSWER': '42'})
+        self.assertTrue(result['uses_node_test'])
+        self.assertEqual(runner.deno_flags(result['flags']),
+                         (['--no-warnings'], [], ['--expose-gc']))
+        with self.assertRaisesRegex(ValueError, 'Invalid upstream Env'):
+            runner.metadata('// Env: INVALID')
+
+    def test_inventory_filters_never_silently_select_zero_tests(self):
+        inventory = [dict(test='parallel/test-a.js', support_directory=False),
+                     dict(test='parallel/test-b.js', support_directory=False),
+                     dict(test='fixtures/test-fixture.js', support_directory=True)]
+        config = {'tests': {'parallel/test-a.js': 'core'}}
+        self.assertEqual([r['test'] for r in runner.select_tests(inventory, config)],
+                         ['parallel/test-a.js'])
+        self.assertEqual([r['test'] for r in runner.select_tests(inventory, config, ['test-b'])],
+                         ['parallel/test-b.js'])
+        with self.assertRaisesRegex(ValueError, 'No upstream tests selected'):
+            runner.select_tests(inventory, config, ['missing'])
+        with self.assertRaisesRegex(ValueError, 'missing upstream tests'):
+            runner.select_tests(inventory, {'tests': {'missing.js': 'core'}})
+
+    def test_real_subprocess_exit_and_timeout_are_recorded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            result = runner.execute([sys.executable, '-c',
+                                     'import sys; print("evidence"); sys.exit(7)'],
+                                    {}, directory, 2, directory, 'failure')
+            self.assertEqual(result['status'], 'fail')
+            self.assertEqual(result['returncode'], 7)
+            self.assertEqual(result['stdout'], 'evidence\n')
+            self.assertEqual(result['stdout_sha256'], runner.sha256(directory / 'failure.stdout'))
+            result = runner.execute([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                    {}, directory, 0.05, directory, 'timeout')
+            self.assertEqual(result['status'], 'timeout')
+            self.assertTrue(result['timed_out'])
+
+    def test_official_artifact_mutation_and_retired_engine_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'dist').mkdir()
+            artifact = root / 'dist/done.com'
+            artifact.write_bytes(b'MZqFpDverified')
+            manifest = root / 'dist/manifest.json'
+            manifest.write_text(json.dumps({'engine_distribution': 'official', 'engine': 'quickjs',
+                                            'sha256': 'wrong'}))
+            with patch.object(runner, 'ROOT', root):
+                with self.assertRaisesRegex(ValueError, 'differs from its recorded manifest'):
+                    runner.runtime_identity()
+                manifest.write_text(json.dumps({'engine_distribution': 'quickjs-ng', 'engine': 'quickjs'}))
+                with self.assertRaisesRegex(ValueError, 'official Bellard'):
+                    runner.runtime_identity()
