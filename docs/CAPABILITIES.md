@@ -1,8 +1,8 @@
 # What dOne can run today
 
-Verified on Linux x86_64 under WSL2 on 2026-12-04 using the actual official
+Verified on Linux x86_64 under WSL2 on 2026-12-05 using the actual official
 QuickJS `dist/done.com` APE, SHA-256
-`f3ff97baa21cac854fb389ab3986bb86648f0cf2256e671da39925db3383fb8b`. All three
+`1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50`. All three
 upstream source trees were hidden, the bytecode cache was disabled, and registry
 checks used a fresh Deno cache. The launcher selects the Linux APE interpreter;
 commands and the `Deno` namespace retain upstream names.
@@ -56,9 +56,9 @@ permission flags when you need Deno's permission boundary.
 
 ## Still outside the verified scope
 
-Windows passes 10 basic full-runtime checks on native and WSL-share paths:
-version/evaluation, TypeScript, timers, Node/Web Crypto, WebAssembly and
-sync/async filesystem operations. Wider Windows network, process, signal and
+Windows passes 13 basic full-runtime checks on native and WSL-share paths:
+version/evaluation, TypeScript, short/long timers, Node filesystem and HTTP,
+Node/Web Crypto, WebAssembly and sync/async filesystem operations. Wider Windows network, process, signal and
 syscall behavior remains outside acceptance. macOS, BSD
 and ARM64 are not verified. V8 is deferred. Native npm addons, FFI, WebGPU, the
 interactive REPL, workers, WebSocket, `deno compile`, self-upgrade, long-running
@@ -69,3 +69,12 @@ The 17-case runtime suite and source-hidden copy both pass. Fifteen practical
 checks, including a real rejected TypeScript assignment, are recorded with
 commands and outputs in `build/source-hidden-capabilities.json`. Build identity
 and broader limits are in [validation](VALIDATION.md).
+
+## Node application acceptance
+
+The unchanged CommonJS/ESM Express 5.3.0 application passes under pinned Node
+and dOne with a locked npm dependency tree. Five independent HTTP requests check
+JSON routes, JSON POST/crypto, ordinary FileHandle read/close, streamed output
+and graceful shutdown. The bounded upstream Node suite has 52 passing files,
+five explicit failures and one skip; its regression gate passes. See
+[Node compatibility](NODE-COMPAT.md) for the exact scope and known gaps.

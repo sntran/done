@@ -1,70 +1,74 @@
 # Validation: official QuickJS dOne
 
-Verified on 2026-12-04 on Debian Linux x86_64 under WSL2. These results apply to
-the exact artifacts below. The runtime uses official Bellard QuickJS with
-[tracked embedder/correctness patches](OFFICIAL-QUICKJS.md); QuickJS-ng is
-retired.
+Verified on 2026-12-05. Results are bound to executable hashes. The runtime
+uses official Bellard QuickJS with [tracked patches](OFFICIAL-QUICKJS.md);
+QuickJS-ng is retired.
 
-## Results
+## Current Node milestone
 
-| Check                                                           | Result                                                                   |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Build, source restoration, launcher and mixed-archive contracts | 49 pass                                                                  |
-| Official C adapter, AddressSanitizer with leak detection        | 46 pass                                                                  |
-| Focused Rust lifetime/ownership cases                           | 18 pass: 7 isolate, 2 context, 9 WASM                                    |
-| Rust ABI/TLS diagnostics on Linux                               | 18 optimized and 18 unoptimized pass                                     |
-| Native Deno CLI                                                 | 17/17 runtime checks pass                                                |
-| Relocated native CLI, all upstream sources hidden               | 17/17 pass                                                               |
-| Native practical workloads, sources hidden and fresh cache      | 15/15 pass                                                               |
-| Optimized Cosmopolitan APE                                      | 17/17 runtime checks pass                                                |
-| Relocated APE, all upstream sources hidden                      | 17/17 pass                                                               |
-| APE practical workloads, sources hidden and fresh cache         | 15/15 pass                                                               |
-| Actual linked AWS-LC 0.40.0 and 0.46.0 archives                 | Four entropy success/failure checks pass                                 |
-| Repeated default build                                          | Zero new links; identical SHA-256; entropy and 17+17 checks pass         |
-| Official engine-only probe                                      | Evaluation, exceptions and cyclic GC pass on Linux and Windows           |
-| Portable reactor/socket boundary                               | 144 checks pass on Windows and Linux; 127 reactor checks under sanitizers |
-| Full local APE on Windows                                       | 10/10 pass on native storage and WSL share, identical Linux/Windows bytes         |
+| Check | Result |
+| --- | --- |
+| Python build, source, launcher, harness and proof contracts | 58 pass |
+| Official C adapter, AddressSanitizer and leak detection | 54 pass |
+| Optimized Rust ABI/TLS diagnostics on Linux | 19 pass |
+| Rust socket ABI, real IPv4/IPv6 TCP | 87 checks on Linux; passing Windows CI diagnostic |
+| Reactor sanitizer diagnostic | 127 pass |
+| Linux APE runtime | 17/17 pass |
+| Relocated/source-hidden Linux APE | 17/17 pass |
+| Source-hidden practical workloads | 15/15 pass |
+| Pinned Node 26.5.1 upstream comparison | Node 58 pass; dOne 52 pass, 5 fail, 1 skip |
+| Node regression gate | Pass; explicit gaps remain failures/skips in counts |
+| Unchanged CommonJS/ESM Express application | Five HTTP checks pass under each runtime |
+| Windows full-runtime basics | 13/13 pass on native storage, WSL share and CI |
+| Separate Windows ABI diagnostics | Socket constants/errors/IPv4/IPv6, Rust errors and thread contention pass |
 
-The runtime suite checks scripts, relative modules and arguments, promises and
-timers, permitted/denied file, environment, network and process access, HTTP,
-self-spawning, Node Buffer/crypto/path, WebAssembly, exceptions and exit status.
-The practical suite also checks real TypeScript diagnostics (including TS2322),
-CLI tools/tests, task executable identity, HTTPS certificate validation, fresh
-npm/JSR imports, signals, filesystem watching and a separate HTTP client.
+The [Node guide](NODE-COMPAT.md) explains the bounded selection and five known
+gaps. This is not full Node compatibility or an ecosystem-wide pass percentage.
+The ordinary FileHandle app check is separate from the upstream file requiring
+unsupported `await using` syntax. Windows does not yet run the upstream Node
+suite; its basic runtime checks and C/Rust diagnostics are separate evidence.
 
 ## Exported APE
 
-`dist/done.com`: **87,439,996 bytes (83.39 MiB)**.
+`dist/done.com`: **87,427,708 bytes (83.38 MiB)**.
 
 ```text
-2b6063b08ca926fa73bb79c99228772cd3f556361323a4e8979597669a4a6c0f
+1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50
 ```
 
-The retired unoptimized NG artifact was 253,106,812 bytes (241.38 MiB). This
-build is **65.45% smaller**, while carrying the Deno CLI, compiler and runtime.
-Bellard's standalone qjs executable is 3,320,398 bytes; it carries different
-facilities and broader verified OS/architecture support. No speed comparison is
-claimed.
+The selected export comes from [passing CI](https://github.com/sntran/done/actions/runs/47547877083), source commit
+`1c79a37f09663b4ea7a7e862310f2b12d23ecd81d3aec75a537259c34d58e273`.
+Downloaded artifact ZIP hashes were checked against GitHub's Actions API digests.
+The manifest records the CI origin and archive digests. These exact bytes were
+also rechecked locally with source-hidden Linux smoke, practical workloads and
+native/WSL-share Windows execution. No security settings changed.
 
-The export is a development APE with `MZqFpD` magic, built from Deno 2.9.8,
-Bellard QuickJS 2026-06-04, Rust 1.95.0 and Cosmocc 4.0.2-patched.6. TypeScript
-is 6.0.3. `--version` reports the actual Bellard engine. The V8 compatibility
-field in `Deno.version` remains part of the facade.
+The local compilation also passes Linux acceptance, with a different hash:
+`f83959f500608c4234646879cf68cff61e1883cb40bf70170f6ae27af93f89fc`.
+Windows Application Control blocks that local hash here. Its build receipt
+remains intact under `build/ape-quickjs`; it is not relabeled as the CI export.
+The [Windows findings](WINDOWS.md) distinguish policy blocking from a crash.
+
+The export is a development APE with `MZqFpD` magic: Deno 2.9.8, Bellard QuickJS
+2026-06-04, Rust 1.95.0, Cosmocc 4.0.2-patched.6 and TypeScript 6.0.3. It is
+65.46% smaller than the retired 241.38 MiB NG development artifact. No speed
+comparison is claimed. The V8 field retained in `Deno.version` is compatibility
+metadata, not the actual engine.
 
 ```sh
-make build
-make capabilities-source-hidden
-python3 scripts/run.py run examples/hello.ts reader
+make node-compat-baseline
+make node-apps
+python3 scripts/verify_windows.py --export --wsl-share
 ```
 
-`make build` gates export on successful link, version, entropy and runtime
-checks, then runs the relocated/source-hidden suite. Link fingerprints include
-the TLS decoder/outliner and portable C source/header inputs. Changed prepared
-sources are restored; unchanged files retain their timestamps/inodes so Cargo
-can reuse its outputs. A repeated default build performed zero new links,
-retested the actual crypto libraries and reproduced this exact artifact hash.
-A behavioral failure no longer discards a valid binary/library identity; a
-cached retry still reruns all entropy and runtime checks.
+`make build` still builds and qualifies a local candidate, replacing the export
+with those locally built bytes. It does not establish Windows trust or reuse
+CI validation for a different hash. Requalify the resulting artifact separately.
+
+Earlier 2026-12-04 host-native results (17 smoke, 17 relocated, 15 practical and
+18 Rust lifetime/ownership cases), the unoptimized 18-case Rust ABI baseline,
+engine-only probes and zero-link rebuild measurements are historical checks on
+their recorded artifacts; they are not new native-build claims for this export.
 
 ## Source independence and provenance
 
@@ -76,6 +80,10 @@ all three source trees and use a fresh Deno cache, including actual registry
 downloads. They validate the embedded typechecker and lazy modules.
 
 `dist/manifest.json` binds the export to its engine/source pins and digest.
+For the selected CI export, `build/node-ci-latest/` retains checked CI evidence
+and the additional local source-hidden smoke record. `build/node-compat/` and
+`build/node-apps/` retain local Node measurements. Local-build records below
+refer to the separate local candidate when their hash differs from the export.
 Detailed records are generated locally:
 
 - `build/ape-quickjs/inputs.json`, `result.json` and `link-config.json` record

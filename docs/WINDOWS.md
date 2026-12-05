@@ -2,26 +2,48 @@
 
 ## Current verified full artifact
 
-Verified on 2026-12-05. The full dOne executable is **87,439,996 bytes
-(83.39 MiB)**, SHA-256:
+Verified on 2026-12-05. The exported dOne executable is **87,427,708 bytes
+(83.38 MiB)**, SHA-256:
 
 ```text
-2b6063b08ca926fa73bb79c99228772cd3f556361323a4e8979597669a4a6c0f
+1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50
 ```
 
-Byte-identical copies pass **10/10 basic runtime checks** on actual Windows
-from both native temporary storage and the WSL share. The same executable
-passes 17 Linux runtime checks, relocated/source-hidden checks and 15
-source-hidden practical workloads. Windows acceptance covers startup and
-evaluation, TypeScript, timers, Node crypto, Web Crypto, WebAssembly, and
-synchronous/asynchronous filesystem and crypto operations. An independent
-Windows CI runner also passes these cases on its own Linux-built artifact.
+These bytes come from [the passing portable-runtime CI run](https://github.com/sntran/done/actions/runs/47547877083).
+Byte-identical copies pass **13/13 basic runtime checks** on this Windows machine
+from native temporary storage and the WSL share, and on the independent Windows
+CI runner. They also pass 17 Linux runtime checks, 17 source-hidden checks and
+15 source-hidden practical workloads.
 
-Application Control permits this measured hash on both local launch paths.
-No security policy, certificate store, Defender setting or executable handler
-was changed. Earlier hashes were blocked, so these successful launches are
-not a general signing/trust exception. Wider Windows API coverage remains
-incomplete; see the scope below.
+Windows acceptance includes startup/evaluation, TypeScript, short and longer
+timers, Node filesystem operations and an HTTP server/client round trip, Node
+crypto, Web Crypto, WebAssembly and sync/async filesystem and crypto operations.
+Three separate CI ABI diagnostics pass for IPv4/IPv6 sockets and error constants,
+Rust error strings, and contended mutex/condition-variable waits.
+
+Application Control permits this measured CI-built hash on both local launch
+paths. The locally compiled candidate
+`f83959f500608c4234646879cf68cff61e1883cb40bf70170f6ae27af93f89fc`
+passes Linux checks but is blocked before process creation here. The export's
+manifest records its CI origin, archive digests and source commit separately
+from that local build receipt. No security policy, certificate store, Defender
+setting or executable handler changed. This is a measured result for these
+bytes, not a general signing/trust exception for future builds.
+
+To check the current export from WSL:
+
+```sh
+python3 scripts/verify_windows.py --export
+python3 scripts/verify_windows.py --export --wsl-share
+```
+
+One WSL-share launch exceeded the verifier's 30-second PowerShell host deadline
+while other verification was running. The sequential 13-case rerun passed.
+The failed attempt and rerun logs are retained; startup latency under load and
+long-running stability are not qualified by these checks.
+
+Without `--export`, the verifier checks the local build candidate. Wider Windows
+API coverage remains incomplete; see the scope below.
 
 ```powershell
 .\done.com --version
@@ -103,7 +125,7 @@ engine assertions enabled. It contains no Deno runtime.
 The reactor fallback can report extra level readiness for ordinary descriptors.
 Counter aliases, arbitrary watched-file alias semantics, exclusive registrations,
 wake locks and async-signal-safe virtual-counter writes are unsupported. Unix signal callbacks, remaining raw
-Linux syscalls (including contended Rust futex paths), inotify/process paths,
+Linux syscalls (including futex operations beyond private wait/wake), inotify/process paths,
 platform constants, errno translation and Linux-target OS/path reporting still
 need separate Windows work. The fork already provides many portable C
 facilities; their Rust ABI translation is a separate layer. See

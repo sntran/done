@@ -18,7 +18,7 @@ Node.js compatibility is the primary acceptance target. The
 Node test comparison and unchanged npm application checks. Deno-specific APIs
 are secondary; the executable currently retains Deno's CLI syntax.
 
-The verified APE is **83.39 MiB**, down **65.5%** from the retired 241 MiB
+The verified APE is **83.38 MiB**, down **65.5%** from the retired 241 MiB
 development build. It passes 17 runtime checks and 15 practical workloads with
 upstream sources hidden.
 
@@ -98,9 +98,9 @@ full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
 
 ## Limits
 
-Windows x86_64 passes 10 basic runtime checks from native storage and the WSL
+Windows x86_64 passes 13 basic runtime checks from native storage and the WSL
 share using the same bytes verified on Linux. These cover startup, TypeScript,
-timers, crypto, WebAssembly and sync/async filesystem operations. The C
+timers, Node filesystem and HTTP, crypto, WebAssembly and sync/async filesystem operations. The C
 reactor/socket boundary passes 144 Windows/Linux checks. Wider Windows
 syscall, signal, network and process ABI coverage remains incomplete. No
 security policy was changed. macOS, BSD and ARM64 are unverified. Inspector, coverage,

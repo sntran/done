@@ -4,6 +4,15 @@ Node.js compatibility is dOne's primary acceptance target. Deno-specific APIs
 are secondary. dOne currently retains Deno's command-line syntax and permissions;
 Node-style command-line compatibility is separate work.
 
+## Current result
+
+On 2026-12-05, the 58-file selection has **52 passes, five failures and one skip**
+under dOne; the matching official Node reference passes all 58. The regression
+gate passes while retaining those gaps in the raw counts. The unchanged Express
+application passes five HTTP checks under both runtimes. This is a bounded
+baseline, not full Node parity. [Validation](VALIDATION.md) records the exported
+artifact hash and the distinct Windows qualification scope.
+
 ## Upstream test baseline
 
 The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned
@@ -66,7 +75,7 @@ matching official Node/npm installs dependencies with `npm ci --ignore-scripts`;
 this verifies dOne's ability to run the installed packages, not npm CLI or
 lifecycle-script compatibility. The exact same CommonJS server and ESM dependency
 run under both engines from a directory containing spaces. An independent Python
-client checks route parameters/JSON, a JSON POST with Node crypto, a streamed
+client checks route parameters/JSON, a JSON POST with Node crypto, FileHandle read/close, a streamed
 response and graceful shutdown. Evidence is in `build/node-apps/results.json`.
 
 ## Known language and API gaps
