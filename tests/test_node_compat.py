@@ -112,6 +112,19 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing upstream tests'):
             runner.select_tests(inventory, {'tests': {'missing.js': 'core'}})
 
+    def test_extended_selection_keeps_the_original_baseline_and_known_failures(self):
+        inventory = [dict(test='parallel/test-a.js', support_directory=False),
+                     dict(test='parallel/test-b.js', support_directory=False)]
+        config = {'tests': {'parallel/test-a.js': 'core'},
+                  'extended_tests': {'parallel/test-b.js': 'unqualified'}}
+        self.assertEqual([row['test'] for row in runner.select_tests(inventory, config)],
+                         ['parallel/test-a.js'])
+        self.assertEqual([row['test'] for row in runner.select_tests(inventory, config, extended=True)],
+                         ['parallel/test-a.js', 'parallel/test-b.js'])
+        config['extended_tests']['parallel/missing.js'] = 'unqualified'
+        with self.assertRaisesRegex(ValueError, 'missing upstream tests'):
+            runner.select_tests(inventory, config, extended=True)
+
     def test_real_subprocess_exit_and_timeout_are_recorded(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

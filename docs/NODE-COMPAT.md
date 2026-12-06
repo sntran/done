@@ -30,6 +30,7 @@ make node-apps                  # locked Express app + independent HTTP client
 python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
 python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
+python3 scripts/node_compat.py --extended  # 360 files; all gaps remain failures/skips
 python3 scripts/node_compat.py --filter test-next-tick
 python3 scripts/node_compat.py --filter test-fs-promises --limit 30
 python3 scripts/node_compat.py --filter test-crypto-hash.js --run-ignored --output build/node-expansion/crypto-hash.json
@@ -49,6 +50,11 @@ checks write `candidate-results.json` separately. A skip or timeout never counts
 as a pass. Unsupported engine flags are explicit skips, and tests excluded by
 Deno remain visible. The complete inventory is included in the report;
 `--filter` searches it, and `--all` selects runnable files outside the baseline.
+`--extended` measures a fixed 360-file selection (the original 58 plus 302)
+covering filesystem, crypto, HTTP, TCP, streams, utilities, timers, modules,
+subprocesses, workers and URLs. Its report is separate: `extended-results.json`
+or `candidate-extended-results.json`. The added tests were chosen by API coverage
+before running them; failures are retained and are not accepted as baseline gaps.
 Stress, abort and internet tests require `--allow-stress`. Tests receive full
 runtime permissions: run expanded selections only in a suitable test environment.
 `--run-ignored` explicitly executes files excluded by Deno's configuration and

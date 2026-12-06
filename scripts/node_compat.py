@@ -80,12 +80,15 @@ def discover(suite):
     return rows
 
 
-def select_tests(inventory, config, filters=(), all_tests=False, limit=None):
+def select_tests(inventory, config, filters=(), all_tests=False, limit=None, extended=False):
     available = {row['test']: row for row in inventory if not row['support_directory']}
-    missing = sorted(set(config['tests']) - available.keys())
+    configured = dict(config['tests'])
+    if extended:
+        configured.update(config.get('extended_tests', {}))
+    missing = sorted(set(configured) - available.keys())
     if missing:
         raise ValueError('Baseline references missing upstream tests: ' + ', '.join(missing))
-    names = sorted(available) if all_tests or filters else list(config['tests'])
+    names = sorted(available) if all_tests or filters else list(configured)
     if filters:
         names = [name for name in names if any(f in name for f in filters)]
     if limit is not None:
@@ -228,6 +231,8 @@ def main(argv=None):
     parser.add_argument('--filter', action='append', default=[], help='substring filter over the complete runnable inventory')
     parser.add_argument('--limit', type=int)
     parser.add_argument('--all', action='store_true', help='select every runnable upstream test, including unlisted failures')
+    parser.add_argument('--extended', action='store_true',
+                        help='also measure the broader explicit selection, retaining all failures and skips')
     parser.add_argument('--discover', action='store_true', help='write complete inventory without executing runtime tests')
     parser.add_argument('--check-baseline', action='store_true',
                         help='reject regressions while reporting explicitly pinned known gaps as gaps')
@@ -239,7 +244,8 @@ def main(argv=None):
     parser.add_argument('--output', type=Path)
     options = parser.parse_args(argv)
     if options.output is None:
-        options.output = ROOT / 'build/node-compat' / ('candidate-results.json' if options.candidate else 'results.json')
+        stem = ('candidate-' if options.candidate else '') + ('extended-results' if options.extended else 'results')
+        options.output = ROOT / 'build/node-compat' / (stem + '.json')
     if options.limit is not None and options.limit < 1:
         parser.error('--limit must be positive')
     if options.timeout is not None and options.timeout <= 0:
@@ -259,7 +265,7 @@ def main(argv=None):
     report = dict(scope='bounded upstream Node test comparison; not full Node or Deno parity',
                   config_sha256=sha256(options.config), runner_sha256=sha256(Path(__file__)),
                   suite=config['suite'], deno=config['deno'], node_reference_pin=config['node'],
-                  selection=dict(filters=options.filter, limit=options.limit, all=options.all,
+                  selection=dict(filters=options.filter, limit=options.limit, all=options.all, extended=options.extended,
                                  allow_stress=options.allow_stress, run_ignored=options.run_ignored), runs=[])
     with tempfile.TemporaryDirectory(prefix='run-', dir=workspace) as temporary:
         work = Path(temporary)
@@ -274,7 +280,7 @@ def main(argv=None):
         report['upstream_config_sha256'] = hashlib.sha256(config_source).hexdigest()
         inventory = discover(suite)
         report['inventory'] = inventory
-        selected = select_tests(inventory, config, options.filter, options.all, options.limit)
+        selected = select_tests(inventory, config, options.filter, options.all, options.limit, options.extended)
         report['selected_tests'] = [row['test'] for row in selected]
         report['inventory_counts'] = dict(total=len(inventory), runnable=sum(not r['support_directory'] for r in inventory),
                                          support=sum(r['support_directory'] for r in inventory), selected=len(selected))
@@ -312,7 +318,7 @@ def main(argv=None):
                 timeout = options.timeout or min(upstream.get('timeoutMs', 10000) / 1000, config['max_timeout_seconds'])
                 original_reason = skip_reason(test, upstream, options.allow_stress)
                 reason = skip_reason(test, upstream, options.allow_stress, options.run_ignored)
-                row = dict(test=name, topic=config['tests'].get(name), sha256_before=sha256(path),
+                row = dict(test=name, topic=config['tests'].get(name, config.get('extended_tests', {}).get(name)), sha256_before=sha256(path),
                            metadata=test, upstream_deno_config=upstream, unsupported_deno_flags=unsupported)
                 if original_reason and not reason:
                     row['upstream_exclusion_overridden'] = original_reason
