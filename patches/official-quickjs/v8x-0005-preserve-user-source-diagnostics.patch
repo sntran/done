@@ -1,0 +1,96 @@
+--- a/src/quickjs/core.rs
++++ b/src/quickjs/core.rs
+@@ -2239,6 +2239,7 @@
+   // V8's `new`-keyword column for `new X()` frames: quickjs records the
+   // construct CALL position (the `(`), V8 records the `new` token, and the only
+   // way to bridge that gap shim-side is to re-read the source line.
++  static SCRIPT_SOURCE_CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+   static SCRIPT_SOURCES: RefCell<
+     std::collections::HashMap<std::string::String, ScriptSource>,
+   > = RefCell::new(std::collections::HashMap::new());
+@@ -2251,12 +2252,13 @@
+ }
+ 
+ struct ScriptSource {
++  generation: u64,
+   text: std::string::String,
+   line_ranges: Vec<std::ops::Range<usize>>,
+ }
+ 
+ impl ScriptSource {
+-  fn new(text: &str) -> Self {
++  fn new(text: &str, generation: u64) -> Self {
+     let mut line_ranges = Vec::new();
+     let mut start = 0;
+     for line in text.split_inclusive('\n') {
+@@ -2272,6 +2274,7 @@
+       start = next;
+     }
+     Self {
++      generation,
+       text: text.to_string(),
+       line_ranges,
+     }
+@@ -2539,10 +2542,24 @@
+ pub(crate) fn replace_script_source(filename: &str, source: &str) {
+   SCRIPT_SOURCES.with(|m| {
+     let mut map = m.borrow_mut();
+-    if map.len() > 256 && !map.contains_key(filename) {
+-      map.clear();
+-    }
+-    map.insert(filename.to_string(), ScriptSource::new(source));
++    if map.len() >= 256 && !map.contains_key(filename) {
++      let internal = |name: &str| name.starts_with("ext:") || name.starts_with("node:");
++      // Lazy builtin loads must not discard the user's source diagnostics.
++      // Evict one oldest builtin first, then one oldest user script only
++      // when another user script needs the space. Never clear all entries.
++      let victim = map.iter()
++        .filter(|(name, _)| !internal(filename) || internal(name))
++        .min_by_key(|(name, entry)| (!internal(name), entry.generation))
++        .map(|(name, _)| name.clone());
++      let Some(victim) = victim else { return; };
++      map.remove(&victim);
++    }
++    let generation = SCRIPT_SOURCE_CLOCK.with(|clock| {
++      let next = clock.get().saturating_add(1);
++      clock.set(next);
++      next
++    });
++    map.insert(filename.to_string(), ScriptSource::new(source, generation));
+   });
+ }
+ 
+@@ -2585,6 +2602,33 @@
+ mod script_source_tests {
+   use super::replace_script_source;
+   use super::script_source_line;
++
++  #[test]
++  fn lazy_builtins_preserve_user_diagnostics_with_a_bounded_cache() {
++    super::SCRIPT_SOURCES.with(|sources| sources.borrow_mut().clear());
++    replace_script_source("file:///main.js", "user source");
++    for index in 0..600 {
++      replace_script_source(&format!("ext:builtin/{index}.js"), "builtin");
++    }
++    assert_eq!(script_source_line("file:///main.js", 1).as_deref(), Some("user source"));
++    super::SCRIPT_SOURCES.with(|sources| assert_eq!(sources.borrow().len(), 256));
++  }
++
++  #[test]
++  fn user_source_eviction_is_incremental_and_updates_are_recent() {
++    super::SCRIPT_SOURCES.with(|sources| sources.borrow_mut().clear());
++    for index in 0..256 {
++      replace_script_source(&format!("file:///script-{index}.js"), "original");
++    }
++    replace_script_source("file:///script-0.js", "updated");
++    replace_script_source("file:///new.js", "new");
++    assert_eq!(script_source_line("file:///script-0.js", 1).as_deref(), Some("updated"));
++    assert_eq!(script_source_line("file:///script-1.js", 1), None);
++    assert_eq!(script_source_line("file:///script-2.js", 1).as_deref(), Some("original"));
++    replace_script_source("ext:late-builtin.js", "skip instead of evicting user source");
++    assert_eq!(script_source_line("file:///script-2.js", 1).as_deref(), Some("original"));
++    super::SCRIPT_SOURCES.with(|sources| assert_eq!(sources.borrow().len(), 256));
++  }
+ 
+   #[test]
+   fn indexes_script_lines_once() {

@@ -1,0 +1,111 @@
+--- a/src/quickjs/exception.rs
++++ b/src/quickjs/exception.rs
+@@ -340,6 +340,12 @@
+     }
+     if jsv_is_undefined(&v) || jsv_is_null(&v) {
+       JS_FreeValue(ctx, v);
++      if let Some(frame) = message_first_stack_frame(ctx, jsval_of(this))
++        && let Some(file) = frame.url
++      {
++        let value = JS_NewStringLen(ctx, file.as_ptr().cast(), file.len());
++        return intern::<Value>(value);
++      }
+       return intern::<Value>(jsv_undefined());
+     }
+     intern::<Value>(v)
+@@ -356,7 +362,12 @@
+   if ctx.is_null() || this.is_null() {
+     return -1;
+   }
+-  unsafe { read_num_prop(ctx, jsval_of(this), b"lineNumber\0", -1) }
++  let explicit = unsafe { read_num_prop(ctx, jsval_of(this), b"lineNumber\0", -1) };
++  if explicit >= 0 {
++    return explicit;
++  }
++  unsafe { message_first_stack_frame(ctx, jsval_of(this)) }
++    .map_or(-1, |frame| frame.line)
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -365,7 +376,13 @@
+   if ctx.is_null() || this.is_null() {
+     return 0;
+   }
+-  unsafe { read_num_prop(ctx, jsval_of(this), b"columnNumber\0", 0) }
++  let explicit = unsafe { read_num_prop(ctx, jsval_of(this), b"columnNumber\0", -1) };
++  if explicit >= 0 {
++    return explicit;
++  }
++  // Captured CallSite columns are one-based; Message columns are zero-based.
++  unsafe { message_first_stack_frame(ctx, jsval_of(this)) }
++    .map_or(0, |frame| frame.col.saturating_sub(1))
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -657,6 +674,25 @@
+   frames
+ }
+ 
++// Error.captureStackTrace accepts plain objects, which have captured stack
++// frames but no engine-created Message fields. Recover their actual first frame
++// from the formatted stack; source text comes exclusively from the embedder's
++// compiled-source registry, without filesystem reads or evaluation. A user
++// prepareStackTrace hook returning another type leaves source unavailable.
++unsafe fn message_first_stack_frame(
++  ctx: *mut JSContext,
++  message: JSValue,
++) -> Option<QjsStackFrame> {
++  let stack = unsafe { read_str_prop(ctx, message, c"stack") }?;
++  first_located_stack_frame(&stack)
++}
++
++fn first_located_stack_frame(stack: &str) -> Option<QjsStackFrame> {
++  // Never substitute a later caller for a missing first frame's source.
++  parse_qjs_backtrace(stack).into_iter().next()
++    .filter(|frame| frame.line > 0 && frame.col > 0 && frame.url.is_some())
++}
++
+ /// Split `<file>:<line>:<col>` / `<file>:<line>` into (file, line, col),
+ /// tolerating colons inside the URL (`file://`, `https://host:port/`).
+ fn parse_loc(loc: &str) -> (&str, i32, i32) {
+@@ -1252,9 +1288,13 @@
+   if ctx.is_null() || this.is_null() {
+     return ptr::null();
+   }
+-  let Some(source_line) =
+-    (unsafe { read_str_prop(ctx, jsval_of(this), MESSAGE_SOURCE_LINE_PROP) })
+-  else {
++  let source_line = unsafe {
++    read_str_prop(ctx, jsval_of(this), MESSAGE_SOURCE_LINE_PROP)
++  }.or_else(|| {
++    let frame = unsafe { message_first_stack_frame(ctx, jsval_of(this)) }?;
++    super::core::script_source_line(frame.url.as_deref()?, frame.line)
++  });
++  let Some(source_line) = source_line else {
+     return ptr::null();
+   };
+   let v = unsafe {
+@@ -2922,3 +2962,23 @@
+   };
+   out
+ }
++
++#[cfg(test)]
++mod captured_message_tests {
++  use super::first_located_stack_frame;
++
++  #[test]
++  fn uses_first_captured_location_and_preserves_url_colons() {
++    let frame = first_located_stack_frame(
++      "Error\n    at check (file:///C:/work/assert.js:17:12)\n    at file:///later.js:40:1"
++    ).unwrap();
++    assert_eq!(frame.url.as_deref(), Some("file:///C:/work/assert.js"));
++    assert_eq!((frame.line, frame.col), (17, 12));
++  }
++
++  #[test]
++  fn unavailable_first_location_does_not_borrow_later_source() {
++    assert!(first_located_stack_frame("Error\n    at unknown.js:0:0\n    at later.js:2:1").is_none());
++    assert!(first_located_stack_frame("custom stack without locations").is_none());
++  }
++}
