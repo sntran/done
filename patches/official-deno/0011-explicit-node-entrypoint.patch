@@ -1,0 +1,44 @@
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -88,18 +88,22 @@
+   let Some(arg0) = args.first() else {
+     return args;
+   };
+-  if !is_node_arg0(arg0) {
++  let invoked_as_node = is_node_arg0(arg0);
++  let explicit_node = !invoked_as_node
++    && args.get(1).is_some_and(|arg| arg == "node");
++  if !invoked_as_node && !explicit_node {
+     return args;
+   }
+   // Respect the opt-out: a stale `node` shim left on PATH from a previous run
+   // should pass through unchanged when the feature is disabled.
+-  if env_disabled() {
++  if !explicit_node && env_disabled() {
+     return args;
+   }
+ 
+   // node_shim operates on Strings. Node never passes non-UTF8 flags, and any
+   // entrypoint path is re-resolved by deno's own `run` resolution.
+-  let node_args: Vec<String> = args[1..]
++  let first_node_arg = if explicit_node { 2 } else { 1 };
++  let node_args: Vec<String> = args[first_node_arg..]
+     .iter()
+     .map(|a| a.to_string_lossy().into_owned())
+     .collect();
+@@ -119,6 +123,15 @@
+       deno_runtime::exit(1);
+     }
+   };
++
++  // Node mode reports its API compatibility target, as process.version does.
++  // The ordinary --version command continues to identify QuickJS and Deno.
++  if parsed.options.print_version {
++    deno_print::drop_write_stdout(
++      format!("v{}\n", deno_runtime::deno_node::NODE_VERSION).as_bytes(),
++    );
++    deno_runtime::exit(0);
++  }
+ 
+   let options = node_shim::TranslateOptions::for_node_cli();
+   let result = node_shim::translate_to_deno_args(parsed, &options);

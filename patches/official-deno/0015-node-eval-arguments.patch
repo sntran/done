@@ -1,0 +1,31 @@
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -1190,6 +1190,10 @@
+     // `Deno` with `Deno` namespace from "./deno.ts".
+     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
+ 
++    // Evaluation has no script pathname in Node's argv. Record the actual
++    // execution mode rather than guessing from a synthetic module filename.
++    internals.__nodeEval = mode === executionModes.eval;
++
+     const nodeBootstrapArgs = {
+       usesLocalNodeModulesDir: hasNodeModulesDir,
+       runningOnMainThread: true,
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1856,11 +1856,13 @@
+     );
+     op_stream_base_register_state(streamBaseState);
+     argv0 = argv0Val || "";
++    const firstArgument = internals.__nodeEval ? 1 : 2;
++    argv.length = firstArgument;
+     argv[0] = Deno.execPath();
+-    argv[1] = mainModuleArgv();
++    if (!internals.__nodeEval) argv[1] = mainModuleArgv();
+     // Manually concatenate these arrays to avoid triggering the getter
+     for (let i = 0; i < args.length; i++) {
+-      argv[i + 2] = args[i];
++      argv[i + firstArgument] = args[i];
+     }
+ 
+     const denoVersionEntries = ObjectEntries(denoVersions);
