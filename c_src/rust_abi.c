@@ -12,10 +12,50 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "libc/calls/struct/statfs.h"
 
 #ifndef __x86_64__
 #error "The Rust ABI bridge currently implements x86_64 only"
 #endif
+
+/* Cosmopolitan appends filesystem-owner/type-name fields after the Linux ABI.
+ * Rust allocated only the 120-byte musl prefix; passing it straight to statfs
+ * lets the native libc overwrite the caller's stack on every host OS. */
+struct rs_statfs {
+  int64_t type, bsize;
+  uint64_t blocks, bfree, bavail, files, ffree;
+  int32_t fsid[2];
+  int64_t namelen, frsize, flags, spare[4];
+};
+_Static_assert(sizeof(struct rs_statfs) == 120, "musl statfs size");
+_Static_assert(offsetof(struct statfs, f_owner) == sizeof(struct rs_statfs),
+               "Cosmopolitan statfs Linux prefix");
+_Static_assert(offsetof(struct rs_statfs, flags) == offsetof(struct statfs, f_flags),
+               "statfs flags layout");
+
+int done_rs_statfs(const char *path, struct rs_statfs *out) {
+  if (!out) { errno = EFAULT; return -1; }
+  struct statfs native = {0};
+  int result = statfs(path, &native);
+  if (!result) memcpy(out, &native, sizeof(*out));
+  return result;
+}
+
+int done_rs_fstatfs(int fd, struct rs_statfs *out) {
+  if (!out) { errno = EFAULT; return -1; }
+  struct statfs native = {0};
+  int result = fstatfs(fd, &native);
+  if (!result) memcpy(out, &native, sizeof(*out));
+  return result;
+}
+
+int done_rs_statfs64(const char *path, struct rs_statfs *out) {
+  return done_rs_statfs(path, out);
+}
+
+int done_rs_fstatfs64(int fd, struct rs_statfs *out) {
+  return done_rs_fstatfs(fd, out);
+}
 
 /* Rust's Linux std declares this symbol with the POSIX int result, whereas
  * Cosmopolitan exports the GNU char* variant under this name. */

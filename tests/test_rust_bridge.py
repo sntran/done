@@ -17,6 +17,28 @@ import rust_tls
 @unittest.skipUnless(all(shutil.which(tool) for tool in ('cc', 'ar', 'objcopy', 'objdump', 'nm')),
                      'GNU ELF tools required')
 class RustTlsTests(unittest.TestCase):
+    def test_statfs_symbols_use_the_bounded_musl_adapter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'statfs.c'
+            source.write_text('''
+                extern int statfs(const char *, void *);
+                extern int statfs64(const char *, void *);
+                extern int fstatfs(int, void *);
+                extern int fstatfs64(int, void *);
+                int probe(const char *path, int fd, void *out) {
+                  return statfs(path,out) + statfs64(path,out)
+                    + fstatfs(fd,out) + fstatfs64(fd,out);
+                }
+            ''')
+            member = root / 'statfs.rcgu.o'
+            subprocess.run(['cc', '-c', str(source), '-o', str(member)], check=True)
+            translated = rust_bridge.rewrite(member, root / 'cache', shutil.which('ar'), shutil.which('objcopy'))
+            symbols = subprocess.check_output(['nm', '--undefined-only', str(translated)], text=True).split()
+            for name in ('statfs', 'statfs64', 'fstatfs', 'fstatfs64'):
+                self.assertIn('done_rs_' + name, symbols)
+                self.assertNotIn(name, symbols)
+
     def fixture(self, root):
         source = root / 'tls.s'
         source.write_text('''\

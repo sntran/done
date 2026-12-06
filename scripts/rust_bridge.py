@@ -12,6 +12,7 @@ from rust_tls import inspect as inspect_tls, rewrite_member as rewrite_tls_membe
 
 SYMBOLS = (
     '__xpg_strerror_r',
+    'statfs', 'statfs64', 'fstatfs', 'fstatfs64',
     'socket', 'connect', 'bind', 'listen', 'accept', 'accept4', 'getsockname', 'getpeername',
     'getsockopt', 'setsockopt', 'shutdown', 'send', 'recv', 'readv', 'writev',
     'read', 'write', 'close', 'socketpair', 'fcntl',
