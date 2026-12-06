@@ -1,0 +1,13 @@
+--- a/src/quickjs/arraybuffer.rs
++++ b/src/quickjs/arraybuffer.rs
+@@ -925,7 +925,9 @@
+   }
+   let mut len: usize = 0;
+   let data = unsafe { JS_GetArrayBuffer(ctx, &mut len, jsval_of(this)) };
+-  if data.is_null() {
++  // A live externally backed empty buffer may legitimately have null data.
++  // JS_GetArrayBuffer throws for detachment; null alone is not that state.
++  if data.is_null() && unsafe { JS_HasException(ctx) } {
+     let exc = unsafe { JS_GetException(ctx) };
+     unsafe { JS_FreeValue(ctx, exc) };
+     return true;
