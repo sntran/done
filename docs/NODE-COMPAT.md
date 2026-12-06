@@ -75,6 +75,9 @@ use the exact measured APE image with an explicit loader and Node argument-zero
 dispatch. Shell commands and shebangs therefore cannot silently pick an
 unrelated host Node installation through the inherited `PATH`. This controls
 runtime selection, not operating-system sandboxing.
+Reference and dOne runs also start from independent copies of the verified test
+tree, so fixture mutations by the reference cannot prepare or corrupt dOne's
+inputs. Each selected entry file has separate before/after hashes in both trees.
 
 The initial Linux measurement selected 58 files from 5,482 runnable upstream
 files: dOne passed 49, failed 8 and skipped 1. Filesystem failures included actual

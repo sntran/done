@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -288,6 +289,12 @@ def main(argv=None):
             report.update(discovery_only=True, passed=False)
         else:
             artifact, manifest, loader = runtime_identity(options.candidate)
+            # Reference tests may mutate fixtures and helpers. Start dOne from
+            # an independent copy rather than inheriting those side effects.
+            done_suite = work / ('done-' + suite.name)
+            shutil.copytree(suite, done_suite, symlinks=True)
+            runtime_suites = {'node': suite, 'done': done_suite}
+            report['independent_source_trees'] = True
             node_root = extract(config['node'], work)
             node = node_root / 'bin/node'
             node_digest = sha256(node)
@@ -320,6 +327,8 @@ def main(argv=None):
                 reason = skip_reason(test, upstream, options.allow_stress, options.run_ignored)
                 row = dict(test=name, topic=config['tests'].get(name, config.get('extended_tests', {}).get(name)), sha256_before=sha256(path),
                            metadata=test, upstream_deno_config=upstream, unsupported_deno_flags=unsupported)
+                row['test_sha256_before'] = {label: sha256(tree / 'test' / name)
+                                              for label, tree in runtime_suites.items()}
                 if original_reason and not reason:
                     row['upstream_exclusion_overridden'] = original_reason
                 # Each runtime starts with its own fresh Deno cache and test tmpdir serial.
@@ -341,9 +350,13 @@ def main(argv=None):
                             args.append('--no-check')
                         command = [str(loader), str(artifact), *args, *extra_args,
                                    *upstream.get('extraDenoArgs', []), 'test/' + name]
-                    row[label] = execute(command, env, suite, timeout, logs, f'{number:05}-{label}')
+                    row[label] = execute(command, env, runtime_suites[label], timeout, logs, f'{number:05}-{label}')
                 row['sha256_after'] = sha256(path)
-                row['test_unchanged'] = row['sha256_before'] == row['sha256_after'] == test['sha256']
+                row['test_sha256_after'] = {label: sha256(tree / 'test' / name)
+                                             for label, tree in runtime_suites.items()}
+                row['test_unchanged'] = all(digest == test['sha256']
+                                            for group in ('test_sha256_before', 'test_sha256_after')
+                                            for digest in row[group].values())
                 row['comparable_pass'] = row['test_unchanged'] and row['node']['status'] == row['done']['status'] == 'pass'
                 report['runs'].append(row)
                 print(f"{number + 1}/{len(selected)} {name}: node={row['node']['status']} done={row['done']['status']}", flush=True)
