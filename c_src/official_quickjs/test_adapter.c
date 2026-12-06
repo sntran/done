@@ -410,6 +410,27 @@ static void test_collection_clones(JSContext *ctx, JSValue global)
     JS_FreeAtom(ctx, name);
 }
 
+static void empty_buffer_free(JSRuntime *rt, void *opaque, void *data)
+{
+    (void)rt; (void)opaque; (void)data;
+}
+
+static void test_empty_buffer_detachment(JSContext *ctx)
+{
+    JSValue buffer = JS_NewArrayBuffer(ctx, NULL, 0, empty_buffer_free, NULL, false);
+    check(!JS_IsException(buffer), "external empty buffer can have null storage");
+    size_t length = 1;
+    uint8_t *data = JS_GetArrayBuffer(ctx, &length, buffer);
+    check(data == NULL && length == 0 && !JS_HasException(ctx),
+          "null buffer storage does not imply detachment");
+    JS_DetachArrayBuffer(ctx, buffer);
+    data = JS_GetArrayBuffer(ctx, &length, buffer);
+    check(data == NULL && length == 0 && JS_HasException(ctx),
+          "detached empty buffer reports a pending exception");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, buffer);
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -422,6 +443,7 @@ int main(void)
         return 1;
     }
     JSValue global = JS_GetGlobalObject(ctx);
+    test_empty_buffer_detachment(ctx);
     test_collection_clones(ctx, global);
     test_boolean(ctx,
         "(()=>{const prepare=Error.prepareStackTrace,limit=Error.stackTraceLimit;try{"
