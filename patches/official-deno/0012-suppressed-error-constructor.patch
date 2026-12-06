@@ -1,0 +1,59 @@
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -37,8 +37,10 @@
+   ArrayPrototypeMap,
+   Error,
+   ErrorPrototype,
++  ErrorCaptureStackTrace,
+   FunctionPrototypeBind,
+   ObjectAssign,
++  ObjectCreate,
+   ObjectDefineProperties,
+   ObjectDefineProperty,
+   ObjectFreeze,
+@@ -54,6 +56,7 @@
+   PromiseResolve,
+   queueMicrotask,
+   ReflectApply,
++  ReflectConstruct,
+   ReflectOwnKeys,
+   StringPrototypePadEnd,
+   Symbol,
+@@ -63,6 +66,37 @@
+   Uint8ArrayPrototype,
+   uncurryThis,
+ } = primordials;
++
++// Older engines can execute lowered resource management without providing
++// SuppressedError. Install the standard constructor before any user code runs.
++if (globalThis.SuppressedError === undefined) {
++  function SuppressedError(error, suppressed, message) {
++    const instance = ReflectConstruct(
++      Error,
++      message === undefined ? [] : [message],
++      new.target ?? SuppressedError,
++    );
++    ObjectDefineProperties(instance, {
++      error: { __proto__: null, value: error, writable: true, configurable: true },
++      suppressed: { __proto__: null, value: suppressed, writable: true, configurable: true },
++    });
++    ErrorCaptureStackTrace(instance, SuppressedError);
++    return instance;
++  }
++  ObjectSetPrototypeOf(SuppressedError, Error);
++  ObjectDefineProperty(SuppressedError, "prototype", {
++    __proto__: null,
++    value: ObjectCreate(ErrorPrototype, {
++      constructor: { __proto__: null, value: SuppressedError, writable: true, configurable: true },
++      name: { __proto__: null, value: "SuppressedError", writable: true, configurable: true },
++      message: { __proto__: null, value: "", writable: true, configurable: true },
++    }),
++    writable: false,
++  });
++  ObjectDefineProperty(globalThis, "SuppressedError", {
++    __proto__: null, value: SuppressedError, writable: true, configurable: true,
++  });
++}
+ 
+ function getSafeOwnPropertyDescriptors(object) {
+   const descriptors = ObjectGetOwnPropertyDescriptors(object);

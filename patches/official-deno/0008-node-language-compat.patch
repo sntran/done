@@ -1,0 +1,218 @@
+--- a/cli/util/mod.rs
++++ b/cli/util/mod.rs
+@@ -13,6 +13,8 @@
+ pub mod path;
+ pub mod pnpm_workspace;
+ pub mod progress_bar;
++#[cfg(feature = "quickjs")]
++pub mod resource_management;
+ pub mod retry;
+ pub mod sync;
+ pub mod temp;
+--- a/cli/module_loader.rs
++++ b/cli/module_loader.rs
+@@ -347,6 +347,8 @@
+ }
+ 
+ struct SharedCliModuleLoaderState {
++  #[cfg(feature = "quickjs")]
++  resource_source_maps: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+   graph_kind: GraphKind,
+   lib_window: TsTypeLib,
+   lib_worker: TsTypeLib,
+@@ -439,6 +441,8 @@
+   ) -> Self {
+     Self {
+       shared: Arc::new(SharedCliModuleLoaderState {
++        #[cfg(feature = "quickjs")]
++        resource_source_maps: Default::default(),
+         graph_kind: options.graph_kind(),
+         lib_window: options.ts_type_lib_window(),
+         lib_worker: options.ts_type_lib_worker(),
+@@ -529,6 +533,8 @@
+       ));
+     }
+     let node_require_loader = Rc::new(CliNodeRequireLoader {
++      #[cfg(feature = "quickjs")]
++      resource_source_maps: self.shared.resource_source_maps.clone(),
+       cjs_tracker: self.shared.cjs_tracker.clone(),
+       emitter: self.shared.emitter.clone(),
+       npm_resolver: self.shared.npm_resolver.clone(),
+@@ -800,15 +806,36 @@
+     specifier: &ModuleSpecifier,
+     code_source: ModuleCodeStringSource,
+   ) -> Result<ModuleSource, ModuleLoaderError> {
++    let code = code_source.code;
++    #[cfg(feature = "quickjs")]
++    let code = if code_source.module_type == ModuleType::JavaScript {
++      let text = std::str::from_utf8(code.as_bytes())
++        .map_err(|e| JsErrorBox::generic(e.to_string()))?;
++      match crate::util::resource_management::lower(specifier, text)
++        .map_err(JsErrorBox::generic)?
++      {
++        Some((text, source_map)) => {
++          self.shared.resource_source_maps.lock()
++            .insert(specifier.to_string(), source_map);
++          ModuleSourceCode::String(text.into())
++        }
++        None => {
++          self.shared.resource_source_maps.lock().remove(specifier.as_str());
++          code
++        }
++      }
++    } else {
++      code
++    };
+     let code = if self.shared.is_inspecting
+       || code_source.module_type == ModuleType::Wasm
+     {
+       // we need the code with the source map in order for
+       // it to work with --inspect or --inspect-brk
+-      code_source.code
++      code
+     } else {
+       // v8 is slower when source maps are present, so we strip them
+-      code_without_source_map(code_source.code)
++      code_without_source_map(code)
+     };
+ 
+     // Apply load-time security mitigations for known React Server Components
+@@ -1837,6 +1864,12 @@
+ 
+   fn get_source_map(&self, file_name: &str) -> Option<Cow<'_, [u8]>> {
+     let specifier = resolve_url(file_name).ok()?;
++    #[cfg(feature = "quickjs")]
++    if let Some(source_map) = self.0.shared.resource_source_maps.lock()
++      .get(specifier.as_str()).cloned()
++    {
++      return Some(Cow::Owned(source_map));
++    }
+     match specifier.scheme() {
+       // we should only be looking for emits for schemes that denote external
+       // modules, which the disk_cache supports
+@@ -2044,6 +2077,8 @@
+ 
+ #[derive(Debug)]
+ struct CliNodeRequireLoader<TGraphContainer: ModuleGraphContainer> {
++  #[cfg(feature = "quickjs")]
++  resource_source_maps: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+   cjs_tracker: Arc<CliCjsTracker>,
+   emitter: Arc<CliEmitter>,
+   memory_files: Arc<MemoryFiles>,
+@@ -2096,7 +2131,7 @@
+         }
+       }
+     };
+-    if media_type.is_emittable() {
++    let code: FastString = if media_type.is_emittable() {
+       let specifier = deno_path_util::url_from_file_path(path)
+         .map_err(JsErrorBox::from_err)?;
+       if self.in_npm_pkg_checker.in_npm_package(&specifier) {
+@@ -2116,13 +2151,30 @@
+           &text.into(),
+         )
+         .map_err(JsErrorBox::from_err)?;
+-      Ok(text.into())
++      text.into()
+     } else {
+-      Ok(match text {
++      match text {
+         Cow::Borrowed(s) => FastString::from_static(s),
+         Cow::Owned(s) => s.into(),
+-      })
+-    }
++      }
++    };
++    #[cfg(feature = "quickjs")]
++    {
++      let specifier = deno_path_util::url_from_file_path(path)
++        .map_err(JsErrorBox::from_err)?;
++      match crate::util::resource_management::lower(&specifier, code.as_str())
++        .map_err(JsErrorBox::generic)?
++      {
++        Some((text, source_map)) => {
++          self.resource_source_maps.lock().insert(specifier.to_string(), source_map);
++          return Ok(text.into());
++        }
++        None => {
++          self.resource_source_maps.lock().remove(specifier.as_str());
++        }
++      }
++    }
++    Ok(code)
+   }
+ 
+   fn is_maybe_cjs(
+--- /dev/null
++++ b/cli/util/resource_management.rs
+@@ -0,0 +1,70 @@
++use deno_ast::swc::ast::{Pass, UsingDecl};
++use deno_ast::swc::ecma_visit::{Visit, VisitWith, noop_visit_type};
++use deno_ast::swc::transforms::{fixer, helpers, hygiene, proposal, resolver};
++use deno_ast::{EmitOptions, MediaType, ParseParams, SourceMap, SourceMapOption};
++
++/// Lower explicit resource management only when it occurs in the parsed AST.
++/// Strings, regular expressions, comments and properties named `using` are left intact.
++pub fn lower(specifier: &deno_ast::ModuleSpecifier, source: &str) -> Result<Option<(String, Vec<u8>)>, String> {
++  if !source.contains("using") {
++    return Ok(None);
++  }
++  let parsed = deno_ast::parse_program(ParseParams {
++    specifier: specifier.clone(),
++    text: source.into(),
++    media_type: MediaType::JavaScript,
++    capture_tokens: false,
++    scope_analysis: false,
++    maybe_syntax: None,
++  }).map_err(|e| e.to_string())?;
++  #[derive(Default)]
++  struct Finder(bool);
++  impl Visit for Finder {
++    noop_visit_type!();
++    fn visit_using_decl(&mut self, _: &UsingDecl) { self.0 = true; }
++  }
++  let mut finder = Finder::default();
++  parsed.program_ref().visit_with(&mut finder);
++  if !finder.0 { return Ok(None); }
++  let mut program = (*parsed.program()).clone();
++  let comments = parsed.comments().as_single_threaded();
++  parsed.globals().with(|marks| {
++    helpers::HELPERS.set(&helpers::Helpers::new(false), || {
++      resolver(marks.unresolved, marks.top_level, false).process(&mut program);
++      proposal::explicit_resource_management::explicit_resource_management().process(&mut program);
++      helpers::inject_helpers(marks.top_level).process(&mut program);
++      hygiene().process(&mut program);
++      fixer(Some(&comments)).process(&mut program);
++    });
++  });
++  let map = SourceMap::single(specifier.clone(), source.into());
++  deno_ast::emit((&program).into(), &comments, &map, &EmitOptions {
++    source_map: SourceMapOption::Separate,
++    ..Default::default()
++  }).map_err(|e| e.to_string()).and_then(|emitted| {
++    let mut map = deno_ast::swc::sourcemap::SourceMap::from_slice(
++      emitted.source_map.as_ref().unwrap().as_bytes(),
++    ).map_err(|e| e.to_string())?;
++    // TypeScript/JSX has already been emitted by Deno's normal pipeline.
++    // Compose its original map with the resource-management transform.
++    if let Some(input_map) = input_source_map(source)
++      .and_then(|bytes| deno_ast::swc::sourcemap::SourceMap::from_slice(&bytes).ok())
++    {
++      let mut original = input_map;
++      original.adjust_mappings(&map);
++      map = original;
++    }
++    let mut bytes = Vec::new();
++    map.to_writer(&mut bytes).map_err(|e| e.to_string())?;
++    // The loader returns this map directly, so a second sourceMappingURL is
++    // unnecessary and could shadow an original inline map in debugging tools.
++    Ok(Some((emitted.text, bytes)))
++  })
++}
++
++fn input_source_map(source: &str) -> Option<Vec<u8>> {
++  use base64::Engine;
++  let prefix = "//# sourceMappingURL=data:application/json;base64,";
++  let line = source.lines().rev().find(|line| !line.trim().is_empty())?;
++  base64::prelude::BASE64_STANDARD.decode(line.trim().strip_prefix(prefix)?).ok()
++}
