@@ -1,0 +1,133 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -37485,6 +37485,8 @@
+     BC_TAG_DATE,
+     BC_TAG_OBJECT_VALUE,
+     BC_TAG_OBJECT_REFERENCE,
++    BC_TAG_MAP,
++    BC_TAG_SET,
+ } BCTagEnum;
+ 
+ #define BC_VERSION 5
+@@ -37530,6 +37532,8 @@
+     "Date",
+     "ObjectValue",
+     "ObjectReference",
++    "Map",
++    "Set",
+ };
+ #endif
+ 
+@@ -38114,6 +38118,48 @@
+     return 0;
+ }
+ 
++/* Private structured-clone extension: preserve Map/Set object references and
++   snapshot entries before recursive serialization can invoke user code. */
++static JSValue js_map_constructor(JSContext *ctx, JSValueConst new_target,
++                                  int argc, JSValueConst *argv, int magic);
++static JSValue js_map_set(JSContext *ctx, JSValueConst this_val,
++                          int argc, JSValueConst *argv, int magic);
++
++static int JS_WriteMapSet(BCWriterState *s, JSValueConst obj, BOOL is_set)
++{
++    JSContext *ctx = s->ctx;
++    JSMapState *map = JS_GetOpaque(obj, is_set ? JS_CLASS_SET : JS_CLASS_MAP);
++    struct list_head *el;
++    JSValue *values;
++    size_t count = map->record_count, n = 0, i;
++    int ret = -1;
++    if (count > SIZE_MAX / (2 * sizeof(*values)))
++        return JS_ThrowOutOfMemory(ctx), -1;
++    values = js_malloc(ctx, max_int(count, 1) * (is_set ? 1 : 2) * sizeof(*values));
++    if (!values)
++        return -1;
++    list_for_each(el, &map->records) {
++        JSMapRecord *record = list_entry(el, JSMapRecord, link);
++        if (!record->empty) {
++            values[n++] = JS_DupValue(ctx, record->key);
++            if (!is_set)
++                values[n++] = JS_DupValue(ctx, record->value);
++        }
++    }
++    bc_put_u8(s, is_set ? BC_TAG_SET : BC_TAG_MAP);
++    bc_put_leb128(s, is_set ? n : n / 2);
++    for (i = 0; i < n; i++) {
++        if (JS_WriteObjectRec(s, values[i]))
++            goto done;
++    }
++    ret = 0;
++ done:
++    for (i = 0; i < n; i++)
++        JS_FreeValue(ctx, values[i]);
++    js_free(ctx, values);
++    return ret;
++}
++
+ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
+ {
+     uint32_t tag;
+@@ -38214,6 +38260,10 @@
+                 if (!s->allow_sab)
+                     goto invalid_tag;
+                 ret = JS_WriteSharedArrayBuffer(s, obj);
++                break;
++            case JS_CLASS_MAP:
++            case JS_CLASS_SET:
++                ret = JS_WriteMapSet(s, obj, p->class_id == JS_CLASS_SET);
+                 break;
+             case JS_CLASS_DATE:
+                 bc_put_u8(s, BC_TAG_DATE);
+@@ -39294,6 +39344,41 @@
+     return JS_EXCEPTION;
+ }
+ 
++static JSValue JS_ReadMapSet(BCReaderState *s, BOOL is_set)
++{
++    JSContext *ctx = s->ctx;
++    JSValue obj = JS_UNDEFINED;
++    uint32_t count, i;
++    if (bc_get_leb128(s, &count))
++        return JS_EXCEPTION;
++    obj = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, is_set ? 1 : 0);
++    if (JS_IsException(obj))
++        return obj;
++    if (BC_add_object_ref(s, obj))
++        goto fail;
++    for (i = 0; i < count; i++) {
++        JSValue args[2], result;
++        args[0] = JS_ReadObjectRec(s);
++        if (JS_IsException(args[0]))
++            goto fail;
++        args[1] = is_set ? JS_UNDEFINED : JS_ReadObjectRec(s);
++        if (JS_IsException(args[1])) {
++            JS_FreeValue(ctx, args[0]);
++            goto fail;
++        }
++        result = js_map_set(ctx, obj, is_set ? 1 : 2, args, is_set ? 1 : 0);
++        JS_FreeValue(ctx, args[0]);
++        JS_FreeValue(ctx, args[1]);
++        if (JS_IsException(result))
++            goto fail;
++        JS_FreeValue(ctx, result);
++    }
++    return obj;
++ fail:
++    JS_FreeValue(ctx, obj);
++    return JS_EXCEPTION;
++}
++
+ static JSValue JS_ReadObjectRec(BCReaderState *s)
+ {
+     JSContext *ctx = s->ctx;
+@@ -39373,6 +39458,10 @@
+         if (!s->allow_sab || !ctx->rt->sab_funcs.sab_dup)
+             goto invalid_tag;
+         obj = JS_ReadSharedArrayBuffer(s);
++        break;
++    case BC_TAG_MAP:
++    case BC_TAG_SET:
++        obj = JS_ReadMapSet(s, tag == BC_TAG_SET);
+         break;
+     case BC_TAG_DATE:
+         obj = JS_ReadDate(s);

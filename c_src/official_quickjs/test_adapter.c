@@ -313,6 +313,46 @@ static void test_native_microtasks(JSContext *ctx)
                  "queueMicrotask rejects non-callable arguments");
 }
 
+static JSValue clone_for_test(JSContext *ctx, JSValueConst receiver,
+                             int argc, JSValueConst *argv)
+{
+    (void)receiver;
+    size_t length;
+    uint8_t *bytes = JS_WriteObject(ctx, &length, argc ? argv[0] : JS_UNDEFINED,
+                                    JS_WRITE_OBJ_REFERENCE);
+    if (!bytes) return JS_EXCEPTION;
+    JSValue result = JS_ReadObject(ctx, bytes, length, JS_READ_OBJ_REFERENCE);
+    js_free(ctx, bytes);
+    return result;
+}
+
+static void test_collection_clones(JSContext *ctx, JSValue global)
+{
+    JS_SetPropertyStr(ctx, global, "cloneForTest",
+        JS_NewCFunction(ctx, clone_for_test, "cloneForTest", 1));
+    test_boolean(ctx,
+        "(()=>{const key={key:1},map=new Map([[key,key],['self',null]]);"
+        "map.set('self',map);const set=new Set([key,map]);set.add(set);"
+        "const out=cloneForTest({key,map,set});return out.key!==key&&out.map instanceof Map"
+        "&&out.set instanceof Set&&out.map.get(out.key)===out.key"
+        "&&out.map.get('self')===out.map&&out.set.has(out.set)"
+        "&&out.set.has(out.key)&&out.set.has(out.map)})()",
+        "Map and Set clones preserve cycles, object keys and shared references");
+    test_boolean(ctx,
+        "(()=>{const map=new Map([[NaN,'nan'],[-0,'zero'],['gone',1]]);"
+        "map.delete('gone');map[Symbol.iterator]=()=>{throw Error('unused')};"
+        "const out=cloneForTest(map);return out.size===2&&out.get(NaN)==='nan'"
+        "&&out.get(0)==='zero'&&[...out.keys()].length===2})()",
+        "Map clones use native entries and retain insertion order and special keys");
+    test_boolean(ctx,
+        "[new WeakMap(),new WeakSet(),new Map([[1,()=>{}]])].every(value=>{"
+        "try{cloneForTest(value);return false}catch(e){return true}})",
+        "collection clones reject weak collections and uncloneable entries");
+    JSAtom name = JS_NewAtom(ctx, "cloneForTest");
+    JS_DeleteProperty(ctx, global, name, 0);
+    JS_FreeAtom(ctx, name);
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -325,6 +365,7 @@ int main(void)
         return 1;
     }
     JSValue global = JS_GetGlobalObject(ctx);
+    test_collection_clones(ctx, global);
 
     /* Regression for Bellard commit c17f7fc1db6ee691bb73cb3aad82ea4c08ba66b8. */
     test_boolean(ctx,
@@ -336,6 +377,34 @@ int main(void)
         "return BigInt.asUintN(width,value)===unsigned"
         "&&BigInt.asIntN(width,value)===signed})})",
         "BigInt width conversion wraps negative and limb-aligned values");
+    test_boolean(ctx,
+        "['dispose','asyncDispose'].every(name=>{const d=Object.getOwnPropertyDescriptor(Symbol,name);"
+        "return typeof d.value==='symbol'&&!d.writable&&!d.enumerable&&!d.configurable"
+        "&&d.value.description==='Symbol.'+name&&Symbol.keyFor(d.value)===undefined})"
+        "&&Symbol.dispose!==Symbol.asyncDispose",
+        "resource management symbols have immutable well-known descriptors");
+    {
+        JSContext *other = done_qjs_JS_NewContext(rt);
+        check(other != NULL, "resource management peer context exists");
+        if (other) {
+            const char *names[] = {"dispose", "asyncDispose"};
+            JSValue peer_global = JS_GetGlobalObject(other);
+            JSValue first_symbol = JS_GetPropertyStr(ctx, global, "Symbol");
+            JSValue peer_symbol = JS_GetPropertyStr(other, peer_global, "Symbol");
+            for (size_t i = 0; i < 2; i++) {
+                JSValue first = JS_GetPropertyStr(ctx, first_symbol, names[i]);
+                JSValue peer = JS_GetPropertyStr(other, peer_symbol, names[i]);
+                check(done_qjs_JS_IsStrictEqual(ctx, first, peer),
+                      "resource management well-known symbol identity survives contexts");
+                JS_FreeValue(ctx, first);
+                JS_FreeValue(other, peer);
+            }
+            JS_FreeValue(ctx, first_symbol);
+            JS_FreeValue(other, peer_symbol);
+            JS_FreeValue(other, peer_global);
+            JS_FreeContext(other);
+        }
+    }
     test_module_bindings(ctx, global);
     test_reentrant_module_link(ctx, global);
     test_native_microtasks(ctx);

@@ -23,11 +23,13 @@ if source == destination or source.is_relative_to(destination) or destination.is
 if not source.is_dir():
     p.error('source must be a directory')
 destination.parent.mkdir(parents=True, exist_ok=True)
-patch = ROOT / 'patches/official-quickjs/0001-embedder-hooks.patch'
+patches = sorted(patch for patch in (ROOT / 'patches/official-quickjs').glob('*.patch')
+                 if not patch.name.startswith('v8x-'))
 with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
     fresh = Path(temporary) / 'source'
     shutil.copytree(source, fresh, symlinks=True)
-    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=fresh, check=True)
+    for patch in patches:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=fresh, check=True)
     if destination.exists():
         expected, existing = source_inventory(fresh), source_inventory(destination)
         if expected != existing:

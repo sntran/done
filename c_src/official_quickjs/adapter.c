@@ -553,6 +553,19 @@ JSContext *done_qjs_JS_NewContext(JSRuntime *rt)
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) return NULL;
     JSValue global = JS_GetGlobalObject(ctx);
+    /* These are real well-known atoms shared by every context in the runtime.
+     * Install before Deno captures primordials and FileHandle disposal methods. */
+    JSValue symbol = JS_GetPropertyStr(ctx, global, "Symbol");
+    int dispose_status = JS_DefinePropertyValueStr(ctx, symbol, "dispose",
+        JS_AtomToValue(ctx, JS_ATOM_Symbol_dispose), 0);
+    int async_dispose_status = JS_DefinePropertyValueStr(ctx, symbol, "asyncDispose",
+        JS_AtomToValue(ctx, JS_ATOM_Symbol_asyncDispose), 0);
+    JS_FreeValue(ctx, symbol);
+    if (dispose_status < 0 || async_dispose_status < 0) {
+        JS_FreeValue(ctx, global);
+        JS_FreeContext(ctx);
+        return NULL;
+    }
     JS_SetPropertyStr(ctx, global, "queueMicrotask",
         JS_NewCFunction(ctx, done_queue_microtask, "queueMicrotask", 1));
     JSValue ctor = JS_GetPropertyStr(ctx, global, "Error");

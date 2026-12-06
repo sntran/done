@@ -1,0 +1,10 @@
+--- a/quickjs-atom.h
++++ b/quickjs-atom.h
+@@ -331,5 +331,7 @@
+ DEF(Symbol_species, "Symbol.species")
+ DEF(Symbol_unscopables, "Symbol.unscopables")
+ DEF(Symbol_asyncIterator, "Symbol.asyncIterator")
++DEF(Symbol_dispose, "Symbol.dispose")
++DEF(Symbol_asyncDispose, "Symbol.asyncDispose")
+ 
+ #endif /* DEF */
