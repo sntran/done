@@ -1,0 +1,81 @@
+--- a/ext/node/polyfills/_process/process.ts
++++ b/ext/node/polyfills/_process/process.ts
+@@ -10,6 +10,8 @@
+   ObjectGetOwnPropertyNames,
+   ObjectHasOwn,
+   String,
++  StringPrototypeIndexOf,
++  StringPrototypeSlice,
+   ReflectOwnKeys,
+   ArrayPrototypeIncludes,
+   Object,
+@@ -88,11 +90,26 @@
+ /** https://nodejs.org/api/process.html#process_process_nexttick_callback_args */
+ const nextTick = _nextTick;
+ 
++// Native environment names and values end at the first NUL in Node.
++function nodeEnvString(value: string): string {
++  const end = StringPrototypeIndexOf(value, "\0");
++  return end < 0 ? value : StringPrototypeSlice(value, 0, end);
++}
++
++function denoEnvSet(name: string, value: string) {
++  name = nodeEnvString(name);
++  value = nodeEnvString(value);
++  // setenv rejects these names; Node ignores the failed assignment after
++  // performing ToString. Keep ordinary permission errors observable.
++  if (name.length === 0 || StringPrototypeIndexOf(name, "=") >= 0) return;
++  Deno.env.set(name, value);
++}
++
+ /** Wrapper of Deno.env.get, which doesn't throw type error when
+  * the env name has "=" or "\0" in it. */
+ function denoEnvGet(name: string) {
+   try {
+-    return Deno.env.get(name);
++    return Deno.env.get(nodeEnvString(name));
+   } catch (e) {
+     if (ObjectPrototypeIsPrototypeOf(TypeErrorPrototype, e)) {
+       return undefined;
+@@ -144,7 +161,7 @@
+         throw new TypeError("Cannot convert a Symbol value to a string");
+       }
+ 
+-      if (typeof value !== "string") {
++      if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+         nodeProcess ??= loadProcess();
+         nodeProcess.emitWarning(
+           "Assigning any value other than a string, number, or boolean to a " +
+@@ -155,7 +172,7 @@
+         );
+       }
+ 
+-      Deno.env.set(String(prop), String(value));
++      denoEnvSet(String(prop), String(value));
+       return true; // success
+     },
+     has: (target, prop) => {
+@@ -171,7 +188,10 @@
+         return true;
+       }
+ 
+-      Deno.env.delete(String(key));
++      const name = nodeEnvString(String(key));
++      if (name.length > 0 && StringPrototypeIndexOf(name, "=") < 0) {
++        Deno.env.delete(name);
++      }
+       return true;
+     },
+     defineProperty(target, property, attributes) {
+@@ -204,7 +224,10 @@
+         return true;
+       }
+ 
+-      Deno.env.set(String(property), String(attributes?.value));
++      if (typeof attributes?.value === "symbol") {
++        throw new TypeError("Cannot convert a Symbol value to a string");
++      }
++      denoEnvSet(String(property), String(attributes?.value));
+       return true;
+     },
+   });
