@@ -16,6 +16,14 @@ relevant Rust calls remain unchanged; native calls alone do not trigger a
 rewrite. Symbols are inspected one archive at a time without buffering the
 whole dependency graph's symbol output.
 
+The musl `statfs` result occupies 120 bytes. Cosmopolitan appends owner and
+filesystem-name fields, so a native call cannot write directly into Rust's
+buffer. The four `statfs`/`fstatfs` aliases now use a full native temporary and
+copy only the asserted musl prefix after success. Failures preserve the output;
+null outputs return `EFAULT`. The [boundary probe](../tests/statfs_abi.c) checks
+all aliases, surrounding canaries and error paths on Linux and Windows using
+the same probe bytes. Native C calls retain Cosmopolitan's full structure.
+
 Signal actions and callbacks currently support Linux x86_64 only. The
 signal entry points return `ENOSYS` on other operating systems; the bridge
 does not claim portable signal handling. The remaining libc structures,
