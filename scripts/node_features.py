@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Qualify public Node semantics under pinned Node and the exact dOne image."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+from bootstrap import ROOT, sha256
+from node_compat import child_node_path, execute, extract, runtime_identity
+
+CASES = {
+    'node_structured_clone.mjs': 'STRUCTURED_CLONE_PASS\n',
+    'node_fs_compat.cjs': 'NODE_FS_COMPAT_PASS\n',
+    'node_callbacks.cjs': 'NODE_CALLBACKS_PASS\n',
+    'node_environment_clone.cjs': 'NODE_ENVIRONMENT_CLONE_PASS\n',
+    'node_resources.mjs': 'RESOURCE_MANAGEMENT_PASS\n',
+    'node_resources.cjs': 'COMMONJS_RESOURCE_PASS\n',
+    'node_worker_collections.cjs': 'WORKER_COLLECTIONS_PASS\n',
+    'node_assert_diagnostics.cjs': 'PASS assertion source expressions, metadata, and explicit messages\n',
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidate', action='store_true')
+    parser.add_argument('--include-node-cli', action='store_true',
+                        help='also qualify the explicit Node command entry point')
+    parser.add_argument('--output', type=Path)
+    options = parser.parse_args()
+    output = options.output or ROOT / 'build/node-features' / ('candidate-results.json' if options.candidate else 'results.json')
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    logs = output.parent / (output.stem + '-logs')
+    logs.mkdir(exist_ok=True)
+    artifact, identity, loader = runtime_identity(options.candidate)
+    pin = json.loads((ROOT / 'tests/node_compat.json').read_text())['node']
+    report = dict(artifact_sha256=identity['sha256'], artifact_source='candidate' if options.candidate else 'export',
+                  node_reference_pin=pin, node_cli=options.include_node_cli, fixtures={}, runs=[], passed=False,
+                  runner_sha256=sha256(Path(__file__)), loader_sha256=sha256(loader))
+    with tempfile.TemporaryDirectory(prefix='run-', dir=output.parent) as temporary:
+        work = Path(temporary)
+        node = extract(pin, work) / 'bin/node'
+        report['reference_sha256'] = sha256(node)
+        dispatch = {
+            'node': child_node_path(work / 'node-bin', [node]),
+            'done': child_node_path(work / 'done-bin', [loader, '-', artifact, 'node']),
+        }
+        for name, expected in CASES.items():
+            source = ROOT / 'tests' / name
+            path = work / name
+            path.write_bytes(source.read_bytes())
+            report['fixtures'][name] = sha256(path)
+            modes = [('node', 'node'), ('done', 'run')]
+            if options.include_node_cli:
+                modes.append(('done', 'node'))
+            for label, mode in modes:
+                environment = {k: v for k, v in os.environ.items()
+                               if k in {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
+                environment.update(DENO_DIR=str(work / 'cache' / label / mode / name), NO_COLOR='1', DENO_NO_UPDATE_CHECK='1')
+                environment['PATH'] = dispatch[label]['directory'] + os.pathsep + environment.get('PATH', '')
+                command = ([str(node), str(path)] if label == 'node' else
+                           [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
+                           [str(loader), str(artifact), 'run', '-A', '--quiet', str(path)])
+                result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name)
+                result.update(runtime=label, mode=mode, fixture=name)
+                result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected
+                                    and sha256(path) == sha256(source) == report['fixtures'][name])
+                report['runs'].append(result)
+                print(f"{label} {mode} {name}: {'pass' if result['passed'] else 'FAIL'} ({result['status']}, {result['seconds']}s)", flush=True)
+        if options.include_node_cli:
+            probes = [
+                ('version', ['--version'], 'v' + pin['version'] + '\n'),
+                ('eval-arguments', ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))',
+                                    '--', 'two words', '--flag'], '["two words","--flag"]\n'),
+                ('esm-eval', ['--input-type=module', '-e',
+                              'import {basename} from "node:path"; console.log(basename("a/b"))'], 'b\n'),
+            ]
+            for name, arguments, expected in probes:
+                for label, prefix in [('node', [str(node)]), ('done', [str(loader), str(artifact), 'node'])]:
+                    environment = {k: v for k, v in os.environ.items()
+                                   if k in {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
+                    environment.update(DENO_DIR=str(work / 'cli-cache' / label / name),
+                                       DENO_NO_UPDATE_CHECK='1', NO_COLOR='1')
+                    environment['PATH'] = dispatch[label]['directory'] + os.pathsep + environment.get('PATH', '')
+                    result = execute(prefix + arguments, environment, work, 30, logs, label + '-cli-' + name)
+                    result.update(runtime=label, mode='node', probe=name)
+                    result['passed'] = result['status'] == 'pass' and result['stdout'] == expected
+                    report['runs'].append(result)
+                    print(f"{label} CLI {name}: {'pass' if result['passed'] else 'FAIL'} ({result['status']}, {result['seconds']}s)", flush=True)
+        report['unchanged'] = (sha256(artifact) == identity['sha256']
+                               and sha256(node) == report['reference_sha256']
+                               and sha256(Path(__file__)) == report['runner_sha256']
+                               and sha256(loader) == report['loader_sha256'])
+        report['passed'] = report['unchanged'] and all(row['passed'] for row in report['runs'])
+    output.write_text(json.dumps(report, indent=2) + '\n')
+    print('Evidence: ' + str(output))
+    return 0 if report['passed'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

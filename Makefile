@@ -115,6 +115,20 @@ node-compat:
 node-apps:
 	$(PYTHON) scripts/node_apps.py
 
+.PHONY: node-features node-compat-extended
+node-features:
+	$(PYTHON) scripts/node_features.py --include-node-cli
+
+node-compat-extended:
+	$(PYTHON) scripts/node_compat.py --extended
+
+.PHONY: test-statfs-abi test-statfs-abi-windows
+test-statfs-abi:
+	$(PYTHON) scripts/test_statfs_abi.py
+
+test-statfs-abi-windows:
+	$(PYTHON) scripts/test_statfs_abi.py --windows
+
 test-socket-abi:
 	$(PYTHON) scripts/test_socket_abi.py
 

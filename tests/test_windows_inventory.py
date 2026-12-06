@@ -21,7 +21,8 @@ class WindowsInventoryTests(unittest.TestCase):
             script = (ROOT / 'scripts/verify_windows_abi.ps1').read_text()
             command = ('& {' + script + '} -Bundle ' + quote(native(work)) +
                        ' -Report ' + quote(native(work / 'report.json')) + ' -InventoryOnly')
-            names = ['socket-constants-errors-ipv4-ipv6', 'rust-error-strings', 'rust-thread-contention']
+            names = ['statfs-musl-buffer-boundary', 'socket-constants-errors-ipv4-ipv6',
+                     'rust-error-strings', 'rust-thread-contention']
             cases = [dict(name=name, program='fixture.com', arguments=[], sha256='0' * 64,
                           field='passed', expected=True) for name in names]
             providers = []
@@ -43,6 +44,7 @@ class WindowsInventoryTests(unittest.TestCase):
 
             invoke(cases, True)
             invoke(cases[:-1], False)
+            invoke(cases[1:], False)  # Missing the statfs boundary probe is a failure.
             duplicate = copy.deepcopy(cases)
             duplicate[-1] = duplicate[-2]
             invoke(duplicate, False)

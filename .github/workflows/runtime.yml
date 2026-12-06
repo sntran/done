@@ -42,6 +42,7 @@ jobs:
       - name: Build and qualify the Linux artifact
         run: |
           make test
+          make test-adapter-asan
           python3 scripts/ape.py --optimize --jobs 2
           # Use privileged private namespaces on the hosted Ubuntu runner;
           # leave its AppArmor/user-namespace security settings unchanged.
@@ -49,11 +50,13 @@ jobs:
           sudo -E env "PATH=$PATH" python3 scripts/capabilities.py --candidate --hide-source
           make test-portable-poll
           make test-socket-abi
+          make test-statfs-abi
           python3 scripts/probe_rust.py --optimize
       - name: Check Node compatibility baseline and unchanged npm application
         run: |
           python3 scripts/node_compat.py --candidate --check-baseline
           python3 scripts/node_apps.py --candidate
+          python3 scripts/node_features.py --candidate --include-node-cli
       - name: Export the qualified Linux bytes and check installed size
         run: |
           sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
@@ -87,6 +90,8 @@ jobs:
           shutil.copy2('scripts/verify_windows_abi.ps1', bundle / 'verify_windows_abi.ps1')
           abi = []
           for program, report, checks in [
+              ('build/statfs-abi-test/statfs-abi.com', 'build/statfs-abi-test/result.json',
+               [('statfs-musl-buffer-boundary', [], 'passed', True)]),
               ('build/socket-abi-test/socket-abi.com', 'build/socket-abi-test/result.json',
                [('socket-constants-errors-ipv4-ipv6', [], 'passed', True)]),
               ('build/rust-entry-probe/rust-entry-bridge-optimized.com', 'build/rust-entry-probe/bridge-optimized-result.json',
@@ -136,10 +141,14 @@ jobs:
             build/candidate-source-hidden-capabilities.json
             build/portable-poll-test/result.json
             build/socket-abi-test/result.json
+            build/statfs-abi-test/result.json
+            build/official-adapter-test/asan-result.json
             build/rust-entry-probe/bridge-optimized-result.json
             build/node-compat/candidate-results.json
             build/node-compat/candidate-results-logs/
             build/node-apps/candidate-results.json
+            build/node-features/candidate-results.json
+            build/node-features/candidate-results-logs/
           retention-days: 7
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: always() && steps.cache.outputs.cache-hit != 'true'

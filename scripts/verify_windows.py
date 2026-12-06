@@ -76,6 +76,39 @@ def runtime_cases(version):
          'new TextEncoder().encode("abc")); '
          'console.log(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join(""))'],
          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n'),
+        ('node_cli', ['node', '-e', 'console.log(require("node:path").basename("a/b"))'], 'b\n'),
+        ('node_statfs', ['eval', 'import {statfsSync,promises} from "node:fs"; '
+         'const s=statfsSync("."); const b=statfsSync(".",{bigint:true}); '
+         'const a=await promises.statfs("."); '
+         'if(s.bsize<=0||a.blocks<=0||typeof b.blocks!=="bigint") throw Error("statfs"); '
+         'console.log("statfs-ok")'], 'statfs-ok\n'),
+        ('collection_clone', ['eval', 'const key={}; const map=new Map([[key,key]]); '
+         'const set=new Set([map]); map.set("self",map); set.add(set); '
+         'const out=structuredClone({key,map,set}); '
+         'if(out.map.get(out.key)!==out.key||out.map.get("self")!==out.map||!out.set.has(out.set)) '
+         'throw Error("collection clone"); console.log("clone-ok")'], 'clone-ok\n'),
+        ('node_worker', ['eval', 'import {Worker} from "node:worker_threads"; '
+         'const w=new Worker(\'const {parentPort,workerData}=require("node:worker_threads"); '
+         'parentPort.postMessage(workerData.get("answer"));\','
+         '{eval:true,workerData:new Map([["answer",42]])}); '
+         'const value=await new Promise((resolve,reject)=>{w.once("message",resolve);w.once("error",reject)}); '
+         'await w.terminate(); console.log(value)'], '42\n'),
+        ('node_environment_clone', ['eval', 'import process from "node:process"; '
+         'import {types} from "node:util"; const env=process.env; '
+         'const copy=structuredClone({env,map:new Map([[env,env]])}); '
+         'if(types.isProxy(env)||copy.map.get(copy.env)!==copy.env||!Object.keys(copy.env).every(k=>copy.env[k]===env[k])) '
+         'throw Error("environment snapshot"); '
+         'let rejected=false; try {structuredClone(new Proxy(env,{}))} '
+         'catch(e){rejected=e.name==="DataCloneError"} '
+         'if(!rejected) throw Error("ordinary proxy cloned"); console.log("env-clone-ok")'], 'env-clone-ok\n'),
+        ('node_resource_disposal', ['eval', 'import fs from "node:fs/promises"; '
+         'import os from "node:os"; import path from "node:path"; '
+         'const dir=await fs.mkdtemp(path.join(os.tmpdir(),"done-using-")); '
+         'try {const file=path.join(dir,"a"); await fs.writeFile(file,"resource"); let saved; '
+         '{await using handle=await fs.open(file,"r"); saved=handle; '
+         'if(await handle.readFile("utf8")!=="resource") throw Error("read");} '
+         'if(saved.fd!==-1) throw Error("not disposed"); console.log("dispose-ok");} '
+         'finally {await fs.rm(dir,{recursive:true,force:true})}'], 'dispose-ok\n'),
     ]
 
 

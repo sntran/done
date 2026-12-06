@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $Bundle=(Resolve-Path $Bundle).Path
 $cases=Get-Content -Raw (Join-Path $Bundle 'abi-cases.json') | ConvertFrom-Json
 $linux=Get-Content -Raw (Join-Path $Bundle 'linux-result.json') | ConvertFrom-Json
-$required=@('socket-constants-errors-ipv4-ipv6','rust-error-strings','rust-thread-contention')
+$required=@('statfs-musl-buffer-boundary','socket-constants-errors-ipv4-ipv6','rust-error-strings','rust-thread-contention')
 $crypto=@($linux.crypto_probe.results)
 $inventoryGood=$linux.crypto_probe.passed -eq $true -and $crypto.Count -gt 0
 foreach ($probe in $crypto) {

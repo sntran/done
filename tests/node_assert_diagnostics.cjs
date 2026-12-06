@@ -41,4 +41,17 @@ assert.strictEqual(capture(() => assert.ok(false, sentinel)), sentinel);
 assert.strictEqual(capture(() => assert.ok()).message,
   'No value argument passed to `assert.ok()`');
 
+const applied = capture(() => { assert['ok']["apply"](null, [0]); });
+assert.match(applied.message, /assert\['ok'\]\["apply"\]\(null, \[0\]\)/);
+const called = capture(() => { assert.ok.call(null, 0); });
+assert.match(called.message, /assert\.ok\.call\(null, 0\)/);
+const reflected = capture(() => { Reflect.apply(assert.ok, null, [false]); });
+assert.match(reflected.message, /Reflect\.apply\(assert\.ok, null, \[false\]\)/);
+const constructed = capture(() => new Function('assert', 'assert(1 === 2)')(assert));
+assert.match(constructed.message, /assert\(1 === 2\)/);
+const evaluated = capture(() => eval('void 0;\nassert.ok(2 === 3)'));
+assert.match(evaluated.message, /assert\.ok\(2 === 3\)/);
+const retained = eval('(function retainedAssertion() { assert.ok(3 === 4); })');
+eval('void "a later native eval must not replace retained source"');
+assert.match(capture(retained).message, /assert\.ok\(3 === 4\)/);
 console.log('PASS assertion source expressions, metadata, and explicit messages');
