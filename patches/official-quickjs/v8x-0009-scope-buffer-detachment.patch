@@ -1,0 +1,51 @@
+--- a/src/quickjs/arraybuffer.rs
++++ b/src/quickjs/arraybuffer.rs
+@@ -33,6 +33,18 @@
+ fn backing_registry() -> &'static Mutex<BackingRegistry> {
+   static REG: OnceLock<Mutex<BackingRegistry>> = OnceLock::new();
+   REG.get_or_init(|| Mutex::new(BackingRegistry::default()))
++}
++
++fn registry_add(reg: &mut BackingRegistry, key: usize, inner: *mut BsInner) {
++  // A null pointer is shared by unrelated empty or detached buffers.
++  if key != 0 { reg.aliases.entry(key).or_default().push(inner as usize); }
++}
++
++fn aliases_for_runtime(reg: &BackingRegistry, key: usize, rt: *mut JSRuntime) -> Vec<usize> {
++  if key == 0 { return Vec::new(); }
++  reg.aliases.get(&key).into_iter().flatten().copied()
++    .filter(|address| unsafe { (*(*address as *mut BsInner)).runtime == rt })
++    .collect()
+ }
+ 
+ fn registry_remove(reg: &mut BackingRegistry, key: usize, inner: *mut BsInner) {
+@@ -366,7 +378,7 @@
+     let mut reg = backing_registry().lock().unwrap();
+     (*inner).runtime = JS_GetRuntime(ctx);
+     (*inner).retained_val = JS_DupValue(ctx, buf);
+-    reg.aliases.entry(data as usize).or_default().push(inner as usize);
++    registry_add(&mut reg, data as usize, inner);
+   }
+   make_shared_ref(inner)
+ }
+@@ -943,7 +955,7 @@
+   let mut releases = Vec::new();
+   {
+     let mut reg = backing_registry().lock().unwrap();
+-    let inners = reg.aliases.get(&(data as usize)).cloned().unwrap_or_default();
++    let inners = aliases_for_runtime(&reg, data as usize, unsafe { JS_GetRuntime(ctx) });
+     let mut copies = Vec::new();
+     for address in &inners {
+       let b = unsafe { &*(*address as *mut BsInner) };
+@@ -960,10 +972,10 @@
+       };
+       copies.push((*address, copy));
+     }
+-    reg.aliases.remove(&(data as usize));
+     for (address, copy) in copies {
+       let inner = address as *mut BsInner;
+       let b = unsafe { &mut *inner };
++      registry_remove(&mut reg, b.data as usize, inner);
+       owner_remove(b.data as usize, inner);
+       b.data = copy;
+       b.owns_malloc = true;

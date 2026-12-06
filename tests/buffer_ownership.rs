@@ -61,7 +61,7 @@ mod subject {
             let store = BsInner::boxed(data, 4, false, noop_deleter, ptr::null_mut(), false);
             let mut reg = backing_registry().lock().unwrap();
             unsafe { (*store).runtime = runtime as *mut JSRuntime; (*store).retained_val = JSValue(value); }
-            reg.aliases.entry(data as usize).or_default().push(store as usize);
+            registry_add(&mut reg, data as usize, store);
             (store, data)
         }
         fn drop_on_thread(address: usize) -> std::thread::JoinHandle<()> {
@@ -73,6 +73,49 @@ mod subject {
         }
         fn records(runtime: usize) -> Vec<(usize, usize, ThreadId)> {
             releases().lock().unwrap().iter().filter(|r| r.0 == runtime).copied().collect()
+        }
+        #[test]
+        fn null_data_does_not_alias_unrelated_runtime_buffers() {
+            let first = BsInner::new_allocated(0, false);
+            let second = BsInner::new_allocated(0, false);
+            {
+                let mut reg = backing_registry().lock().unwrap();
+                unsafe {
+                    (*first).runtime = 0x601 as *mut JSRuntime;
+                    (*first).retained_val = JSValue(1);
+                    (*second).runtime = 0x602 as *mut JSRuntime;
+                    (*second).retained_val = JSValue(2);
+                }
+                registry_add(&mut reg, 0, first);
+                registry_add(&mut reg, 0, second);
+                assert!(!reg.aliases.contains_key(&0));
+                assert!(aliases_for_runtime(&reg, 0, 0x601 as *mut JSRuntime).is_empty());
+            }
+            drop_on_thread(first as usize).join().unwrap();
+            drop_on_thread(second as usize).join().unwrap();
+            drain_deferred_backing_stores(0x601 as *mut JSRuntime);
+            assert_eq!(records(0x601).len(), 1);
+            assert!(records(0x602).is_empty());
+            drain_deferred_backing_stores(0x602 as *mut JSRuntime);
+            assert_eq!(records(0x602).len(), 1);
+        }
+        #[test]
+        fn nonnull_detachment_is_scoped_to_the_owning_runtime() {
+            let (first, data1) = unsafe { make_store(0x701, 1) };
+            let (second, data2) = unsafe { make_store(0x702, 2) };
+            {
+                let mut reg = backing_registry().lock().unwrap();
+                // Model an externally shared pointer present in two runtimes.
+                registry_add(&mut reg, data1 as usize, second);
+                assert_eq!(aliases_for_runtime(&reg, data1 as usize, 0x701 as *mut JSRuntime), vec![first as usize]);
+                assert_eq!(aliases_for_runtime(&reg, data1 as usize, 0x702 as *mut JSRuntime), vec![second as usize]);
+                registry_remove(&mut reg, data1 as usize, second);
+            }
+            drop_on_thread(first as usize).join().unwrap();
+            drop_on_thread(second as usize).join().unwrap();
+            drain_deferred_backing_stores(0x701 as *mut JSRuntime);
+            drain_deferred_backing_stores(0x702 as *mut JSRuntime);
+            unsafe { free(data1); free(data2); }
         }
         #[test]
         fn active_owner_thread_releases_without_accumulating_a_queue() {

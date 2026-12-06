@@ -8,15 +8,18 @@ if (isMainThread) {
   const set = new Set([key, map]);
   map.set('self', map);
   set.add(set);
-  const data = { key, map, set };
+  const empty = new ArrayBuffer(0);
+  const data = { key, map, set, empty, emptyAlias: empty };
   const cloned = structuredClone(data);
   assert.notEqual(cloned.key, key);
   assert.equal(cloned.map.get(cloned.key), cloned.key);
   assert.equal(cloned.map.get('self'), cloned.map);
   assert.ok(cloned.set.has(cloned.set));
   assert.ok(cloned.set.has(cloned.map));
+  assert.equal(cloned.empty, cloned.emptyAlias);
   const timeout = setTimeout(() => { throw new Error('Worker did not finish'); }, 10000);
-  const worker = new Worker(__filename, { workerData: data });
+  const worker = new Worker(__filename, { workerData: data, transferList: [empty] });
+  assert.equal(empty.detached, true);
   let messages = 0;
   worker.on('error', error => { throw error; });
   worker.on('message', result => {
@@ -25,6 +28,9 @@ if (isMainThread) {
     assert.equal(result.map.get('self'), result.map);
     assert.ok(result.set.has(result.set));
     assert.ok(result.set.has(result.map));
+    assert.equal(result.empty, result.emptyAlias);
+    assert.equal(result.empty.byteLength, 0);
+    assert.equal(result.empty.detached, false);
   });
   worker.on('exit', code => {
     clearTimeout(timeout);
@@ -36,5 +42,8 @@ if (isMainThread) {
   assert.equal(workerData.map.get(workerData.key), workerData.key);
   assert.equal(workerData.map.get('self'), workerData.map);
   assert.ok(workerData.set.has(workerData.set));
-  parentPort.postMessage(workerData);
+  assert.equal(workerData.empty, workerData.emptyAlias);
+  assert.equal(workerData.empty.detached, false);
+  parentPort.postMessage(workerData, [workerData.empty]);
+  assert.equal(workerData.empty.detached, true);
 }
