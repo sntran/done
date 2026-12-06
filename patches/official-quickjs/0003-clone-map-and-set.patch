@@ -39,7 +39,7 @@
 +    int ret = -1;
 +    if (count > SIZE_MAX / (2 * sizeof(*values)))
 +        return JS_ThrowOutOfMemory(ctx), -1;
-+    values = js_malloc(ctx, max_int(count, 1) * (is_set ? 1 : 2) * sizeof(*values));
++    values = js_malloc(ctx, (count ? count : 1) * (is_set ? 1 : 2) * sizeof(*values));
 +    if (!values)
 +        return -1;
 +    list_for_each(el, &map->records) {

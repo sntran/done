@@ -1,0 +1,35 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -60043,11 +60043,31 @@
+ 
+     size_log2 = typed_array_size_log2(classid);
+     if (JS_VALUE_GET_TAG(argv[0]) != JS_TAG_OBJECT) {
+-        if (JS_ToIndex(ctx, &len, argv[0]))
++        if (JS_ToIndex(ctx, &len, argv[0])) {
++            /* Match Node's native typed-array diagnostics without changing
++               coercion or accepting lengths the engine cannot represent. */
++            if (JS_IsNumber(argv[0])) {
++                double number;
++                JS_ToFloat64(ctx, &number, argv[0]);
++                if (number <= -1 || number >= 9007199254740992.0) {
++                    JSValue error = JS_GetException(ctx);
++                    JS_FreeValue(ctx, error);
++                    const char *text = JS_ToCString(ctx, argv[0]);
++                    if (!text)
++                        return JS_EXCEPTION;
++                    JS_ThrowRangeError(ctx, "Invalid typed array length: %s", text);
++                    JS_FreeCString(ctx, text);
++                }
++            }
+             return JS_EXCEPTION;
++        }
+         obj = js_create_from_ctor(ctx, new_target, classid);
+         if (JS_IsException(obj))
+             return JS_EXCEPTION;
++        if (len > ((uint64_t)INT32_MAX >> size_log2)) {
++            JS_ThrowRangeError(ctx, "Invalid typed array length: %" PRIu64, len);
++            goto fail;
++        }
+         buffer = js_array_buffer_constructor1(ctx, JS_UNDEFINED,
+                                               len << size_log2,
+                                               NULL);

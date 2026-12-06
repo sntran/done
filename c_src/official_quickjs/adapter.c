@@ -49,6 +49,99 @@ bool done_qjs_JS_IsPromise(JSValue v) { return done_class(v, JS_CLASS_PROMISE); 
 bool done_qjs_JS_IsProxy(JSValue v) { return done_class(v, JS_CLASS_PROXY); }
 bool done_qjs_JS_IsWeakMap(JSValue v) { return done_class(v, JS_CLASS_WEAKMAP); }
 bool done_qjs_JS_IsWeakSet(JSValue v) { return done_class(v, JS_CLASS_WEAKSET); }
+bool done_qjs_JS_IsPlainObject(JSValue v) { return done_class(v, JS_CLASS_OBJECT); }
+int done_qjs_JS_CollectionType(JSValue v)
+{ return done_class(v, JS_CLASS_MAP) ? 1 : done_class(v, JS_CLASS_SET) ? 2 : 0; }
+JSValue done_qjs_JS_CollectionEntries(JSContext *ctx, JSValue value)
+{
+    int type = done_qjs_JS_CollectionType(value);
+    if (!type) return JS_ThrowTypeError(ctx, "expected Map or Set");
+    JSMapState *map = JS_GetOpaque(value, type == 1 ? JS_CLASS_MAP : JS_CLASS_SET);
+    unsigned width = type == 1 ? 2 : 1;
+    if (map->record_count > UINT32_MAX / width)
+        return JS_ThrowRangeError(ctx, "collection too large to clone");
+    JSValue array = JS_NewArray(ctx);
+    if (JS_IsException(array)) return array;
+    struct list_head *entry;
+    uint32_t index = 0;
+    list_for_each(entry, &map->records) {
+        JSMapRecord *record = list_entry(entry, JSMapRecord, link);
+        if (record->empty) continue;
+        if (JS_DefinePropertyValueUint32(ctx, array, index++, JS_DupValue(ctx, record->key), JS_PROP_C_W_E) < 0)
+            goto fail;
+        if (type == 1 && JS_DefinePropertyValueUint32(ctx, array, index++, JS_DupValue(ctx, record->value), JS_PROP_C_W_E) < 0)
+            goto fail;
+    }
+    return array;
+ fail:
+    JS_FreeValue(ctx, array);
+    return JS_EXCEPTION;
+}
+JSValue done_qjs_JS_NewCloneCollection(JSContext *ctx, int type)
+{
+    if (type != 1 && type != 2) return JS_ThrowTypeError(ctx, "invalid collection type");
+    return js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, type == 2);
+}
+int done_qjs_JS_AddCloneCollection(JSContext *ctx, JSValue collection, JSValue key, JSValue value)
+{
+    int type = done_qjs_JS_CollectionType(collection);
+    if (!type) return -1;
+    JSValueConst args[2] = {key, value};
+    JSValue result = js_map_set(ctx, collection, type == 1 ? 2 : 1, args, type == 2);
+    int ok = !JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    return ok ? 0 : -1;
+}
+int done_qjs_JS_OwnEnumerableProperty(JSContext *ctx, JSValue obj, JSAtom atom)
+{
+    JSPropertyDescriptor descriptor;
+    int result = JS_GetOwnProperty(ctx, &descriptor, obj, atom);
+    if (result <= 0) return result;
+    int enumerable = !!(descriptor.flags & JS_PROP_ENUMERABLE);
+    JS_FreeValue(ctx, descriptor.value);
+    JS_FreeValue(ctx, descriptor.getter);
+    JS_FreeValue(ctx, descriptor.setter);
+    return enumerable;
+}
+int done_qjs_JS_DefineCloneProperty(JSContext *ctx, JSValue obj, JSAtom atom, JSValue value)
+{ return JS_DefinePropertyValue(ctx, obj, atom, value, JS_PROP_C_W_E); }
+JSValue done_qjs_JS_NewCloneArray(JSContext *ctx, uint32_t length)
+{
+    JSValue array = JS_NewArray(ctx);
+    if (!JS_IsException(array) && JS_SetPropertyStr(ctx, array, "length", JS_NewUint32(ctx, length)) < 0) {
+        JS_FreeValue(ctx, array);
+        return JS_EXCEPTION;
+    }
+    return array;
+}
+int done_qjs_JS_CloneViewInfo(JSContext *ctx, JSValue view, JSValue *buffer,
+                            uint32_t *offset, uint32_t *length)
+{
+    if (!JS_IsObject(view)) return 0;
+    JSObject *obj = JS_VALUE_GET_OBJ(view);
+    int type;
+    if (obj->class_id == JS_CLASS_DATAVIEW) type = 255;
+    else if (obj->class_id >= JS_CLASS_UINT8C_ARRAY && obj->class_id <= JS_CLASS_FLOAT64_ARRAY)
+        type = obj->class_id - JS_CLASS_UINT8C_ARRAY + 1;
+    else return 0;
+    JSTypedArray *array = obj->u.typed_array;
+    if (array->buffer->u.array_buffer->detached) {
+        JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
+        return -1;
+    }
+    *offset = array->offset;
+    *length = type == 255 ? array->length : obj->u.array.count;
+    *buffer = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, array->buffer));
+    return type;
+}
+JSValue done_qjs_JS_NewCloneView(JSContext *ctx, int type, JSValue buffer,
+                               uint32_t offset, uint32_t length)
+{
+    JSValueConst args[3] = {buffer, JS_NewUint32(ctx, offset), JS_NewUint32(ctx, length)};
+    if (type == 255) return js_dataview_constructor(ctx, JS_UNDEFINED, 3, args);
+    if (type < 1 || type > JS_TYPED_ARRAY_COUNT) return JS_ThrowTypeError(ctx, "invalid view type");
+    return js_typed_array_constructor(ctx, JS_UNDEFINED, 3, args, JS_CLASS_UINT8C_ARRAY + type - 1);
+}
 bool done_qjs_JS_IsStrictEqual(JSContext *ctx, JSValue a, JSValue b) { return js_strict_eq(ctx, a, b) != 0; }
 void done_qjs_JS_SetCanBlock(JSRuntime *rt, bool enabled) { JS_SetCanBlock(rt, enabled); }
 const char *done_qjs_JS_ToCStringLen2(JSContext *ctx, size_t *len, JSValue v, bool cesu8) { return JS_ToCStringLen2(ctx, len, v, cesu8); }
@@ -463,6 +556,67 @@ static JSValue done_set_stack(JSContext *ctx, JSValue this_val, int argc, JSValu
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
+static int done_call_forwarder(JSContext *ctx, JSValue function)
+{
+    if (done_class(function, JS_CLASS_BOUND_FUNCTION)) return 1;
+    JSCFunctionType apply = {.generic_magic = js_function_apply};
+    return JS_IsCFunction(ctx, function, apply.generic, 0) ||
+           JS_IsCFunction(ctx, function, js_function_call, 0) ||
+           JS_IsCFunction(ctx, function, js_reflect_apply, 0) ||
+           JS_IsCFunction(ctx, function, js_reflect_construct, 0);
+}
+/* Native eval sources stay private and weakly associated with their errors.
+ * Never publish source text on a JavaScript-visible property. */
+static JSValue done_source_line(JSContext *ctx, JSValue source, int line)
+{
+    JSString *text = JS_VALUE_GET_STRING(source);
+    int start = 0, current = 1;
+    for (int i = 0; i <= text->len; i++) {
+        int c = i == text->len ? '\n' : string_get(text, i);
+        if (c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029) {
+            if (current == line) return js_sub_string(ctx, text, start, i);
+            if (c == '\r' && i + 1 < text->len && string_get(text, i + 1) == '\n') i++;
+            start = i + 1;
+            current++;
+        }
+    }
+    return JS_UNDEFINED;
+}
+static void done_record_source(JSContext *ctx, JSValue error, JSValue source,
+                               int line, int column)
+{
+    if (!JS_IsString(source) || !JS_IsObject(ctx->rt->done_stack_sources)) return;
+    JSValue text = done_source_line(ctx, source, line);
+    if (!JS_IsString(text)) { JS_FreeValue(ctx, text); return; }
+    JSValue record = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(record)) { JS_FreeValue(ctx, text); return; }
+    JS_DefinePropertyValueStr(ctx, record, "source", text, 0);
+    JS_DefinePropertyValueStr(ctx, record, "column", JS_NewInt32(ctx, column > 0 ? column - 1 : 0), 0);
+    JSValue args[] = {error, record};
+    JSValue result = js_map_set(ctx, ctx->rt->done_stack_sources, 2, args, MAGIC_WEAK);
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, record);
+}
+static JSValue done_captured_property(JSContext *ctx, JSValue error, const char *name)
+{
+    if (!JS_IsObject(error) || !JS_IsObject(ctx->rt->done_stack_sources)) return JS_UNDEFINED;
+    JSValue record = js_map_get(ctx, ctx->rt->done_stack_sources, 1, &error, MAGIC_WEAK);
+    if (JS_IsUndefined(record) || JS_IsException(record)) return record;
+    JSValue result = JS_GetPropertyStr(ctx, record, name);
+    JS_FreeValue(ctx, record);
+    return result;
+}
+JSValue done_qjs_JS_GetCapturedSourceLine(JSContext *ctx, JSValue error)
+{
+    return done_captured_property(ctx, error, "source");
+}
+int done_qjs_JS_GetCapturedSourceColumn(JSContext *ctx, JSValue error)
+{
+    JSValue value = done_captured_property(ctx, error, "column");
+    int column = JS_IsNumber(value) ? JS_VALUE_GET_INT(value) : -1;
+    JS_FreeValue(ctx, value);
+    return column;
+}
 static void done_prepare_backtrace(JSContext *ctx, JSValue error,
                                    const char *filename, int line, int column, int flags)
 {
@@ -494,6 +648,9 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
             flags &= ~JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL; continue;
         }
         if (!JS_IsObject(sf->cur_func)) continue;
+        /* Transparent call/apply/construct intrinsics are not user frames.
+         * In particular they must not consume a one-frame assertion trace. */
+        if (done_call_forwarder(ctx, sf->cur_func)) continue;
         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
         const char *file = NULL;
         int frame_line = 0, frame_column = 0;
@@ -502,6 +659,8 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
             if (b->has_debug) {
                 file = JS_AtomToCString(ctx, b->debug.filename);
                 frame_line = find_line_num(ctx, b, sf->cur_pc ? sf->cur_pc - b->byte_code_buf - 1 : 0, &frame_column);
+                if (index == 0)
+                    done_record_source(ctx, error, b->debug.done_eval_source, frame_line, frame_column);
             }
         }
         JS_SetPropertyUint32(ctx, sites, index++, done_call_site(ctx, sf->cur_func, file, frame_line, frame_column, sf));
@@ -552,6 +711,14 @@ JSContext *done_qjs_JS_NewContext(JSRuntime *rt)
 {
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) return NULL;
+    if (JS_IsUndefined(rt->done_stack_sources)) {
+        rt->done_stack_sources = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_WEAK);
+        if (JS_IsException(rt->done_stack_sources)) {
+            rt->done_stack_sources = JS_UNDEFINED;
+            JS_FreeContext(ctx);
+            return NULL;
+        }
+    }
     JSValue global = JS_GetGlobalObject(ctx);
     /* These are real well-known atoms shared by every context in the runtime.
      * Install before Deno captures primordials and FileHandle disposal methods. */

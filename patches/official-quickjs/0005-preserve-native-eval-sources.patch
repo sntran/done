@@ -1,0 +1,177 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -335,6 +335,7 @@
+     JSValue *done_kept_objects;
+     size_t done_kept_count, done_kept_capacity;
+     JSValue done_uncatchable_error;
++    JSValue done_stack_sources;
+     const char *rt_info;
+ 
+     int atom_hash_size; /* power of two */
+@@ -533,6 +534,8 @@
+ struct JSContext {
+     JSGCObjectHeader header; /* must come first */
+     JSValue done_prepare_stack;
++    JSValue done_eval_source;
++    const uint8_t *done_eval_input;
+     JSRuntime *rt;
+     struct list_head link;
+ 
+@@ -740,6 +743,7 @@
+         int pc2line_len;
+         uint8_t *pc2line_buf;
+         char *source;
++        JSValue done_eval_source;
+     } debug;
+ } JSFunctionBytecode;
+ 
+@@ -2152,6 +2156,7 @@
+     JS_UpdateStackTop(rt);
+ 
+     rt->current_exception = JS_UNINITIALIZED;
++    rt->done_stack_sources = JS_UNDEFINED;
+ 
+     return rt;
+  fail:
+@@ -2455,6 +2460,9 @@
+ 
+     done_clear_kept(rt);
+     JS_FreeValueRT(rt, rt->done_uncatchable_error);
++    JSValue done_sources = rt->done_stack_sources;
++    rt->done_stack_sources = JS_UNDEFINED;
++    JS_FreeValueRT(rt, done_sources);
+     JS_FreeValueRT(rt, rt->current_exception);
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+@@ -2648,6 +2656,7 @@
+     if (!ctx)
+         return NULL;
+     ctx->done_prepare_stack = JS_UNDEFINED;
++    ctx->done_eval_source = JS_UNDEFINED;
+     js_rc(ctx)->ref_count = 1;
+     add_gc_object(rt, &ctx->header, JS_GC_OBJ_TYPE_JS_CONTEXT);
+ 
+@@ -2776,6 +2785,7 @@
+     }
+ 
+     JS_MarkValue(rt, ctx->done_prepare_stack, mark_func);
++    JS_MarkValue(rt, ctx->done_eval_source, mark_func);
+     JS_MarkValue(rt, ctx->global_obj, mark_func);
+     JS_MarkValue(rt, ctx->global_var_obj, mark_func);
+ 
+@@ -2852,6 +2862,7 @@
+     js_free_modules(ctx, JS_FREE_MODULE_ALL);
+ 
+     JS_FreeValue(ctx, ctx->done_prepare_stack);
++    JS_FreeValue(ctx, ctx->done_eval_source);
+     JS_FreeValue(ctx, ctx->global_obj);
+     JS_FreeValue(ctx, ctx->global_var_obj);
+ 
+@@ -6671,6 +6682,8 @@
+             for(i = 0; i < b->cpool_count; i++) {
+                 JS_MarkValue(rt, b->cpool[i], mark_func);
+             }
++            if (b->has_debug)
++                JS_MarkValue(rt, b->debug.done_eval_source, mark_func);
+             if (b->realm)
+                 mark_func(rt, &b->realm->header);
+         }
+@@ -6950,6 +6963,7 @@
+         hp->js_func_code_size += b->byte_code_len;
+     }
+     if (b->has_debug) {
++        compute_value_size(b->debug.done_eval_source, hp);
+         js_func_size += sizeof(*b) - offsetof(JSFunctionBytecode, debug);
+         if (b->debug.source) {
+             memory_used_count++;
+@@ -36204,6 +36218,13 @@
+         b->debug.pc2line_len = fd->pc2line.size;
+         b->debug.source = fd->source;
+         b->debug.source_len = fd->source_len;
++        /* Native eval/Function sources belong to their actual bytecode,
++           including nested functions retained after a later eval. */
++        b->debug.done_eval_source = JS_UNDEFINED;
++        if (ctx->done_eval_input && fd->get_line_col_cache &&
++            fd->get_line_col_cache->buf_start == ctx->done_eval_input) {
++            b->debug.done_eval_source = JS_DupValue(ctx, ctx->done_eval_source);
++        }
+     }
+     if (fd->scopes != fd->def_scope_array)
+         js_free(ctx, fd->scopes);
+@@ -36299,6 +36320,7 @@
+         JS_FreeAtomRT(rt, b->debug.filename);
+         js_free_rt(rt, b->debug.pc2line_buf);
+         js_free_rt(rt, b->debug.source);
++        JS_FreeValueRT(rt, b->debug.done_eval_source);
+     }
+ 
+     remove_gc_object(&b->header);
+@@ -37320,7 +37342,19 @@
+     str = JS_ToCStringLen(ctx, &len, val);
+     if (!str)
+         return JS_EXCEPTION;
++    JSValue source = JS_NewStringLen(ctx, str, len);
++    if (JS_IsException(source)) {
++        JS_FreeCString(ctx, str);
++        return source;
++    }
++    JSValue saved_source = ctx->done_eval_source;
++    const uint8_t *saved_input = ctx->done_eval_input;
++    ctx->done_eval_source = source;
++    ctx->done_eval_input = (const uint8_t *)str;
+     ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", flags, scope_idx);
++    ctx->done_eval_source = saved_source;
++    ctx->done_eval_input = saved_input;
++    JS_FreeValue(ctx, source);
+     JS_FreeCString(ctx, str);
+     return ret;
+ }
+@@ -37489,7 +37523,7 @@
+     BC_TAG_SET,
+ } BCTagEnum;
+ 
+-#define BC_VERSION 5
++#define BC_VERSION 6
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -37890,6 +37924,10 @@
+         } else {
+             bc_put_leb128(s, 0);
+         }
++        bc_put_u8(s, JS_IsString(b->debug.done_eval_source));
++        if (JS_IsString(b->debug.done_eval_source) &&
++            JS_WriteObjectRec(s, b->debug.done_eval_source))
++            goto fail;
+     }
+ 
+     for(i = 0; i < b->cpool_count; i++) {
+@@ -38932,6 +38970,7 @@
+         bc_read_trace(s, "}\n");
+     }
+     if (b->has_debug) {
++        b->debug.done_eval_source = JS_UNDEFINED;
+         /* read optional debug information */
+         bc_read_trace(s, "debug {\n");
+         if (bc_get_atom(s, &b->debug.filename))
+@@ -38957,6 +38996,20 @@
+                 goto fail;
+             if (bc_get_buf(s, (uint8_t *)b->debug.source, b->debug.source_len))
+                 goto fail;
++        }
++        uint8_t done_has_source;
++        if (bc_get_u8(s, &done_has_source))
++            goto fail;
++        if (done_has_source > 1)
++            goto fail;
++        if (done_has_source) {
++            b->debug.done_eval_source = JS_ReadObjectRec(s);
++            if (JS_IsException(b->debug.done_eval_source))
++                goto fail;
++            if (!JS_IsString(b->debug.done_eval_source)) {
++                JS_ThrowSyntaxError(ctx, "invalid native source record");
++                goto fail;
++            }
+         }
+         bc_read_trace(s, "}\n");
+     }

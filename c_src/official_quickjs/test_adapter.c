@@ -326,10 +326,67 @@ static JSValue clone_for_test(JSContext *ctx, JSValueConst receiver,
     return result;
 }
 
+static JSValue view_for_test(JSContext *ctx, JSValueConst receiver,
+                            int argc, JSValueConst *argv)
+{
+    (void)receiver;
+    JSValue buffer = JS_UNDEFINED;
+    uint32_t offset, length;
+    int type = done_qjs_JS_CloneViewInfo(ctx, argc ? argv[0] : JS_UNDEFINED,
+                                       &buffer, &offset, &length);
+    if (type < 0) return JS_EXCEPTION;
+    if (!type) return JS_ThrowTypeError(ctx, "expected an ArrayBuffer view");
+    JSValue result = done_qjs_JS_NewCloneView(ctx, type, buffer, offset, length);
+    JS_FreeValue(ctx, buffer);
+    return result;
+}
+
+static JSValue collection_for_test(JSContext *ctx, JSValueConst receiver,
+                                  int argc, JSValueConst *argv)
+{
+    (void)receiver;
+    JSValue source = argc ? argv[0] : JS_UNDEFINED;
+    int type = done_qjs_JS_CollectionType(source);
+    JSValue entries = done_qjs_JS_CollectionEntries(ctx, source);
+    if (JS_IsException(entries)) return entries;
+    JSValue result = done_qjs_JS_NewCloneCollection(ctx, type);
+    if (!JS_IsException(result)) {
+        JSValue size = JS_GetPropertyStr(ctx, entries, "length");
+        uint32_t count;
+        JS_ToUint32(ctx, &count, size);
+        JS_FreeValue(ctx, size);
+        for (uint32_t i = 0; i < count; i += type == 1 ? 2 : 1) {
+            JSValue key = JS_GetPropertyUint32(ctx, entries, i);
+            JSValue value = type == 1 ? JS_GetPropertyUint32(ctx, entries, i + 1) : JS_UNDEFINED;
+            int code = done_qjs_JS_AddCloneCollection(ctx, result, key, value);
+            JS_FreeValue(ctx, key); JS_FreeValue(ctx, value);
+            if (code < 0) { JS_FreeValue(ctx, result); result = JS_EXCEPTION; break; }
+        }
+    }
+    JS_FreeValue(ctx, entries);
+    return result;
+}
+
 static void test_collection_clones(JSContext *ctx, JSValue global)
 {
     JS_SetPropertyStr(ctx, global, "cloneForTest",
         JS_NewCFunction(ctx, clone_for_test, "cloneForTest", 1));
+    JS_SetPropertyStr(ctx, global, "viewForTest",
+        JS_NewCFunction(ctx, view_for_test, "viewForTest", 1));
+    JS_SetPropertyStr(ctx, global, "collectionForTest",
+        JS_NewCFunction(ctx, collection_for_test, "collectionForTest", 1));
+    test_boolean(ctx,
+        "(()=>{const buffer=new ArrayBuffer(32);return [new Uint8Array(buffer,2,8),"
+        "new Uint16Array(buffer,4,3),new Float64Array(buffer,8,2),new DataView(buffer,3,7)].every(view=>{"
+        "const out=viewForTest(view);return out.constructor===view.constructor"
+        "&&out.buffer===buffer&&out.byteOffset===view.byteOffset&&out.byteLength===view.byteLength})})()",
+        "clone view helpers preserve type, backing buffer, offset and span");
+    test_boolean(ctx,
+        "(()=>{const key={};const map=new Map([[key,42]]);"
+        "map[Symbol.iterator]=()=>{throw Error('unused')};const copy=collectionForTest(map);"
+        "const set=collectionForTest(new Set([key]));return copy instanceof Map"
+        "&&copy.get(key)===42&&set instanceof Set&&set.has(key)})()",
+        "clone collection helpers bypass mutable iterators and retain keys");
     test_boolean(ctx,
         "(()=>{const key={key:1},map=new Map([[key,key],['self',null]]);"
         "map.set('self',map);const set=new Set([key,map]);set.add(set);"
@@ -366,6 +423,21 @@ int main(void)
     }
     JSValue global = JS_GetGlobalObject(ctx);
     test_collection_clones(ctx, global);
+    test_boolean(ctx,
+        "(()=>{const prepare=Error.prepareStackTrace,limit=Error.stackTraceLimit;try{"
+        "Error.prepareStackTrace=(error,sites)=>sites;Error.stackTraceLimit=1;"
+        "function capture(){const error={};Error.captureStackTrace(error,capture);return error.stack;}"
+        "return [()=>capture.apply(null,[]),()=>capture.call(null),"
+        "()=>Reflect.apply(capture,null,[]),()=>capture.bind(null)()].every(call=>{"
+        "const sites=call();return sites.length===1&&sites[0].getFileName()==='adapter-test.js';})"
+        "}finally{Error.prepareStackTrace=prepare;Error.stackTraceLimit=limit}})()",
+        "call forwarders do not consume bounded source stack traces");
+    test_boolean(ctx,
+        "[Uint8Array,Uint16Array,Float64Array].every(Type=>[-1,Infinity,2**53].every(length=>{"
+        "try{new Type(length);return false}catch(error){return error instanceof RangeError"
+        "&&error.message==='Invalid typed array length: '+length}}))"
+        "&&new Uint8Array(NaN).length===0&&new Uint8Array(-0.5).length===0",
+        "typed array bounds retain coercion and report Node-compatible native errors");
 
     /* Regression for Bellard commit c17f7fc1db6ee691bb73cb3aad82ea4c08ba66b8. */
     test_boolean(ctx,
@@ -566,6 +638,40 @@ int main(void)
         "const a=new A;return Object.hasOwn(a,'async')&&a.async===undefined"
         "&&Object.hasOwn(A,'async')&&A.async===undefined&&new B().async()===42})()",
         "async contextual keyword is a valid class field name");
+    JSValue native_error = evaluate(ctx, "eval(\"void 0;\\nnew Error('native eval')\")");
+    JSValue native_line = done_qjs_JS_GetCapturedSourceLine(ctx, native_error);
+    const char *native_text = JS_ToCString(ctx, native_line);
+    check(native_text && !strcmp(native_text, "new Error('native eval')"),
+          "native eval source line follows bytecode location");
+    check(done_qjs_JS_GetCapturedSourceColumn(ctx, native_error) >= 0,
+          "native eval source column is available");
+    JS_FreeCString(ctx, native_text); JS_FreeValue(ctx, native_line); JS_FreeValue(ctx, native_error);
+    native_error = evaluate(ctx, "new Function(\"return new Error('constructed')\")()");
+    native_line = done_qjs_JS_GetCapturedSourceLine(ctx, native_error);
+    native_text = JS_ToCString(ctx, native_line);
+    check(native_text && !strcmp(native_text, "return new Error('constructed')"),
+          "Function constructor retains its native source");
+    JS_FreeCString(ctx, native_text); JS_FreeValue(ctx, native_line); JS_FreeValue(ctx, native_error);
+    test_boolean(ctx, "globalThis.retainedEval=eval(\"(function(){return new Error('retained')})\");"
+        "eval(\"void 'replacement'\");true", "retain native eval function across another eval");
+    native_error = evaluate(ctx, "retainedEval()");
+    native_line = done_qjs_JS_GetCapturedSourceLine(ctx, native_error);
+    native_text = JS_ToCString(ctx, native_line);
+    check(native_text && !strcmp(native_text, "(function(){return new Error('retained')})"),
+          "retained eval reports its original source");
+    JS_FreeCString(ctx, native_text); JS_FreeValue(ctx, native_line); JS_FreeValue(ctx, native_error);
+    JSValue native_func = evaluate(ctx, "new Function('return 42')");
+    JSFunctionBytecode *native_bc = JS_VALUE_GET_OBJ(native_func)->u.func.function_bytecode;
+    size_t native_size = 0;
+    uint8_t *native_bytes = JS_WriteObject(ctx, &native_size,
+        JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, native_bc), JS_WRITE_OBJ_BYTECODE);
+    JSValue native_copy = native_bytes ? JS_ReadObject(ctx, native_bytes, native_size,
+        JS_READ_OBJ_BYTECODE) : JS_EXCEPTION;
+    check(JS_VALUE_GET_TAG(native_copy) == JS_TAG_FUNCTION_BYTECODE &&
+        js_strict_eq(ctx, native_bc->debug.done_eval_source,
+            ((JSFunctionBytecode *)JS_VALUE_GET_PTR(native_copy))->debug.done_eval_source),
+        "bytecode serialization preserves native source metadata");
+    js_free(ctx, native_bytes); JS_FreeValue(ctx, native_copy); JS_FreeValue(ctx, native_func);
     test_import_export_cycles();
 
     JS_FreeValue(ctx, global);
