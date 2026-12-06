@@ -1,0 +1,50 @@
+--- a/src/quickjs/exception.rs
++++ b/src/quickjs/exception.rs
+@@ -104,6 +104,10 @@
+ }
+ 
+ unsafe extern "C" {
++  #[link_name = "done_qjs_JS_GetCapturedSourceLine"]
++  fn captured_source_line(ctx: *mut JSContext, error: JSValue) -> JSValue;
++  #[link_name = "done_qjs_JS_GetCapturedSourceColumn"]
++  fn captured_source_column(ctx: *mut JSContext, error: JSValue) -> c_int;
+   fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut c_void;
+ }
+ 
+@@ -380,6 +384,10 @@
+   if explicit >= 0 {
+     return explicit;
+   }
++  let native_column = unsafe { captured_source_column(ctx, jsval_of(this)) };
++  if native_column >= 0 {
++    return native_column;
++  }
+   // Captured CallSite columns are one-based; Message columns are zero-based.
+   unsafe { message_first_stack_frame(ctx, jsval_of(this)) }
+     .map_or(0, |frame| frame.col.saturating_sub(1))
+@@ -1288,9 +1296,12 @@
+   if ctx.is_null() || this.is_null() {
+     return ptr::null();
+   }
+-  let source_line = unsafe {
++  let native_line = unsafe { captured_source_line(ctx, jsval_of(this)) };
++  let source_line = unsafe { js_string_value(ctx, native_line) };
++  unsafe { JS_FreeValue(ctx, native_line) };
++  let source_line = source_line.or_else(|| unsafe {
+     read_str_prop(ctx, jsval_of(this), MESSAGE_SOURCE_LINE_PROP)
+-  }.or_else(|| {
++  }).or_else(|| {
+     let frame = unsafe { message_first_stack_frame(ctx, jsval_of(this)) }?;
+     super::core::script_source_line(frame.url.as_deref()?, frame.line)
+   });
+--- a/src/quickjs/serializer.rs
++++ b/src/quickjs/serializer.rs
+@@ -61,7 +61,7 @@
+ const JS_READ_OBJ_SAB: c_int = 1 << 2;
+ 
+ const WIRE_HEADER: &[u8; 2] = &[0xff, 0x0f];
+-const MAGIC: &[u8; 4] = b"QJS2";
++const MAGIC: &[u8; 4] = b"QJS3";
+ 
+ const TAG_VALUE: u8 = b'V';
+ 
