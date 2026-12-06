@@ -15,6 +15,12 @@ verified on Linux. Linux also passes 17 runtime checks, 17 source-hidden checks,
 13 practical workloads and two explicit CLI-omission contracts. The Node
 baseline and Express application are tested on Linux, separately from Windows.
 
+[Independent CI](https://github.com/sntran/done/actions/runs/47585104359) is
+also green: its separate image
+`1a013e52e08766697bd0fd527f077c7bde79a65737be1ec0388bef442727f640`
+passes the same 13 Windows cases and all five ABI/crypto diagnostics. Each
+image's Linux and Windows copies are byte-identical within that qualification.
+
 Both actually linked AWS-LC libraries have 24 crypto-vector/authentication
 checks passing on Linux and Windows, using the same C probe executable per
 library. The probes cover SHA-256, HMAC, AES, AES-GCM tag rejection, P-256 key

@@ -63,6 +63,23 @@ before export and tests byte-identical copies on Linux and Windows, including
 the crypto-vector executables. CI-built images have their own hashes; local
 acceptance does not silently qualify a different CI image.
 
+## Independent compact-runtime CI
+
+[Run 47585104359](https://github.com/sntran/done/actions/runs/47585104359)
+is green on Linux and Windows. It built an independent image of the same
+**58,145,404-byte** size, SHA-256:
+
+```text
+1a013e52e08766697bd0fd527f077c7bde79a65737be1ec0388bef442727f640
+```
+
+That image passes the 52/58 Node baseline at the default time limits, the
+Express application, the 64 MiB budget, source-hidden Linux checks, Windows's
+13 runtime checks and all five ABI/crypto diagnostics. The two artifact ZIPs
+were verified against the digests from GitHub's Actions API. Evidence is retained
+under `build/size-ci-final/`. This CI hash is distinct from the local export's
+hash above; each image has its own platform measurements.
+
 ## Source independence and provenance
 
 Relocation copies the executable, checks its hash, and mounts empty tmpfs
