@@ -16,9 +16,10 @@ and TypeScript 6.0.3. V8 is a later backend.
 Node.js compatibility is the primary acceptance target. The
 [Node compatibility guide](docs/NODE-COMPAT.md) describes the pinned upstream
 Node test comparison and unchanged npm application checks. Deno-specific APIs
-are secondary; the executable currently retains Deno's CLI syntax.
+are secondary. Use `done.com node app.cjs` for Node-style execution; Deno's
+CLI commands are also retained.
 
-The verified APE is **55.45 MiB**, down **33.5%** from the previous 83.38 MiB
+The verified APE is **55.55 MiB**, down **33.4%** from the previous 83.38 MiB
 export. It passes 17 runtime checks, 13 practical workloads and two intentional
 CLI-omission checks with upstream sources hidden. [Size measurements and build
 profiles](docs/SIZE.md) explain the reduction and remaining opportunities.
@@ -64,25 +65,26 @@ From the checkout root:
 
 ```sh
 python3 scripts/run.py run examples/hello.ts reader
-python3 scripts/run.py run examples/node-crypto.ts
+python3 scripts/run.py node examples/node-crypto.ts
 python3 scripts/run.py run --allow-net=127.0.0.1:8000 examples/server.ts
 python3 scripts/run.py test examples/hello_test.ts
 python3 scripts/run.py check --no-remote examples/hello.ts
 ```
 
 The launcher selects the pinned Linux APE interpreter, including under WSL,
-forwards Deno arguments and grants no permissions automatically. The HTTP
-example responds at `http://127.0.0.1:8000/hello`. Commands and the `Deno`
+and forwards arguments. Node mode uses unrestricted permissions; Deno `run`
+keeps its explicit permission flags. The HTTP example responds at
+`http://127.0.0.1:8000/hello`. Commands and the `Deno`
 namespace retain upstream names; `--version` identifies the actual Bellard
 engine.
 
 ## Verify
 
 ```sh
-make test test-adapter-asan
+make test test-adapter-asan test-buffer-ownership
 make verify-ape-relocated
 make capabilities-source-hidden   # fresh HTTPS/npm/JSR downloads included
-make node-compat-baseline node-apps
+make node-compat-baseline node-features node-apps
 make size
 ```
 
@@ -101,16 +103,20 @@ full runtime. See [backend architecture](docs/OFFICIAL-QUICKJS.md),
 
 ## Limits
 
-Windows x86_64 passes 13 basic runtime checks from native storage and the WSL
+Windows x86_64 passes 20 basic runtime checks from native storage and the WSL
 share using the same bytes verified on Linux. These cover startup, TypeScript,
-timers, Node filesystem and HTTP, crypto, WebAssembly and sync/async filesystem operations. The C
-reactor/socket boundary has a separate earlier 144-check Linux/Windows baseline;
+timers, Node filesystem/HTTP, concurrent crypto, WebAssembly, collection and
+environment cloning, resource disposal, Node CLI and sync/async filesystem
+work. The C reactor/socket boundary has a separate earlier 144-check
+Linux/Windows baseline;
 the current Rust socket ABI diagnostic also passes on both systems. Wider Windows
-syscall, signal, network and process ABI coverage remains incomplete. No
-security policy was changed. macOS, BSD and ARM64 are unverified. Inspector, coverage,
-interactive REPL parity, native npm addons, FFI, WebGPU, workers, WebSocket and
-`deno compile` are outside the verified scope. V8-specific error/stack behavior
-differs, and long-running stability is not established.
+syscall, signal, network and process ABI coverage remains incomplete. macOS, BSD
+and ARM64 are unverified. Inspector, coverage,
+interactive REPL parity, native npm addons, FFI, WebGPU, complete worker/WebSocket
+coverage and `deno compile` are outside the verified scope. V8-specific
+error/stack behavior
+differs. The Node baseline has 56 passes, one failure and one skip; the public
+semantic matrix passes 33 runs. Long-running stability is not established.
 [Windows findings](docs/WINDOWS.md) distinguish launch policy from runtime
 support.
 

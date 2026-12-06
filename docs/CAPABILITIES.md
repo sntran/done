@@ -1,17 +1,18 @@
 # What dOne can run today
 
-Verified on Linux x86_64 under WSL2 on 2026-12-05 using the actual official
+Verified on Linux x86_64 under WSL2 on 2026-12-06 using the actual official
 QuickJS `dist/done.com` APE, SHA-256
-`daf2bd5b0620fa992e9c9c303141f49c7eb4e27f61fbf2c41079611128cc9afc`. All three
+`a309605347baf21a1e1627548f9aa8ee5e0da2624952858dd5d58240d950af64`. All three
 upstream source trees were hidden, the bytecode cache was disabled, and registry
 checks used a fresh Deno cache. The launcher selects the Linux APE interpreter;
-commands and the `Deno` namespace retain upstream names.
+Deno commands and its namespace retain upstream names. The explicit `node`
+entry point runs CommonJS/ESM scripts and Node-style eval arguments.
 
 | Workload                                               | Observed result                                                                                |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | TypeScript and JavaScript scripts, relative ES modules | Pass                                                                                           |
 | Promises, top-level await and timers                   | Pass                                                                                           |
-| Read/write files, environment and subprocesses         | Pass, including permission denials                                                             |
+| Basic Deno file/environment/subprocess examples         | Pass, including permission denials                                                             |
 | Loopback HTTP server and `fetch`                       | Pass; the example server returns the requested path                                            |
 | HTTPS client                                           | `fetch("https://example.com")` returns 200 without disabling certificate checks                |
 | Node builtins                                          | Buffer, crypto SHA-256 and path operations pass                                                |
@@ -34,7 +35,7 @@ From the checkout root:
 
 ```sh
 python3 scripts/run.py run examples/hello.ts reader
-python3 scripts/run.py run examples/node-crypto.ts
+python3 scripts/run.py node examples/node-crypto.ts
 python3 scripts/run.py run --allow-net=127.0.0.1:8000 examples/server.ts
 python3 scripts/run.py test examples/hello_test.ts
 python3 scripts/run.py check --no-remote examples/hello.ts
@@ -55,12 +56,15 @@ permission flags when you need Deno's permission boundary.
 
 ## Still outside the verified scope
 
-Windows passes 13 basic full-runtime checks on native and WSL-share paths:
+Windows passes 20 basic full-runtime checks on native and WSL-share paths:
 version/evaluation, TypeScript, short/long timers, Node filesystem and HTTP,
-Node/Web Crypto, WebAssembly and sync/async filesystem operations. Wider Windows network, process, signal and
+Node/Web Crypto including concurrent PBKDF2, WebAssembly, collection/environment
+cloning, Node CLI, statfs, resource disposal and sync/async filesystem work.
+Wider Windows network, process, signal and
 syscall behavior remains outside acceptance. macOS, BSD
 and ARM64 are not verified. V8 is deferred. Native npm addons, FFI, WebGPU, the
-interactive REPL, workers, WebSocket, `deno compile`, self-upgrade, long-running
+interactive REPL, complete worker/WebSocket coverage, `deno compile`,
+self-upgrade, long-running
 stability and a complete dependency license bundle remain release or acceptance
 work.
 
@@ -75,6 +79,13 @@ and broader limits are in [validation](VALIDATION.md).
 The unchanged CommonJS/ESM Express 5.3.0 application passes under pinned Node
 and dOne with a locked npm dependency tree. Five independent HTTP requests check
 JSON routes, JSON POST/crypto, ordinary FileHandle read/close, streamed output
-and graceful shutdown. The bounded upstream Node suite has 52 passing files,
-five explicit failures and one skip; its regression gate passes. See
+and graceful shutdown. The bounded upstream Node suite has 56 passing files,
+one explicit failure and one skip; its regression gate passes. See
 [Node compatibility](NODE-COMPAT.md) for the exact scope and known gaps.
+
+Nine public Node fixtures pass under both dOne entry points and the pinned
+reference, including concurrent PBKDF2, resource disposal, graph/environment
+cloning, filesystem validation/cancellation, callback timing and assertion
+sources. The worker fixture preserves Map/Set graphs and transfers an empty
+buffer in both directions. Six CLI probes bring this matrix to 33 successful
+runs. These checks do not qualify all subprocess or worker behavior.

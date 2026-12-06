@@ -1,17 +1,40 @@
 # Node.js compatibility
 
-Node.js compatibility is dOne's primary acceptance target. Deno-specific APIs
-are secondary. dOne currently retains Deno's command-line syntax and permissions;
-Node-style command-line compatibility is separate work.
+Node.js compatibility is dOne's primary acceptance target. The pinned reference
+is Node.js 26.5.1. Use the explicit Node entry point for Node scripts and eval:
+
+```sh
+python3 scripts/run.py node app.cjs
+python3 scripts/run.py node --input-type=module -e 'import {basename} from "node:path"; console.log(basename("a/b"))'
+```
+
+This entry point supports CommonJS/ESM execution and Node-style eval arguments.
+Its `--version` reports the Node API compatibility target. Complete Node CLI
+flag compatibility is not established. Node mode uses unrestricted permissions.
+Deno's `run`, `test`, permission flags and other retained commands are also
+available; Deno-specific APIs are secondary.
 
 ## Current result
 
-On 2026-12-05, the 58-file selection has **52 passes, five failures and one skip**
+On 2026-12-06, the 58-file selection has **56 passes, one failure and one skip**
 under dOne; the matching official Node reference passes all 58. The regression
-gate passes while retaining those gaps in the raw counts. The unchanged Express
-application passes five HTTP checks under both runtimes. This is a bounded
-baseline, not full Node parity. [Validation](VALIDATION.md) records the exported
-artifact hash and the distinct Windows qualification scope.
+gate retains those two gaps in the raw counts. The unchanged Express application
+passes five HTTP checks under each runtime. [Validation](VALIDATION.md) binds
+these measurements to artifact hashes and separates Windows qualification.
+
+The public semantic matrix has **33 successful runs**: nine fixtures under Node,
+dOne's Deno entry point and dOne's Node entry point, plus six version/eval probes.
+It covers collection/worker cloning, empty-buffer transfer, resource disposal,
+filesystem cancellation and validation, callback timing, environment snapshots,
+assertion sources and concurrent PBKDF2 buffer ownership. This is a bounded
+measurement, not full Node parity.
+
+The fixed 360-file local comparison measures **310 passes, 41 failures, seven
+skips and two timeouts** under dOne; Node has 356 passes and four skips.
+**309 files pass under both runtimes.** No native crash is recorded in this run.
+The remaining failures/timeouts remain visible; they are not accepted baseline
+gaps. The local comparison uses an explicit 30-second per-file allowance.
+Its artifact hash and evidence are in [validation](VALIDATION.md).
 
 ## Upstream test baseline
 
@@ -27,6 +50,7 @@ Pins and the deliberately bounded selection are in
 make node-compat                 # strict: any gap exits unsuccessfully
 make node-compat-baseline        # reject regressions against explicit known gaps
 make node-apps                  # locked Express app + independent HTTP client
+make node-features              # public semantics under both dOne entry points
 python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
 python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
@@ -115,15 +139,25 @@ assertions from the acceptance gate.
 
 ## Known language and API gaps
 
-The selected FileHandle readFile upstream test contains `await using` declarations.
-Bellard QuickJS 2026-06-04 cannot parse that syntax. Deno's CommonJS fallback
-currently reports an uninitialized `module.exports` binding for this file; it is
-an explicit failed test, not a passing FileHandle test. The npm application
-separately exercises ordinary `fs.open`, `FileHandle.readFile`, `close` and cleanup
-without rewriting the upstream test or using Deno APIs.
+File loaders lower `using` and `await using` through SWC for both ESM and
+CommonJS, using native disposal symbols. FileHandle resource disposal and
+read cancellation pass the selected upstream tests. JavaScript `eval` and
+`Function` strings still use QuickJS's native parser; resource declarations in
+those strings are not lowered.
 
-Other recorded gaps are assertion source-expression diagnostics, async assertion
-stack frames, V8-specific typed-array error text and cloning the `process.env`
-proxy. The crypto hash file remains a visible skip from pinned Deno's flaky-test
-configuration. These are bounded known gaps; thousands of additional upstream
-files are not qualified by the default selection.
+Map/Set graph cloning preserves cycles, object-key identity and shared view
+backing buffers. Only the original Node environment host object receives the
+private snapshot behavior; ordinary proxies remain uncloneable. The serializer
+uses a private `QJS3` format, not V8 wire compatibility.
+
+The remaining default failure is a missing asynchronous ancestor frame in
+assertion diagnostics. The crypto hash file remains an explicit skip from
+pinned Deno's flaky-test configuration. Running it with `--run-ignored` still
+reports its own partial skip for unsupported XOF cases.
+
+The broader selection retains filesystem option/stack gaps, crypto KeyObject
+brand/clone differences, util formatting, stream cancellation, subprocess and
+worker failures. It does not make these new failures accepted baseline gaps.
+Subprocess self-dispatch on WSL and worker data-URL/MessagePort behavior are
+priority follow-ups. Thousands of upstream files remain outside the selection;
+V8 internals, native addons and full CLI parity are not qualified.

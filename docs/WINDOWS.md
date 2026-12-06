@@ -2,54 +2,57 @@
 
 ## Current verified full artifact
 
-Verified on 2026-12-05. The exported dOne executable is **58,145,404 bytes
-(55.45 MiB)**, SHA-256:
+Verified on 2026-12-06. The exported dOne executable is **58,251,900 bytes
+(55.55 MiB)**, SHA-256:
 
 ```text
-daf2bd5b0620fa992e9c9c303141f49c7eb4e27f61fbf2c41079611128cc9afc
+a309605347baf21a1e1627548f9aa8ee5e0da2624952858dd5d58240d950af64
 ```
 
-This locally built compact runtime passes **13/13 basic runtime checks** on
-Windows from native temporary storage and the WSL share, using the exact bytes
-verified on Linux. Linux also passes 17 runtime checks, 17 source-hidden checks,
-13 practical workloads and two explicit CLI-omission contracts. The Node
-baseline and Express application are tested on Linux, separately from Windows.
+This local image passes **20/20 runtime checks** from native Windows temporary
+storage and the WSL share, using the exact bytes verified on Linux. The cases
+cover startup/evaluation, TypeScript, timers, Node filesystem/HTTP, Node/Web
+Crypto, concurrent PBKDF2, WebAssembly, Node CLI, statfs, collection/environment
+cloning and resource disposal. Linux separately passes 17 smoke checks,
+source-hidden workloads, the bounded Node suite, 33 public semantic runs and
+the unchanged Express application. Windows does not run that full Node suite.
 
-[Independent CI](https://github.com/sntran/done/actions/runs/47585104359) is
-also green: its separate image
-`1a013e52e08766697bd0fd527f077c7bde79a65737be1ec0388bef442727f640`
-passes the same 13 Windows cases and all five ABI/crypto diagnostics. Each
-image's Linux and Windows copies are byte-identical within that qualification.
+[Independent CI](https://github.com/sntran/done/actions/runs/47710585866) is green
+on Linux and Windows. Its separate 58,251,900-byte image has SHA-256
+`41fea7a1dc4cfbd83e8fc62d2fdd5cf8f253592c144c95ea59b115928540d995`
+and passes all 20 Windows cases and six ABI/crypto diagnostics. Within each
+qualification, the Linux and Windows runtime copies are byte-identical. All
+three CI artifact ZIPs were checked against GitHub's recorded digests.
 
-Both actually linked AWS-LC libraries have 24 crypto-vector/authentication
-checks passing on Linux and Windows, using the same C probe executable per
-library. The probes cover SHA-256, HMAC, AES, AES-GCM tag rejection, P-256 key
-agreement and ECDSA rejection of a changed digest. They are separate from the
-full runtime's basic Windows checks.
+The two linked AWS-LC libraries each have 24 crypto-vector/authentication
+checks passing on Linux and Windows with matching C probe bytes. The six CI
+diagnostics also cover the 36-check musl/Cosmopolitan statfs buffer boundary,
+socket constants/errors/IPv4/IPv6, Rust error strings and thread contention.
+These are component checks, separate from the full runtime's 20 cases.
 
-Application Control permits this measured local hash on both launch paths.
-The earlier local hash
-`f83959f500608c4234646879cf68cff61e1883cb40bf70170f6ae27af93f89fc`
-was blocked before process creation. The previous 83.38 MiB export came from
-[passing CI](https://github.com/sntran/done/actions/runs/47547877083), with hash
-`1ca9d0fa8cc81cff9aa9ef87ea0171241f8cb05a00f3c9a614c1bbe416a61b50`.
-Those historical outcomes are distinct from this newly qualified executable.
-No security policy, certificate store, Defender setting or executable handler
-changed. A passing hash does not grant an exception to future builds.
+During development, local images
+`7bd8806a4f9d53a60ef1975836f842a2e4f491afebd3554ad8a0b2adc260648f`
+and `4c128d430c2437be5305711bcf2e35e47a2bf876722b103fe76a88a5dc88f6c9`
+were rejected before process creation with “An Application Control policy has
+blocked this file.” Those attempts ran no runtime code. Their exact policy
+rationale was not established. The current hash contains real buffer ownership
+and detachment corrections and launches from both tested locations. That pass
+does not explain the earlier policy decisions or qualify future hashes.
+No Windows policy, trust store, Defender setting or executable handler changed.
 
-To check the current export from WSL:
+To check the export from WSL:
 
 ```sh
 python3 scripts/verify_windows.py --export
 python3 scripts/verify_windows.py --export --wsl-share
 ```
 
-Without `--export`, the verifier checks the local build candidate. Wider Windows
-API coverage remains incomplete; see the scope below.
+Without `--export`, the verifier checks the local build candidate. Each report
+records its artifact hash and launch location.
 
 ```powershell
 .\done.com --version
-.\done.com eval 'console.log(6 * 7)'
+.\done.com node -e 'console.log(6 * 7)'
 ```
 
 ## Official-engine crash correction
@@ -99,7 +102,9 @@ Launch-policy rejection and runtime failure are distinct measurements.
 The [cross-platform workflow](../.github/workflows/runtime.yml) builds and
 qualifies the full artifact on Linux, uploads those exact bytes, and runs
 Windows version/evaluation, TypeScript, short/long timers, Node filesystem and
-HTTP, Node/Web Crypto, WebAssembly and sync/async filesystem and crypto cases. It verifies the SHA-256 before and after
+HTTP, Node/Web Crypto, WebAssembly, sync/async filesystem/crypto, concurrent
+PBKDF2, statfs, Node CLI, cloning and resource disposal. It verifies the SHA-256
+before and after
 execution and records each process result. Linux smoke failures remain visible
 even when a diagnostic Windows candidate is tested independently. The native PowerShell
 verifier is [verify_windows.ps1](../scripts/verify_windows.ps1); local WSL checks

@@ -63,10 +63,16 @@ Backing stores can be released by Rust I/O and crypto threads. The facade
 queues releases that touch QuickJS or isolate allocator state until the owning
 runtime thread drains them. A shared registry serializes last-reference drops
 and runtime teardown; active owner-thread releases remain immediate. The
+detachment lookup is scoped to that runtime and excludes null data pointers,
+which do not identify unrelated empty buffers. A live external buffer can have
+null storage; the facade checks the engine's exception state to distinguish it
+from a detached buffer. The
 [ownership checks](../scripts/test_buffer_ownership.py) compile the production
 release code with recording FFI stubs, while the
 [Node crypto fixture](../tests/node_buffer_threads.cjs) exercises real buffers
-and concurrent PBKDF2 operations in the runtime.
+and concurrent PBKDF2 operations in the runtime. The
+[worker fixture](../tests/node_worker_collections.cjs) also transfers an empty
+buffer in both directions, preserving aliases inside its collection graph.
 
 The complete NG engine is not transplanted. Operations without an
 implementation, including inspector/heap graph and live editing hooks, report

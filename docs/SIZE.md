@@ -1,20 +1,21 @@
 # Executable size
 
-The selected executable is **58,145,404 bytes (55.45 MiB)**, SHA-256
-`daf2bd5b0620fa992e9c9c303141f49c7eb4e27f61fbf2c41079611128cc9afc`.
-That is **27.93 MiB (33.5%) smaller** than the preceding 83.38 MiB export.
+The selected executable is **58,251,900 bytes (55.55 MiB)**, SHA-256
+`a309605347baf21a1e1627548f9aa8ee5e0da2624952858dd5d58240d950af64`.
+That is **27.83 MiB (33.4%) smaller** than the preceding 83.38 MiB export.
 
 | Measured build | MiB |
 | --- | ---: |
 | Previous size-optimized full CLI, portable crypto | 83.38 |
 | Full CLI with abort-on-panic, portable crypto | 72.56 |
-| Runtime CLI, compressed sources, optimized small crypto | 55.45 |
+| Initial compact runtime CLI | 55.45 |
+| Current runtime with expanded Node compatibility | 55.55 |
 
 | Installed section | Previous MiB | Compact MiB |
 | --- | ---: | ---: |
-| Machine code | 43.54 | 29.94 |
-| Read-only data | 21.14 | 12.57 |
-| Data, including unwind metadata | 18.65 | 12.88 |
+| Machine code | 43.54 | 30.03 |
+| Read-only data | 21.14 | 12.58 |
+| Data, including unwind metadata | 18.65 | 12.89 |
 
 The installed executable is the size target. A smaller download archive does
 not make the installed program smaller. `make size` prints the byte count,
