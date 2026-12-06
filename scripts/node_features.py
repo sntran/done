@@ -14,6 +14,7 @@ CASES = {
     'node_structured_clone.mjs': 'STRUCTURED_CLONE_PASS\n',
     'node_fs_compat.cjs': 'NODE_FS_COMPAT_PASS\n',
     'node_callbacks.cjs': 'NODE_CALLBACKS_PASS\n',
+    'node_buffer_threads.cjs': 'NODE_BUFFER_THREAD_PASS\n',
     'node_environment_clone.cjs': 'NODE_ENVIRONMENT_CLONE_PASS\n',
     'node_resources.mjs': 'RESOURCE_MANAGEMENT_PASS\n',
     'node_resources.cjs': 'COMMONJS_RESOURCE_PASS\n',

@@ -43,6 +43,7 @@ jobs:
         run: |
           make test
           make test-adapter-asan
+          make test-buffer-ownership
           python3 scripts/ape.py --optimize --jobs 2
           # Use privileged private namespaces on the hosted Ubuntu runner;
           # leave its AppArmor/user-namespace security settings unchanged.
@@ -143,6 +144,7 @@ jobs:
             build/socket-abi-test/result.json
             build/statfs-abi-test/result.json
             build/official-adapter-test/asan-result.json
+            build/buffer-ownership-test/result.json
             build/rust-entry-probe/bridge-optimized-result.json
             build/node-compat/candidate-results.json
             build/node-compat/candidate-results-logs/

@@ -138,3 +138,7 @@ test-socket-abi-windows:
 .PHONY: node-compat-baseline
 node-compat-baseline:
 	$(PYTHON) scripts/node_compat.py --check-baseline
+
+.PHONY: test-buffer-ownership
+test-buffer-ownership:
+	$(PYTHON) scripts/test_buffer_ownership.py

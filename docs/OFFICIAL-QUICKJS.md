@@ -36,6 +36,38 @@ with the unmodified official release; the latter crashed circular imports used
 by Node streams. Tests cover live bindings, aliases, default/namespace imports,
 and diamond re-exports.
 
+The [resource-symbol patch](../patches/official-quickjs/0002-resource-management-symbols.patch)
+adds real well-known disposal atoms, shared across contexts. Deno captures the
+symbols before loading Node builtins. The [file-loader lowering](../patches/official-deno/0008-node-language-compat.patch)
+uses SWC for `using` and `await using` in ESM and CommonJS files and retains
+source maps. Native JavaScript `eval` and `Function` still use QuickJS's parser;
+resource declarations inside those strings are not lowered.
+
+The [graph serializer](../patches/official-quickjs/v8x-0004-structured-collection-graphs.patch)
+preserves Map/Set cycles, object-key identity, shared backing buffers and aliases
+across containers. It snapshots native collection entries and reads enumerable
+string properties once, preserving getter exceptions. Its private `QJS3` format
+is not V8 serialization wire compatibility. The original Node environment host
+object is registered privately per runtime for snapshots; arbitrary proxies
+remain uncloneable.
+
+Native `eval`/`Function` source text belongs to its compiled bytecode, so retained
+functions keep their original diagnostics after later evaluations. Captured
+source lines are associated with error objects in a private weak map rather
+than JavaScript-visible properties. Ordinary loaded sources use a bounded
+registry that evicts builtins before user modules. These mechanisms support
+assertion source expressions; they do not synthesize missing asynchronous
+ancestor frames.
+
+Backing stores can be released by Rust I/O and crypto threads. The facade
+queues releases that touch QuickJS or isolate allocator state until the owning
+runtime thread drains them. A shared registry serializes last-reference drops
+and runtime teardown; active owner-thread releases remain immediate. The
+[ownership checks](../scripts/test_buffer_ownership.py) compile the production
+release code with recording FFI stubs, while the
+[Node crypto fixture](../tests/node_buffer_threads.cjs) exercises real buffers
+and concurrent PBKDF2 operations in the runtime.
+
 The complete NG engine is not transplanted. Operations without an
 implementation, including inspector/heap graph and live editing hooks, report
 unsupported behavior.

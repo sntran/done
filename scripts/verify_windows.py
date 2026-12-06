@@ -76,6 +76,14 @@ def runtime_cases(version):
          'new TextEncoder().encode("abc")); '
          'console.log(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join(""))'],
          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n'),
+        ('node_crypto_threads', ['eval', 'import {pbkdf2} from "node:crypto"; '
+         'const password=new Uint8Array([112,97,115,115,119,111,114,100]); '
+         'const work=Array.from({length:24},()=>new Promise((resolve,reject)=>{'
+         'pbkdf2(password,"salt",1,20,"sha256",(e,b)=>e?reject(e):resolve(b.toString("hex")));})); '
+         'for(let i=0;i<3000;i++) Object.getOwnPropertyNames({a:i,b:[i]}); '
+         'const out=await Promise.all(work); '
+         'if(!out.every(x=>x==="120fb6cffcf8b32c43e7225256c4f837a86548c9")) '
+         'throw Error("PBKDF2 vector"); console.log("pbkdf2-ok")'], 'pbkdf2-ok\n'),
         ('node_cli', ['node', '-e', 'console.log(require("node:path").basename("a/b"))'], 'b\n'),
         ('node_statfs', ['eval', 'import {statfsSync,promises} from "node:fs"; '
          'const s=statfsSync("."); const b=statfsSync(".",{bigint:true}); '

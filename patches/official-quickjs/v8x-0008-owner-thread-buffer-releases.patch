@@ -1,0 +1,392 @@
+--- a/src/quickjs/arraybuffer.rs
++++ b/src/quickjs/arraybuffer.rs
+@@ -13,47 +13,44 @@
+   BackingStoreDeleterCallback, Context, DataView, RealIsolate,
+   SharedArrayBuffer, Value,
+ };
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::ffi::c_void;
+ use std::ptr;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Mutex, OnceLock};
+ 
+-// Registry of live "alias" backing stores (created by `backing_store_for_buffer`)
+-// keyed by the QuickJS ArrayBuffer data pointer they alias. When that buffer is
+-// detached (deno's `#[buffer(detach)]` path: get_backing_store THEN detach),
+-// QuickJS frees the data out from under the still-outstanding backing store.
+-// On detach we look the pointer up here and "steal" the bytes into a process-heap
+-// malloc copy each aliasing store owns, so the SharedRef deno carries survives the
+-// detach and is safe to read on another thread (worker postMessage transport).
+-fn alias_registry() -> &'static Mutex<HashMap<usize, Vec<usize>>> {
+-  static REG: OnceLock<Mutex<HashMap<usize, Vec<usize>>>> = OnceLock::new();
+-  REG.get_or_init(|| Mutex::new(HashMap::new()))
+-}
+-
+-fn registry_add(key: usize, inner: *mut BsInner) {
+-  if key == 0 {
+-    return;
+-  }
+-  alias_registry()
+-    .lock()
+-    .unwrap()
+-    .entry(key)
+-    .or_default()
+-    .push(inner as usize);
+-}
+-
+-fn registry_remove(key: usize, inner: *mut BsInner) {
+-  if key == 0 {
+-    return;
+-  }
+-  let mut map = alias_registry().lock().unwrap();
+-  if let Some(v) = map.get_mut(&key) {
+-    if let Some(pos) = v.iter().position(|&p| p == inner as usize) {
+-      v.swap_remove(pos);
+-    }
+-    if v.is_empty() {
+-      map.remove(&key);
++// BackingStore references may be dropped by blocking I/O/crypto threads.
++// QuickJS references and isolate allocator callbacks must only be released by
++// the runtime's active thread. All live pointers and pending ownership moves
++// share one mutex so teardown cannot race a last-reference destruction.
++#[derive(Default)]
++struct BackingRegistry {
++  live: HashSet<usize>,
++  aliases: HashMap<usize, Vec<usize>>,
++  pending: HashMap<usize, Vec<usize>>,
++}
++
++fn backing_registry() -> &'static Mutex<BackingRegistry> {
++  static REG: OnceLock<Mutex<BackingRegistry>> = OnceLock::new();
++  REG.get_or_init(|| Mutex::new(BackingRegistry::default()))
++}
++
++fn registry_remove(reg: &mut BackingRegistry, key: usize, inner: *mut BsInner) {
++  if let Some(entries) = reg.aliases.get_mut(&key) {
++    entries.retain(|entry| *entry != inner as usize);
++    if entries.is_empty() { reg.aliases.remove(&key); }
++  }
++}
++
++// Called only while the runtime is entered on its owning thread. Never free
++// QuickJS values or invoke allocator callbacks while the registry lock is held.
++pub(crate) fn drain_deferred_backing_stores(rt: *mut JSRuntime) {
++  if rt.is_null() { return; }
++  loop {
++    let pending = backing_registry().lock().unwrap().pending.remove(&(rt as usize));
++    let Some(pending) = pending else { break; };
++    for address in pending {
++      unsafe { BsInner::destroy_now(Box::from_raw(address as *mut BsInner)); }
+     }
+   }
+ }
+@@ -179,7 +176,7 @@
+   allocator: SharedPtrBase<Allocator>,
+   allocator_isolate: *mut RealIsolate,
+ 
+-  retained_ctx: *mut JSContext,
++  runtime: *mut JSRuntime,
+   retained_val: JSValue,
+ }
+ 
+@@ -225,7 +222,7 @@
+     owns_malloc: bool,
+     allocator: SharedPtrBase<Allocator>,
+   ) -> *mut BsInner {
+-    Box::into_raw(Box::new(BsInner {
++    let inner = Box::into_raw(Box::new(BsInner {
+       refcount: AtomicUsize::new(1),
+       data,
+       byte_length,
+@@ -236,9 +233,11 @@
+       owns_malloc,
+       allocator,
+       allocator_isolate: ptr::null_mut(),
+-      retained_ctx: ptr::null_mut(),
++      runtime: ptr::null_mut(),
+       retained_val: jsv_undefined(),
+-    }))
++    }));
++    backing_registry().lock().unwrap().live.insert(inner as usize);
++    inner
+   }
+ 
+   fn new_allocated(byte_length: usize, is_shared: bool) -> *mut BsInner {
+@@ -258,13 +257,26 @@
+   }
+ 
+   unsafe fn destroy(ptr: *mut BsInner) {
+-    if ptr.is_null() {
+-      return;
+-    }
+-    let key = unsafe { (*ptr).data } as usize;
+-    owner_remove(key, ptr);
+-    registry_remove(key, ptr);
+-    let b = unsafe { Box::from_raw(ptr) };
++    if ptr.is_null() { return; }
++    {
++      let mut reg = backing_registry().lock().unwrap();
++      let b = unsafe { &*ptr };
++      reg.live.remove(&(ptr as usize));
++      registry_remove(&mut reg, b.data as usize, ptr);
++      owner_remove(b.data as usize, ptr);
++      if !b.runtime.is_null() {
++        let isolate = current_iso();
++        let on_owner = !isolate.is_null() && iso_state(isolate).rt == b.runtime;
++        if !on_owner {
++          reg.pending.entry(b.runtime as usize).or_default().push(ptr as usize);
++          return;
++        }
++      }
++    }
++    unsafe { Self::destroy_now(Box::from_raw(ptr)); }
++  }
++
++  unsafe fn destroy_now(b: Box<BsInner>) {
+     if !b.data.is_null() {
+       let allocator = super::allocator::allocator_shared_get(&b.allocator);
+       if !allocator.is_null() {
+@@ -286,8 +298,8 @@
+       }
+     }
+ 
+-    if !b.retained_ctx.is_null() {
+-      unsafe { JS_FreeValue(b.retained_ctx, b.retained_val) };
++    if !jsv_is_undefined(&b.retained_val) {
++      unsafe { JS_FreeValueRT(b.runtime, b.retained_val) };
+     }
+   }
+ }
+@@ -351,10 +363,11 @@
+   unsafe {
+     (*inner).is_resizable_by_user_javascript =
+       is_resizable_by_user_javascript(ctx, buf, false);
+-    (*inner).retained_ctx = ctx;
++    let mut reg = backing_registry().lock().unwrap();
++    (*inner).runtime = JS_GetRuntime(ctx);
+     (*inner).retained_val = JS_DupValue(ctx, buf);
+-  }
+-  registry_add(data as usize, inner);
++    reg.aliases.entry(data as usize).or_default().push(inner as usize);
++  }
+   make_shared_ref(inner)
+ }
+ 
+@@ -362,52 +375,43 @@
+ /// destroyed. V8 backing stores may outlive their isolate, so retaining a
+ /// JSValue and freeing it later through a dead JSContext is not valid.
+ pub(crate) unsafe fn release_backing_stores_for_runtime(rt: *mut JSRuntime) {
+-  if rt.is_null() {
+-    return;
+-  }
+-
+-  let inners = {
+-    let mut registry = alias_registry().lock().unwrap();
+-    let mut inners = Vec::new();
+-    registry.retain(|_, entries| {
+-      entries.retain(|entry| {
+-        let inner = *entry as *mut BsInner;
+-        let matches = !inner.is_null()
+-          && unsafe {
+-            !(*inner).retained_ctx.is_null()
+-              && JS_GetRuntime((*inner).retained_ctx) == rt
+-          };
+-        if matches {
+-          inners.push(inner);
+-        }
+-        !matches
+-      });
+-      !entries.is_empty()
+-    });
+-    inners
+-  };
+-
+-  for inner in inners {
+-    let b = unsafe { &mut *inner };
+-    let copy = if b.byte_length == 0 {
+-      ptr::null_mut()
+-    } else {
+-      let copy = unsafe { malloc(b.byte_length) };
+-      if copy.is_null() {
+-        std::process::abort();
++  if rt.is_null() { return; }
++  drain_deferred_backing_stores(rt);
++  let mut releases = Vec::new();
++  {
++    let mut reg = backing_registry().lock().unwrap();
++    // Destruction removes a pointer under this same lock before freeing it.
++    // Do not retain a borrowed pointer after unlocking.
++    let live: Vec<_> = reg.live.iter().copied().collect();
++    for address in live {
++      let inner = address as *mut BsInner;
++      let b = unsafe { &mut *inner };
++      if b.runtime != rt { continue; }
++      if !jsv_is_undefined(&b.retained_val) {
++        let old_data = b.data;
++        let copy = if b.byte_length == 0 { ptr::null_mut() } else {
++          let copy = unsafe { malloc(b.byte_length) };
++          if copy.is_null() { std::process::abort(); }
++          unsafe { ptr::copy_nonoverlapping(old_data, copy, b.byte_length); }
++          copy
++        };
++        registry_remove(&mut reg, old_data as usize, inner);
++        owner_remove(old_data as usize, inner);
++        b.data = copy;
++        b.owns_malloc = true;
++        b.deleter = noop_deleter;
++        b.deleter_data = ptr::null_mut();
++        releases.push(b.retained_val);
++        b.retained_val = jsv_undefined();
+       }
+-      unsafe { ptr::copy_nonoverlapping(b.data, copy, b.byte_length) };
+-      copy
+-    };
+-
+-    b.data = copy;
+-    b.owns_malloc = true;
+-    b.deleter = noop_deleter;
+-    b.deleter_data = ptr::null_mut();
+-    unsafe { JS_FreeValue(b.retained_ctx, b.retained_val) };
+-    b.retained_ctx = ptr::null_mut();
+-    b.retained_val = jsv_undefined();
+-  }
++      // Live backing stores can outlive their isolate. Their allocator is
++      // retained independently; no later drop may access the old IsoState.
++      b.runtime = ptr::null_mut();
++      b.allocator_isolate = ptr::null_mut();
++    }
++  }
++  for value in releases { unsafe { JS_FreeValueRT(rt, value); } }
++  drain_deferred_backing_stores(rt);
+ }
+ 
+ unsafe fn is_resizable_by_user_javascript(
+@@ -641,8 +645,10 @@
+     allocator_shared,
+   );
+   if allocator_is_rust {
++    let _reg = backing_registry().lock().unwrap();
+     unsafe {
+       (*inner).allocator_isolate = isolate;
++      (*inner).runtime = JS_GetRuntime(ctx);
+     }
+   }
+   let obj = unsafe {
+@@ -934,40 +940,43 @@
+   // that buffer crosses to a worker thread.
+   let mut len: usize = 0;
+   let data = unsafe { JS_GetArrayBuffer(ctx, &mut len, buf) } as *mut c_void;
+-  if !data.is_null() {
+-    let inners = alias_registry().lock().unwrap().remove(&(data as usize));
+-    if let Some(inners) = inners {
+-      for inner_usize in inners {
+-        let inner = inner_usize as *mut BsInner;
+-        if inner.is_null() {
+-          continue;
++  let mut releases = Vec::new();
++  {
++    let mut reg = backing_registry().lock().unwrap();
++    let inners = reg.aliases.get(&(data as usize)).cloned().unwrap_or_default();
++    let mut copies = Vec::new();
++    for address in &inners {
++      let b = unsafe { &*(*address as *mut BsInner) };
++      let copy = if b.byte_length == 0 { ptr::null_mut() } else {
++        let copy = unsafe { malloc(b.byte_length) };
++        if copy.is_null() {
++          for (_, allocated) in copies { unsafe { free(allocated); } }
++          drop(reg);
++          unsafe { JS_ThrowOutOfMemory(ctx); }
++          return MaybeBool::Nothing;
+         }
+-        unsafe {
+-          let blen = (*inner).byte_length;
+-          let copy = if blen > 0 {
+-            let m = malloc(blen);
+-            if !m.is_null() {
+-              ptr::copy_nonoverlapping(data, m, blen);
+-            }
+-            m
+-          } else {
+-            ptr::null_mut()
+-          };
+-          (*inner).data = copy;
+-          (*inner).owns_malloc = true;
+-          (*inner).deleter = noop_deleter;
+-          (*inner).deleter_data = ptr::null_mut();
+-          // Drop the dup that pinned the (now-detached) JS buffer; the bytes live
+-          // in our malloc copy now, so there is nothing cross-thread to free later.
+-          if !(*inner).retained_ctx.is_null() {
+-            JS_FreeValue((*inner).retained_ctx, (*inner).retained_val);
+-            (*inner).retained_ctx = ptr::null_mut();
+-            (*inner).retained_val = jsv_undefined();
+-          }
+-        }
++        unsafe { ptr::copy_nonoverlapping(b.data, copy, b.byte_length); }
++        copy
++      };
++      copies.push((*address, copy));
++    }
++    reg.aliases.remove(&(data as usize));
++    for (address, copy) in copies {
++      let inner = address as *mut BsInner;
++      let b = unsafe { &mut *inner };
++      owner_remove(b.data as usize, inner);
++      b.data = copy;
++      b.owns_malloc = true;
++      b.deleter = noop_deleter;
++      b.deleter_data = ptr::null_mut();
++      if !jsv_is_undefined(&b.retained_val) {
++        releases.push((b.runtime, b.retained_val));
++        b.retained_val = jsv_undefined();
+       }
+-    }
+-  }
++      b.runtime = ptr::null_mut();
++    }
++  }
++  for (runtime, value) in releases { unsafe { JS_FreeValueRT(runtime, value); } }
+   unsafe { JS_DetachArrayBuffer(ctx, buf) };
+   MaybeBool::JustTrue
+ }
+@@ -1241,7 +1250,7 @@
+   let owner = owner_get(base as usize);
+   let externally_backed = !owner.is_null()
+     && unsafe {
+-      (*owner).retained_ctx.is_null()
++      jsv_is_undefined(&(*owner).retained_val)
+         && !(*owner).owns_malloc
+         && super::allocator::allocator_shared_get(&(*owner).allocator).is_null()
+     };
+--- a/src/quickjs/isolate.rs
++++ b/src/quickjs/isolate.rs
+@@ -1313,6 +1313,7 @@
+   if rt.is_null() {
+     return;
+   }
++  super::arraybuffer::drain_deferred_backing_stores(rt);
+   unsafe {
+     let mut pctx: *mut JSContext = ptr::null_mut();
+ 
+@@ -1329,6 +1330,7 @@
+       }
+     }
+   }
++  super::arraybuffer::drain_deferred_backing_stores(rt);
+ }
+ 
+ fn perform_microtask_checkpoint(rt: *mut JSRuntime) {
+--- a/src/quickjs/misc.rs
++++ b/src/quickjs/misc.rs
+@@ -2480,9 +2480,11 @@
+     return;
+   }
+   let rt = iso_state(isolate).rt;
++  super::arraybuffer::drain_deferred_backing_stores(rt);
+   if !rt.is_null() {
+     unsafe { JS_RunGC(rt) };
+   }
++  super::arraybuffer::drain_deferred_backing_stores(rt);
+   super::arraybuffer::release_pending_allocator_buffers(isolate);
+   let st = iso_state(isolate);
+   release_external_string_memory(st);
