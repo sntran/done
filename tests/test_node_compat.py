@@ -14,6 +14,20 @@ import node_compat as runner
 
 
 class NodeCompatibilityHarnessTests(unittest.TestCase):
+    def test_child_dispatch_quotes_paths_and_preserves_arguments(self):
+        with tempfile.TemporaryDirectory(prefix='node dispatch ') as temporary:
+            root = Path(temporary)
+            executable = root / "measured '$ runtime.py"
+            executable.write_text('import json,sys; print(json.dumps(sys.argv[1:]))')
+            dispatch = runner.child_node_path(root / 'bin', [sys.executable, executable, 'fixed arg'])
+            environment = dict(os.environ, PATH=dispatch['directory'] + os.pathsep + os.environ.get('PATH', ''))
+            args = ['two words', '$(must remain literal)', "quote'\"", '']
+            for name in ('node', 'nodejs'):
+                result = runner.execute([name, *args], environment, root, 2, root, name)
+                self.assertEqual(result['status'], 'pass', result)
+                self.assertEqual(json.loads(result['stdout']), ['fixed arg', *args])
+            self.assertEqual(dispatch['wrapper_sha256'], runner.sha256(root / 'bin/node'))
+
     def test_candidate_checks_do_not_depend_on_or_replace_the_export(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

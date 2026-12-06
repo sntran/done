@@ -159,6 +159,22 @@ def execute(command, environment, cwd, timeout, logs, label):
     return result
 
 
+def child_node_path(directory, command):
+    """Pin bare `node`/shell/shebang children to the measured runtime.
+
+    The APE loader's `- program argv0 ...` form preserves Node arg0 dispatch
+    without requiring a system binfmt handler or selecting WSL's MZ handler.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    source = '#!/bin/sh\nexec ' + shlex.join([str(arg) for arg in command]) + ' "$@"\n'
+    for name in ('node', 'nodejs'):
+        path = directory / name
+        path.write_text(source)
+        path.chmod(0o755)
+    return dict(directory=str(directory), command=[str(arg) for arg in command],
+                wrapper_sha256=sha256(directory / 'node'))
+
+
 def runtime_identity(candidate=False):
     if candidate:
         work = ROOT / 'build/ape-quickjs'
@@ -277,6 +293,10 @@ def main(argv=None):
                                      engine_distribution='official', quickjs=manifest.get('quickjs'),
                                      loader=str(loader), loader_sha256=sha256(loader))
             report['reference'] = dict(version=version, sha256=node_digest)
+            report['child_dispatch'] = {
+                'node': child_node_path(work / 'node-bin', [node]),
+                'done': child_node_path(work / 'done-bin', [loader, '-', artifact, 'node']),
+            }
             base_env = {k: v for k, v in os.environ.items() if k in
                         {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
             base_env.update(NO_COLOR='1', DENO_NO_UPDATE_CHECK='1',
@@ -303,6 +323,7 @@ def main(argv=None):
                         row[label] = dict(status='skip', reason=reason or ('unsupported QuickJS/Deno flags: ' + ' '.join(unsupported)))
                         continue
                     env = dict(environment, TEST_SERIAL_ID=str(number * 2 + (label == 'done')))
+                    env['PATH'] = report['child_dispatch'][label]['directory'] + os.pathsep + env.get('PATH', '')
                     if label == 'node':
                         command = [str(node), *test['flags'], 'test/' + name]
                     else:

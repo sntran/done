@@ -63,6 +63,13 @@ directly. These disable the upstream common helper's global-leak check and
 automatic flag-respawn mechanism; the files and their test assertions remain
 unchanged. Mapped options and unsupported engine flags are recorded separately.
 
+The harness prepends a private `node`/`nodejs` dispatch directory to each
+runtime's `PATH`. Reference children use the pinned Node binary; dOne children
+use the exact measured APE image with an explicit loader and Node argument-zero
+dispatch. Shell commands and shebangs therefore cannot silently pick an
+unrelated host Node installation through the inherited `PATH`. This controls
+runtime selection, not operating-system sandboxing.
+
 The initial Linux measurement selected 58 files from 5,482 runnable upstream
 files: dOne passed 49, failed 8 and skipped 1. Filesystem failures included actual
 Rust panics. These initial results describe artifact
