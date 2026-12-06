@@ -1,0 +1,60 @@
+--- a/ext/node/polyfills/fs.ts
++++ b/ext/node/polyfills/fs.ts
+@@ -143,6 +143,7 @@
+   op_node_fs_fchown_sync,
+   op_node_fs_fdatasync,
+   op_node_fs_fdatasync_sync,
++  op_node_fs_fstat,
+   op_node_fs_fstat_sync,
+   op_node_fs_fsync,
+   op_node_fs_fsync_sync,
+@@ -256,6 +257,7 @@
+ 
+ const {
+   kIoMaxLength,
++  kReadFileBufferLength,
+   kReadFileUnknownBufferLength,
+ } = fsUtilConstants;
+ 
+@@ -706,7 +708,9 @@
+   const signal = options?.signal;
+   readFileCheckAborted(signal);
+ 
+-  const statFields = op_node_fs_fstat_sync(fd);
++  // Like Node, perform asynchronous stat and read phases. Inline completion
++  // can otherwise outrun nextTick/immediate abort signals on cached files.
++  const statFields = await op_node_fs_fstat(fd);
+   readFileCheckAborted(signal);
+ 
+   const isFile = statFields.isFile;
+@@ -724,7 +728,9 @@
+     let totalRead = 0;
+     while (totalRead < size) {
+       readFileCheckAborted(signal);
+-      const slice = TypedArrayPrototypeSubarray(buffer, totalRead);
++      const slice = TypedArrayPrototypeSubarray(
++        buffer, totalRead, MathMin(totalRead + kReadFileBufferLength, size),
++      );
+       // Use the deferred op so we yield to the event loop between reads,
+       // allowing abort signals scheduled via lazyProcess().default.nextTick to fire.
+       const nread = await op_node_fs_read_deferred(fd, slice, -1n);
+--- a/ext/node/ops/fs.rs
++++ b/ext/node/ops/fs.rs
+@@ -957,7 +957,7 @@
+ /// the raw OS fd directly (no dup/clone). When the fd is closed via
+ /// Async read for node:fs. Uses the File trait from FdTable for proper
+ /// I/O through the file handle.
+-#[op2]
++#[op2(async(deferred))]
+ #[smi]
+ pub async fn op_node_fs_read_deferred(
+   state: Rc<RefCell<OpState>>,
+@@ -1148,7 +1148,7 @@
+   Ok(NodeFsStat::from(stat))
+ }
+ 
+-#[op2]
++#[op2(async(deferred), fast)]
+ pub async fn op_node_fs_fstat(
+   state: Rc<RefCell<OpState>>,
+   fd: i32,

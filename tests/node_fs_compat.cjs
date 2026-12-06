@@ -44,6 +44,19 @@ async function main() {
     await assert.rejects(fs.promises.readFile(file, { signal: controller.signal }), { name: 'AbortError', cause: 'sentinel' });
     await assert.rejects(fs.promises.writeFile(file, 'other', { signal: controller.signal }), { name: 'AbortError', cause: 'sentinel' });
     assert.equal(fs.readFileSync(file, 'utf8'), 'fixture');
+    for (const schedule of [process.nextTick, setImmediate]) {
+      for (let repeat = 0; repeat < 3; repeat++) {
+        const handle = await fs.promises.open(file, 'r');
+        try {
+          const duringRead = new AbortController();
+          schedule(() => duringRead.abort('during-read'));
+          await assert.rejects(handle.readFile({ signal: duringRead.signal }), {
+            name: 'AbortError', code: 'ABORT_ERR', cause: 'during-read',
+          });
+          assert.ok((await handle.stat()).isFile());
+        } finally { await handle.close(); }
+      }
+    }
     console.log('NODE_FS_COMPAT_PASS');
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 }
