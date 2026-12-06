@@ -1,0 +1,113 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -113,6 +113,14 @@
+ #[cfg(feature = "engine_quickjs")]
+ mod quickjs;
+ 
++/// Register the runtime's original Node environment host object for cloning.
++/// This is an embedder-only operation; ordinary JavaScript proxies stay uncloneable.
++#[cfg(feature = "engine_quickjs")]
++pub fn register_node_env_for_clone(value: Local<Object>) {
++  quickjs::serializer::register_node_env(value);
++}
++
++
+ // Pure-Rust implementation of the `crdtp__*` inspector-protocol C-ABI surface
+ // (engine-independent), so `test_api.rs` and friends link and run. See the
+ // module docs for the simplified "CBOR == JSON bytes" encoding rationale.
+--- a/src/quickjs/mod.rs
++++ b/src/quickjs/mod.rs
+@@ -21,7 +21,7 @@
+ mod property;
+ pub(crate) mod quickjs_sys;
+ mod runtime;
+-mod serializer;
++pub(crate) mod serializer;
+ mod shims;
+ mod simdutf;
+ pub(crate) mod snapshot;
+--- a/src/quickjs/serializer.rs
++++ b/src/quickjs/serializer.rs
+@@ -18,6 +18,42 @@
+ use std::ffi::c_void;
+ use std::mem::MaybeUninit;
+ use std::os::raw::{c_char, c_int};
++
++// A privileged registration, not a forgeable JavaScript property or symbol.
++// Own each registered proxy until isolate disposal so pointer reuse cannot
++// accidentally grant cloning to another proxy. Entries never cross runtimes.
++thread_local! {
++  static NODE_ENVS: std::cell::RefCell<std::collections::HashMap<usize,
++    std::collections::HashMap<usize, JSValue>>> = std::cell::RefCell::new(std::collections::HashMap::new());
++}
++
++pub(crate) fn register_node_env(value: Local<Object>) {
++  let ctx = current_ctx();
++  if ctx.is_null() { return; }
++  let value = jsval_of::<Object>(value.as_non_null().as_ptr() as *const Object);
++  if !unsafe { JS_IsProxy(value) } { return; }
++  let runtime = unsafe { JS_GetRuntime(ctx) };
++  let pointer = unsafe { value.u.ptr } as usize;
++  NODE_ENVS.with(|registry| {
++    registry.borrow_mut().entry(runtime as usize).or_default()
++      .entry(pointer).or_insert_with(|| unsafe { JS_DupValueRT(runtime, value) });
++  });
++}
++
++pub(crate) fn is_node_env(ctx: *mut JSContext, value: JSValue) -> bool {
++  if ctx.is_null() || !jsv_is_object(&value) { return false; }
++  let runtime = unsafe { JS_GetRuntime(ctx) };
++  let pointer = unsafe { value.u.ptr } as usize;
++  NODE_ENVS.with(|registry| registry.borrow().get(&(runtime as usize))
++    .is_some_and(|entries| entries.contains_key(&pointer)))
++}
++
++pub(crate) fn release_node_envs(runtime: *mut JSRuntime) {
++  let entries = NODE_ENVS.with(|registry| registry.borrow_mut().remove(&(runtime as usize)));
++  if let Some(entries) = entries {
++    for value in entries.into_values() { unsafe { JS_FreeValueRT(runtime, value); } }
++  }
++}
+ 
+ const JS_WRITE_OBJ_REFERENCE: c_int = 1 << 3;
+ const JS_WRITE_OBJ_SAB: c_int = 1 << 2;
+@@ -618,7 +654,7 @@
+ ) -> Option<&'static [u8]> {
+   if unsafe { JS_IsFunction(ctx, value) } {
+     Some(b"Function could not be cloned.")
+-  } else if unsafe { is_proxy(value) } {
++  } else if unsafe { is_proxy(value) } && !is_node_env(ctx, value) {
+     Some(b"Proxy could not be cloned.")
+   } else if jsv_is_symbol(&value) {
+     Some(SYMBOL_CLONE_ERROR)
+@@ -970,7 +1006,7 @@
+       }
+       return ok;
+     }
+-    if unsafe { is_plain_object(v) } {
++    if unsafe { is_plain_object(v) } || is_node_env(ctx, v) {
+       st.buf.push(TAG_OBJECT);
+       return ser_properties(st, ctx, v, brand, custom_hosts);
+     }
+--- a/src/quickjs/core.rs
++++ b/src/quickjs/core.rs
+@@ -1050,6 +1050,7 @@
+   let _lifecycle_guard = runtime_lifecycle_lock();
+   unsafe {
+     let mut st = Box::from_raw(this as *mut IsoState);
++    super::serializer::release_node_envs(st.rt);
+     super::misc::release_cppgc_runtime_objects(st.rt);
+     super::wasm::release_runtime_values(st.rt);
+ 
+--- a/src/quickjs/value.rs
++++ b/src/quickjs/value.rs
+@@ -411,7 +411,8 @@
+   if this.is_null() {
+     return false;
+   }
+-  unsafe { JS_IsProxy(jsval_of(this)) }
++  let value = jsval_of(this);
++  (unsafe { JS_IsProxy(value) }) && !super::serializer::is_node_env(current_ctx(), value)
+ }
+ 
+ #[unsafe(no_mangle)]

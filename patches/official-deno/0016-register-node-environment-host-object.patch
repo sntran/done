@@ -1,0 +1,55 @@
+--- a/libs/deno_v8/lib.rs
++++ b/libs/deno_v8/lib.rs
+@@ -10,3 +10,8 @@
+ pub use rusty_v8::*;
+ #[cfg(all(feature = "quickjs", not(feature = "v8")))]
+ pub use v8x_backend::*;
++
++// V8 retains Deno's existing environment-proxy behavior. The QuickJS facade
++// supplies the matching function for its privileged Node host-object registration.
++#[cfg(all(feature = "v8", not(feature = "quickjs")))]
++pub fn register_node_env_for_clone(_value: Local<Object>) {}
+--- a/ext/node/lib.rs
++++ b/ext/node/lib.rs
+@@ -133,6 +133,11 @@
+     #[inherit]
+     PermissionCheckError,
+   ),
++}
++
++#[op2(fast)]
++fn op_node_register_env_for_clone(env: v8::Local<v8::Object>) {
++  v8::register_node_env_for_clone(env);
+ }
+ 
+ #[op2(fast)]
+@@ -356,6 +361,7 @@
+     ops::os::op_homedir,
+     op_node_build_os,
+     op_node_load_env_file,
++    op_node_register_env_for_clone,
+     ops::module::op_node_strip_typescript_types,
+     ops::require::op_require_can_parse_as_esm,
+     ops::require::op_require_init_paths,
+--- a/ext/node/polyfills/_process/process.ts
++++ b/ext/node/polyfills/_process/process.ts
+@@ -116,7 +116,7 @@
+ 
+       const envValue = denoEnvGet(prop);
+ 
+-      if (envValue) {
++      if (envValue !== undefined) {
+         return envValue;
+       }
+ 
+@@ -208,6 +208,10 @@
+       return true;
+     },
+   });
++
++// Register only this original host object. Replacing process.env with an
++// ordinary proxy must not grant that proxy the native environment's semantics.
++core.ops.op_node_register_env_for_clone(env);
+ 
+ /**
+  * https://nodejs.org/api/process.html#process_process_version
