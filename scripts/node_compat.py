@@ -107,12 +107,12 @@ def platform_config(config):
     return config.get('linuxX86_64', config.get('linux'))
 
 
-def skip_reason(test, upstream, allow_stress=False):
+def skip_reason(test, upstream, allow_stress=False, run_ignored=False):
     if test['test'].split('/')[0] in STRESS_DIRS and not allow_stress:
         return 'stress/abort/internet category requires --allow-stress'
-    if upstream.get('ignore'):
+    if upstream.get('ignore') and not run_ignored:
         return 'upstream Deno ignore: ' + upstream.get('reason', 'unspecified')
-    if platform_config(upstream) is False:
+    if platform_config(upstream) is False and not run_ignored:
         return 'upstream Deno Linux disable: ' + upstream.get('reason', 'unspecified')
     return None
 
@@ -217,6 +217,8 @@ def main(argv=None):
                         help='reject regressions while reporting explicitly pinned known gaps as gaps')
     parser.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
     parser.add_argument('--allow-stress', action='store_true', help='also run abort, pummel, and internet tests')
+    parser.add_argument('--run-ignored', action='store_true',
+                        help='execute tests excluded by upstream Deno; retain the original exclusion in evidence')
     parser.add_argument('--timeout', type=float, help='override all per-test timeouts in seconds')
     parser.add_argument('--output', type=Path)
     options = parser.parse_args(argv)
@@ -242,7 +244,7 @@ def main(argv=None):
                   config_sha256=sha256(options.config), runner_sha256=sha256(Path(__file__)),
                   suite=config['suite'], deno=config['deno'], node_reference_pin=config['node'],
                   selection=dict(filters=options.filter, limit=options.limit, all=options.all,
-                                 allow_stress=options.allow_stress), runs=[])
+                                 allow_stress=options.allow_stress, run_ignored=options.run_ignored), runs=[])
     with tempfile.TemporaryDirectory(prefix='run-', dir=workspace) as temporary:
         work = Path(temporary)
         suite = extract(config['suite'], work)
@@ -288,9 +290,12 @@ def main(argv=None):
                 environment.update(test['env'])
                 environment.update(upstream.get('env', {}))
                 timeout = options.timeout or min(upstream.get('timeoutMs', 10000) / 1000, config['max_timeout_seconds'])
-                reason = skip_reason(test, upstream, options.allow_stress)
+                original_reason = skip_reason(test, upstream, options.allow_stress)
+                reason = skip_reason(test, upstream, options.allow_stress, options.run_ignored)
                 row = dict(test=name, topic=config['tests'].get(name), sha256_before=sha256(path),
                            metadata=test, upstream_deno_config=upstream, unsupported_deno_flags=unsupported)
+                if original_reason and not reason:
+                    row['upstream_exclusion_overridden'] = original_reason
                 # Each runtime starts with its own fresh Deno cache and test tmpdir serial.
                 for label in ['node', 'done']:
                     if ((reason and (label == 'done' or name.split('/')[0] in STRESS_DIRS))

@@ -32,6 +32,7 @@ python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
 python3 scripts/node_compat.py --filter test-next-tick
 python3 scripts/node_compat.py --filter test-fs-promises --limit 30
+python3 scripts/node_compat.py --filter test-crypto-hash.js --run-ignored --output build/node-expansion/crypto-hash.json
 ```
 
 Each selected file runs separately under the matching Node release and the
@@ -50,6 +51,17 @@ Deno remain visible. The complete inventory is included in the report;
 `--filter` searches it, and `--all` selects runnable files outside the baseline.
 Stress, abort and internet tests require `--allow-stress`. Tests receive full
 runtime permissions: run expanded selections only in a suitable test environment.
+`--run-ignored` explicitly executes files excluded by Deno's configuration and
+records the original exclusion beside the result. It does not enable stress
+categories or discard unsupported engine flags. The crypto hash file still
+reports a partial skip when run this way: its upstream body skips unsupported
+XOF hash cases on the BoringSSL-compatible backend.
+
+Both runtimes receive `NODE_TEST_KNOWN_GLOBALS=0`, because Deno exposes additional
+globals, and `NODE_SKIP_FLAG_CHECK=1`, because the harness passes source flags
+directly. These disable the upstream common helper's global-leak check and
+automatic flag-respawn mechanism; the files and their test assertions remain
+unchanged. Mapped options and unsupported engine flags are recorded separately.
 
 The initial Linux measurement selected 58 files from 5,482 runnable upstream
 files: dOne passed 49, failed 8 and skipped 1. Filesystem failures included actual

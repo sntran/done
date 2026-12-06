@@ -73,6 +73,17 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid upstream Env'):
             runner.metadata('// Env: INVALID')
 
+    def test_upstream_exclusions_can_be_measured_without_enabling_stress(self):
+        test = {'test': 'parallel/test-crypto-hash.js'}
+        config = {'ignore': True, 'reason': 'Flaky on CI'}
+        self.assertEqual(runner.skip_reason(test, config), 'upstream Deno ignore: Flaky on CI')
+        self.assertIsNone(runner.skip_reason(test, config, run_ignored=True))
+        config = {'linux': False, 'reason': 'unsupported upstream'}
+        self.assertIn('Linux disable', runner.skip_reason(test, config))
+        self.assertIsNone(runner.skip_reason(test, config, run_ignored=True))
+        stress = {'test': 'abort/test-abort.js'}
+        self.assertIn('requires --allow-stress', runner.skip_reason(stress, {}, run_ignored=True))
+
     def test_inventory_filters_never_silently_select_zero_tests(self):
         inventory = [dict(test='parallel/test-a.js', support_directory=False),
                      dict(test='parallel/test-b.js', support_directory=False),
