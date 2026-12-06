@@ -1,0 +1,50 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+async function main() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'done-fs-'));
+  const file = path.join(directory, 'fixture.txt');
+  try {
+    fs.writeFileSync(file, 'fixture');
+    const info = fs.statfsSync(directory);
+    const big = fs.statfsSync(directory, { bigint: true });
+    const asynchronous = await fs.promises.statfs(directory);
+    assert.ok(info.bsize > 0);
+    assert.ok(info.blocks > 0);
+    assert.equal(typeof info.blocks, 'number');
+    assert.equal(typeof big.blocks, 'bigint');
+    assert.equal(BigInt(info.bsize), big.bsize);
+    assert.equal(asynchronous.bsize, info.bsize);
+    for (const entries of [fs.readdirSync(directory, { withFileTypes: true }),
+                           await fs.promises.readdir(directory, { withFileTypes: true })]) {
+      assert.equal(entries.length, 1);
+      assert.ok(entries[0] instanceof fs.Dirent);
+      assert.equal(entries[0].name, 'fixture.txt');
+      assert.ok(entries[0].isFile());
+    }
+    const dir = await fs.promises.opendir(directory);
+    try { assert.ok(await dir.read() instanceof fs.Dirent); }
+    finally { await dir.close(); }
+    const fd = fs.openSync(file, 'r');
+    try {
+      assert.equal(fs.readFileSync(fd, 'utf8'), 'fixture');
+      assert.ok(fs.fstatSync(fd).isFile());
+      const remaining = await new Promise((resolve, reject) => {
+        fs.readFile(fd, (error, value) => error ? reject(error) : resolve(value));
+      });
+      assert.equal(remaining.length, 0);
+      assert.ok(fs.fstatSync(fd).isFile());
+    } finally { fs.closeSync(fd); }
+    assert.throws(() => fs.readFile(file, { signal: 'invalid' }, () => {}), { code: 'ERR_INVALID_ARG_TYPE' });
+    const controller = new AbortController();
+    controller.abort('sentinel');
+    await assert.rejects(fs.promises.readFile(file, { signal: controller.signal }), { name: 'AbortError', cause: 'sentinel' });
+    await assert.rejects(fs.promises.writeFile(file, 'other', { signal: controller.signal }), { name: 'AbortError', cause: 'sentinel' });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'fixture');
+    console.log('NODE_FS_COMPAT_PASS');
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

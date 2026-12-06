@@ -1,0 +1,149 @@
+--- a/ext/node/polyfills/_util/_util_callbackify.js
++++ b/ext/node/polyfills/_util/_util_callbackify.js
+@@ -33,7 +33,6 @@
+   ObjectGetOwnPropertyDescriptors,
+   ObjectSetPrototypeOf,
+   ObjectValues,
+-  PromisePrototypeThen,
+ } = primordials;
+ 
+ const { nextTick } = core.loadExtScript("ext:deno_node/_next_tick.ts");
+@@ -61,8 +60,9 @@
+     const cb = FunctionPrototypeBind(maybeCb, this);
+     // In true node style we process the callback on `nextTick` with all the
+     // implications (stack, `uncaughtException`, `async_hooks`)
+-    PromisePrototypeThen(
+-      ReflectApply(original, this, args),
++    // Node accepts user thenables as well as native Promise instances.
++    // Calling their own then preserves receiver, synchronous throws and timing.
++    ReflectApply(original, this, args).then(
+       (ret) => nextTick(cb, null, ret),
+       (rej) => {
+         rej = rej || new NodeFalsyValueRejectionError(rej);
+--- a/ext/node/polyfills/_fs/_fs_readdir.ts
++++ b/ext/node/polyfills/_fs/_fs_readdir.ts
+@@ -206,7 +206,7 @@
+       } catch (err) {
+         callback(
+           denoErrorToNodeError(err as Error, {
+-            syscall: "readdir",
++            syscall: "scandir",
+             path: current,
+           }),
+         );
+@@ -304,7 +304,7 @@
+       }
+     } catch (e) {
+       throw denoErrorToNodeError(e as Error, {
+-        syscall: "readdir",
++        syscall: "scandir",
+         path: current,
+       });
+     }
+--- a/ext/node/polyfills/fs.ts
++++ b/ext/node/polyfills/fs.ts
+@@ -669,30 +669,13 @@
+   path: string,
+   options: FileOptions | undefined,
+ ): Promise<Uint8Array> {
+-  let cancelRid: number | undefined;
+-  let abortHandler: (rid: number) => void;
+-  const flagsNumber = stringToFlags(options!.flag, "options.flag");
+-  if (options?.signal) {
+-    options.signal.throwIfAborted();
+-    cancelRid = core.createCancelHandle();
+-    abortHandler = () => core.tryClose(cancelRid as number);
+-    options.signal[abortSignal.add](abortHandler);
+-  }
+-
++  readFileCheckAborted(options?.signal);
++  const fd = await op_node_open(path, stringToFlags(options?.flag, "options.flag"), 0o666);
+   try {
+-    const data = await op_fs_read_file_async(
+-      path,
+-      cancelRid,
+-      flagsNumber,
+-    );
+-    return data;
++    // Use the same bounded, cancellable reader as caller-owned descriptors.
++    return await readFileFromFd(fd, options);
+   } finally {
+-    if (options?.signal) {
+-      options.signal[abortSignal.remove](abortHandler);
+-
+-      // always throw the abort error when aborted
+-      options.signal.throwIfAborted();
+-    }
++    op_node_fs_close(fd);
+   }
+ }
+ 
+@@ -823,6 +806,7 @@
+     optOrCallback,
+     readFileDefaultOptions,
+   );
++  validateAbortSignal(options?.signal, "options.signal");
+ 
+   let p: Promise<Uint8Array>;
+   if (typeof pathOrRid === "string") {
+@@ -876,19 +860,47 @@
+ ): string | Buffer {
+   const options = getOptions<FileOptions>(opt, readFileDefaultOptions);
+ 
+-  let data;
+-  if (typeof path === "number") {
+-    data = op_node_fs_read_file_sync(path);
+-  } else {
+-    // Validate/convert path to string (throws on invalid types)
+-    path = getValidatedPathToString(path as unknown as string);
+-
+-    const flagsNumber = stringToFlags(options?.flag, "options.flag");
+-    try {
+-      data = op_fs_read_file_sync(path, flagsNumber);
+-    } catch (err) {
+-      throw denoErrorToNodeError(err, { path, syscall: "open" });
+-    }
++  const ownsFd = typeof path !== "number";
++  if (ownsFd) path = getValidatedPathToString(path as unknown as string);
++  let fd: number;
++  try {
++    fd = ownsFd
++      ? op_node_open_sync(path, stringToFlags(options?.flag, "options.flag"), 0o666)
++      : getValidatedFd(path);
++  } catch (err) {
++    throw denoErrorToNodeError(err, { path, syscall: "open" });
++  }
++  let data: Uint8Array;
++  try {
++    const info = op_node_fs_fstat_sync(fd);
++    const size = info.isFile ? info.size : 0;
++    if (size > kIoMaxLength) throw new ERR_FS_FILE_TOO_LARGE(size);
++    if (size > 0) {
++      const buffer = new Uint8Array(size);
++      let total = 0;
++      while (total < size) {
++        const n = op_node_fs_read_sync(fd, TypedArrayPrototypeSubarray(buffer, total), -1n);
++        if (n === 0) break;
++        total += n;
++      }
++      data = total === size ? buffer : TypedArrayPrototypeSubarray(buffer, 0, total);
++    } else {
++      const buffers: Uint8Array[] = [];
++      let total = 0;
++      while (true) {
++        const buffer = new Uint8Array(kReadFileUnknownBufferLength);
++        const n = op_node_fs_read_sync(fd, buffer, -1n);
++        if (n === 0) break;
++        total += n;
++        if (total > kIoMaxLength) throw new ERR_FS_FILE_TOO_LARGE(total);
++        ArrayPrototypePush(buffers, TypedArrayPrototypeSubarray(buffer, 0, n));
++      }
++      data = readFileConcatBuffers(buffers);
++    }
++  } catch (err) {
++    throw denoErrorToNodeError(err, { path: ownsFd ? path : undefined, syscall: "read" });
++  } finally {
++    if (ownsFd) op_node_fs_close(fd);
+   }
+   const textOrBuffer = readFileMaybeDecode(data, options?.encoding);
+   return textOrBuffer;

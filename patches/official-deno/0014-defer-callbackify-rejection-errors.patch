@@ -1,0 +1,37 @@
+--- a/ext/node/polyfills/_util/_util_callbackify.js
++++ b/ext/node/polyfills/_util/_util_callbackify.js
+@@ -27,6 +27,7 @@
+ const {
+   ArrayPrototypePop,
+   Error,
++  ErrorCaptureStackTrace,
+   FunctionPrototypeBind,
+   ReflectApply,
+   ObjectDefineProperties,
+@@ -48,6 +49,14 @@
+   }
+ }
+ 
++function callbackifyOnRejected(reason, callback) {
++  if (!reason) {
++    reason = new NodeFalsyValueRejectionError(reason);
++    ErrorCaptureStackTrace(reason, callbackifyOnRejected);
++  }
++  callback(reason);
++}
++
+ function callbackify(original) {
+   validateFunction(original, "original");
+ 
+@@ -64,10 +73,7 @@
+     // Calling their own then preserves receiver, synchronous throws and timing.
+     ReflectApply(original, this, args).then(
+       (ret) => nextTick(cb, null, ret),
+-      (rej) => {
+-        rej = rej || new NodeFalsyValueRejectionError(rej);
+-        return nextTick(cb, rej);
+-      },
++      (rej) => nextTick(callbackifyOnRejected, rej, cb),
+     );
+   }
+ 

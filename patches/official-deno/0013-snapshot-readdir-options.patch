@@ -1,0 +1,16 @@
+--- a/ext/node/polyfills/_fs/_fs_readdir.ts
++++ b/ext/node/polyfills/_fs/_fs_readdir.ts
+@@ -126,7 +126,12 @@
+   if (typeof options === "string") {
+     return { encoding: options };
+   }
+-  return options ?? null;
++  // Capture option values before the first asynchronous directory read.
++  return options == null ? null : {
++    encoding: options.encoding,
++    withFileTypes: options.withFileTypes,
++    recursive: options.recursive,
++  };
+ }
+ 
+ function validateEncoding(encoding: string | undefined) {
