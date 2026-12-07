@@ -79,6 +79,14 @@ through `6f44747` on `main`. This local result does not establish full Node
 parity or qualify a replacement export. The remaining deleted-Array-iterator
 loader failure is retained in the broader counts.
 
+[CI run 47745964884](https://github.com/sntran/done/actions/runs/47745964884)
+also passes for `6f44747`. Its independently built image is 58,260,092 bytes,
+SHA-256 `53e5ad38574cac4f214a358c0e1b1120c73a531b2fe0f83187fb4d84078bdd2c`.
+Both platforms qualify those exact bytes: 54 Linux semantic runs and 20 Windows
+runtime cases pass, alongside the baseline and application gates. The native
+adapter has 98 passing AddressSanitizer checks. That component count is separate
+from full-runtime and Windows evidence. Downloaded artifact digests are verified.
+
 ## Upstream test baseline
 
 The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned
