@@ -458,6 +458,43 @@ static void test_async_iterator_close(JSContext *ctx)
         "async iterator cleanup preserves awaited completion semantics");
 }
 
+static void test_native_brands(JSContext *ctx)
+{
+    struct { const char *expression; const char *brand; } cases[] = {
+        {"new Boolean(true)", "Boolean"}, {"new Number(1)", "Number"},
+        {"new String('x')", "String"}, {"Object(2n)", "BigInt"},
+        {"Object(Symbol())", "Symbol"}, {"new Date", "Date"},
+        {"/x/g", "RegExp"}, {"new Map", "Map"}, {"new Set", "Set"},
+        {"new Map().entries()", "Map Iterator"},
+        {"new Set().entries()", "Set Iterator"},
+        {"new WeakMap", "WeakMap"}, {"new WeakSet", "WeakSet"},
+        {"new ArrayBuffer(0)", "ArrayBuffer"},
+        {"new SharedArrayBuffer(0)", "SharedArrayBuffer"},
+        {"new DataView(new ArrayBuffer(1))", "DataView"},
+        {"(function(){return arguments})(1)", "Arguments"},
+        {"(function*(){})()", "Generator"},
+        {"(async function*(){})()", "Generator"},
+        {"new Proxy(new String('x'),{})", NULL}, {"'text'", NULL},
+        {"({[Symbol.toStringTag]:'Map'})", NULL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        JSValue value = evaluate(ctx, cases[i].expression);
+        const char *tag = done_qjs_JS_ClassTag(value);
+        check(cases[i].brand ? tag && !strcmp(tag, cases[i].brand) : !tag,
+              "native type brand ignores spoofed tags and proxies");
+        JS_FreeValue(ctx, value);
+    }
+    JSValue altered = evaluate(ctx,
+        "(()=>{const value=new Boolean(true);"
+        "Object.setPrototypeOf(value,String.prototype);"
+        "Object.defineProperty(value,Symbol.toStringTag,{get(){throw Error('tag getter')}});"
+        "return value})()");
+    const char *tag = done_qjs_JS_ClassTag(altered);
+    check(tag && !strcmp(tag, "Boolean"),
+          "native type brand never executes a toStringTag getter");
+    JS_FreeValue(ctx, altered);
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -470,6 +507,7 @@ int main(void)
         return 1;
     }
     JSValue global = JS_GetGlobalObject(ctx);
+    test_native_brands(ctx);
     test_empty_buffer_detachment(ctx);
     test_async_iterator_close(ctx);
     test_collection_clones(ctx, global);

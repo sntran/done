@@ -50,6 +50,36 @@ bool done_qjs_JS_IsProxy(JSValue v) { return done_class(v, JS_CLASS_PROXY); }
 bool done_qjs_JS_IsWeakMap(JSValue v) { return done_class(v, JS_CLASS_WEAKMAP); }
 bool done_qjs_JS_IsWeakSet(JSValue v) { return done_class(v, JS_CLASS_WEAKSET); }
 bool done_qjs_JS_IsPlainObject(JSValue v) { return done_class(v, JS_CLASS_OBJECT); }
+/* Native brands must not observe prototypes or @@toStringTag getters. */
+const char *done_qjs_JS_ClassTag(JSValue value)
+{
+    if (!JS_IsObject(value)) return NULL;
+    switch (JS_VALUE_GET_OBJ(value)->class_id) {
+    case JS_CLASS_DATE: return "Date";
+    case JS_CLASS_ARGUMENTS:
+    case JS_CLASS_MAPPED_ARGUMENTS: return "Arguments";
+    case JS_CLASS_BIG_INT: return "BigInt";
+    case JS_CLASS_BOOLEAN: return "Boolean";
+    case JS_CLASS_NUMBER: return "Number";
+    case JS_CLASS_STRING: return "String";
+    case JS_CLASS_SYMBOL: return "Symbol";
+    case JS_CLASS_REGEXP: return "RegExp";
+    case JS_CLASS_MAP: return "Map";
+    case JS_CLASS_SET: return "Set";
+    case JS_CLASS_MAP_ITERATOR: return "Map Iterator";
+    case JS_CLASS_SET_ITERATOR: return "Set Iterator";
+    case JS_CLASS_GENERATOR:
+    case JS_CLASS_ASYNC_GENERATOR: return "Generator";
+    case JS_CLASS_WEAKMAP: return "WeakMap";
+    case JS_CLASS_WEAKSET: return "WeakSet";
+    case JS_CLASS_MODULE_NS: return "Module";
+    case JS_CLASS_ARRAY_BUFFER: return "ArrayBuffer";
+    case JS_CLASS_SHARED_ARRAY_BUFFER: return "SharedArrayBuffer";
+    case JS_CLASS_DATAVIEW: return "DataView";
+    default: return NULL;
+    }
+}
+
 int done_qjs_JS_CollectionType(JSValue v)
 { return done_class(v, JS_CLASS_MAP) ? 1 : done_class(v, JS_CLASS_SET) ? 2 : 0; }
 JSValue done_qjs_JS_CollectionEntries(JSContext *ctx, JSValue value)

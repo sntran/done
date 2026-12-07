@@ -1,0 +1,64 @@
+--- a/src/quickjs/value.rs
++++ b/src/quickjs/value.rs
+@@ -50,6 +50,9 @@
+   #[link_name = "done_qjs_JS_GetTypedArrayType"]
+   fn JS_GetTypedArrayType(obj: JSValue) -> std::os::raw::c_int;
+ 
++  #[link_name = "done_qjs_JS_ClassTag"]
++  fn JS_ClassTag(value: JSValue) -> *const c_char;
++
+   #[link_name = "done_qjs_JS_IsError"]
+   fn JS_IsError(val: JSValue) -> bool;
+ }
+@@ -120,48 +123,9 @@
+ }
+ 
+ fn class_tag_is(this: *const Value, tag: &str) -> bool {
+-  let c = ctx();
+-  if c.is_null() || !is_obj(this) {
+-    return false;
+-  }
+-  let v = jsval_of(this);
+-  unsafe {
+-    let global = JS_GetGlobalObject(c);
+-
+-    let obj_ctor =
+-      JS_GetPropertyStr(c, global, b"Object\0".as_ptr() as *const c_char);
+-
+-    let proto =
+-      JS_GetPropertyStr(c, obj_ctor, b"prototype\0".as_ptr() as *const c_char);
+-
+-    let ts =
+-      JS_GetPropertyStr(c, proto, b"toString\0".as_ptr() as *const c_char);
+-
+-    let mut result = false;
+-    if jsv_is_object(&ts) {
+-      let r = JS_Call(c, ts, v, 0, ptr::null_mut());
+-      if !jsv_is_exception(&r) {
+-        let cstr = JS_ToCString(c, r);
+-        if !cstr.is_null() {
+-          let got = std::ffi::CStr::from_ptr(cstr)
+-            .to_string_lossy()
+-            .into_owned();
+-          JS_FreeCString(c, cstr);
+-          result = got == format!("[object {}]", tag);
+-        }
+-      } else {
+-        let exc = JS_GetException(c);
+-        JS_FreeValue(c, exc);
+-      }
+-      JS_FreeValue(c, r);
+-    }
+-
+-    JS_FreeValue(c, ts);
+-    JS_FreeValue(c, proto);
+-    JS_FreeValue(c, obj_ctor);
+-    JS_FreeValue(c, global);
+-    result
+-  }
++  if !is_obj(this) { return false; }
++  let actual = unsafe { JS_ClassTag(jsval_of(this)) };
++  !actual.is_null() && unsafe { std::ffi::CStr::from_ptr(actual).to_bytes() == tag.as_bytes() }
+ }
+ 
+ #[inline]
