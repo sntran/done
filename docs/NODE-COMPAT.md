@@ -104,6 +104,7 @@ make node-apps                  # locked Express app + independent HTTP client
 make node-features              # public semantics under both dOne entry points
 make node-npm                   # offline npm install, clean npm ci and package execution
 python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
+python3 scripts/node_compat.py --candidate-record build/node-expansion/saved --extended
 python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
 python3 scripts/node_compat.py --extended  # 360 files; all gaps remain failures/skips
@@ -120,6 +121,11 @@ Both runtimes must pass a file's own assertions for it to count as a comparable
 pass; Node TAP and Deno test-report formatting are not compared byte-for-byte.
 The dOne side uses Deno's upstream `run -A --quiet --unsafe-proto` integration
 (or `test --no-check` for files using `node:test`).
+
+A saved candidate directory containing `done.com`, `inputs.json` and `result.json`
+can be measured with `--candidate-record`. Its official-engine build, smoke,
+entropy and artifact-hash checks remain mandatory. The loader comes from that
+saved toolchain pin, so a new build cannot silently replace the measured image.
 
 The exported-runtime report is `build/node-compat/results.json`; candidate
 checks write `candidate-results.json` separately. A skip or timeout never counts

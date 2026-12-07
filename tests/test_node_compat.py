@@ -62,6 +62,38 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'differs from its recorded'):
                     runner.runtime_identity(candidate=True)
 
+    def test_saved_candidate_survives_a_new_build_and_rejects_modified_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            record = root / 'saved'
+            record.mkdir()
+            binary = record / 'done.com'
+            original = b'MZqFpD saved identity fixture'
+            binary.write_bytes(original)
+            result = dict(passed=True, build_returncode=0, smoke_returncode=0,
+                          entropy_probe={'tested': True, 'passed': True}, engine_distribution='official',
+                          candidate=str(root / 'replaced-build-artifact'), candidate_sha256=runner.sha256(binary))
+            (record / 'result.json').write_text(json.dumps(result))
+            inputs = dict(quickjs={'distribution': 'official'}, toolchain={'version': 'saved'})
+            (record / 'inputs.json').write_text(json.dumps(inputs))
+            loader = root / 'build/toolchains/cosmocc-saved/bin/ape-x86_64.elf'
+            loader.parent.mkdir(parents=True)
+            loader.touch()
+            with patch.object(runner, 'ROOT', root):
+                artifact, manifest, actual_loader = runner.runtime_identity(record=record)
+                self.assertEqual(artifact, binary)
+                self.assertEqual(actual_loader, loader)
+                self.assertEqual(manifest['sha256'], result['candidate_sha256'])
+                self.assertFalse((root / 'dist').exists())
+                binary.write_bytes(original + b'changed')
+                with self.assertRaisesRegex(ValueError, 'differs from its recorded'):
+                    runner.runtime_identity(record=record)
+                binary.write_bytes(original)
+                inputs['quickjs']['distribution'] = 'retired-engine'
+                (record / 'inputs.json').write_text(json.dumps(inputs))
+                with self.assertRaisesRegex(ValueError, 'requires a successful'):
+                    runner.runtime_identity(record=record)
+
     def test_jsonc_preserves_urls_and_comment_tokens_in_strings(self):
         self.assertEqual(runner.parse_jsonc('''{
           // Test URLs must not lose their double slash.

@@ -179,9 +179,9 @@ def child_node_path(directory, command):
                 wrapper_sha256=sha256(directory / 'node'))
 
 
-def runtime_identity(candidate=False):
-    if candidate:
-        work = ROOT / 'build/ape-quickjs'
+def runtime_identity(candidate=False, record=None):
+    if candidate or record is not None:
+        work = Path(record).resolve() if record is not None else ROOT / 'build/ape-quickjs'
         result = json.loads((work / 'result.json').read_text())
         inputs = json.loads((work / 'inputs.json').read_text())
         if (not result.get('passed') or result.get('build_returncode') != 0
@@ -190,7 +190,7 @@ def runtime_identity(candidate=False):
                 or result.get('engine_distribution') != 'official'
                 or inputs.get('quickjs', {}).get('distribution') != 'official'):
             raise ValueError('Candidate requires a successful official-engine build, crypto probes and runtime checks')
-        artifact = Path(result['candidate'])
+        artifact = work / 'done.com' if record is not None else Path(result['candidate'])
         manifest = dict(engine='quickjs', engine_distribution='official', sha256=result['candidate_sha256'],
                         quickjs=inputs['quickjs'], cosmocc=inputs['toolchain'],
                         cli_profile=inputs.get('cli_profile', 'full'))
@@ -205,7 +205,8 @@ def runtime_identity(candidate=False):
         magic = program.read(6)
     if magic != b'MZqFpD':
         raise ValueError('Runtime is not a Cosmopolitan APE artifact')
-    pin = json.loads((ROOT / 'upstream.json').read_text())['cosmocc']
+    pin = (manifest['cosmocc'] if record is not None else
+           json.loads((ROOT / 'upstream.json').read_text())['cosmocc'])
     loader = ROOT / 'build/toolchains' / ('cosmocc-' + pin['version']) / 'bin/ape-x86_64.elf'
     if not loader.is_file():
         raise ValueError('Missing explicit Linux APE loader: ' + str(loader))
@@ -237,7 +238,10 @@ def main(argv=None):
     parser.add_argument('--discover', action='store_true', help='write complete inventory without executing runtime tests')
     parser.add_argument('--check-baseline', action='store_true',
                         help='reject regressions while reporting explicitly pinned known gaps as gaps')
-    parser.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
+    identity.add_argument('--candidate-record', type=Path,
+                        help='measure saved done.com, inputs.json and result.json independently of a new build')
     parser.add_argument('--allow-stress', action='store_true', help='also run abort, pummel, and internet tests')
     parser.add_argument('--run-ignored', action='store_true',
                         help='execute tests excluded by upstream Deno; retain the original exclusion in evidence')
@@ -245,7 +249,8 @@ def main(argv=None):
     parser.add_argument('--output', type=Path)
     options = parser.parse_args(argv)
     if options.output is None:
-        stem = ('candidate-' if options.candidate else '') + ('extended-results' if options.extended else 'results')
+        stem = ('record-' if options.candidate_record is not None else
+                'candidate-' if options.candidate else '') + ('extended-results' if options.extended else 'results')
         options.output = ROOT / 'build/node-compat' / (stem + '.json')
     if options.limit is not None and options.limit < 1:
         parser.error('--limit must be positive')
@@ -288,7 +293,7 @@ def main(argv=None):
         if options.discover:
             report.update(discovery_only=True, passed=False)
         else:
-            artifact, manifest, loader = runtime_identity(options.candidate)
+            artifact, manifest, loader = runtime_identity(options.candidate, options.candidate_record)
             # Reference tests may mutate fixtures and helpers. Start dOne from
             # an independent copy rather than inheriting those side effects.
             done_suite = work / ('done-' + suite.name)
@@ -302,9 +307,12 @@ def main(argv=None):
             if version != 'v' + config['node']['version']:
                 raise ValueError('Reference Node version differs from its pin')
             report['runtime'] = dict(artifact=str(artifact), sha256=manifest['sha256'], engine='quickjs',
-                                     artifact_source='candidate' if options.candidate else 'export',
+                                     artifact_source='candidate-record' if options.candidate_record is not None else
+                                                     'candidate' if options.candidate else 'export',
                                      engine_distribution='official', quickjs=manifest.get('quickjs'),
                                      loader=str(loader), loader_sha256=sha256(loader))
+            if options.candidate_record is not None:
+                report['runtime']['record_directory'] = str(options.candidate_record.resolve())
             report['reference'] = dict(version=version, sha256=node_digest)
             report['child_dispatch'] = {
                 'node': child_node_path(work / 'node-bin', [node]),
