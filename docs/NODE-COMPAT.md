@@ -14,7 +14,7 @@ flag compatibility is not established. Node mode uses unrestricted permissions.
 Deno's `run`, `test`, permission flags and other retained commands are also
 available; Deno-specific APIs are secondary.
 
-## Current result
+## Current export
 
 On 2026-12-06, the 58-file selection has **56 passes, one failure and one skip**
 under dOne; the matching official Node reference passes all 58. The regression
@@ -35,6 +35,36 @@ skips and two timeouts** under dOne; Node has 356 passes and four skips.
 The remaining failures/timeouts remain visible; they are not accepted baseline
 gaps. The local comparison uses an explicit 30-second per-file allowance.
 Its artifact hash and evidence are in [validation](VALIDATION.md).
+
+## Newer candidate qualification
+
+The next candidate, built from the async-iterator cleanup, child-process shell,
+promise-write validation and directory-operation fixes, improves the same
+360-file selection to **321 passes, 30 failures, seven skips and two timeouts**.
+**320 files pass under both runtimes**, with no native crashes and no lost
+passes from the preceding measurement. Its local SHA-256 is
+`014c635046445da75874c7adb25bcddee7743ae0d2df3ff318c387b46ad69388`;
+the complete report is `build/node-expansion/phase10/extended.json`.
+
+All 12 targeted upstream files pass, including recursive directory iteration
+(an additional file outside the fixed selection), subprocess shells and async
+stream iteration. The public semantic matrix passes all **45 runs**: thirteen
+fixtures under three execution modes plus six CLI probes. The 58-file baseline
+still records 56 passes, one failure and one skip. Directory reads use Deno's
+materialized directory snapshot; Node's bounded native directory buffering and
+performance characteristics are not established.
+
+[CI run 47742328909](https://github.com/sntran/done/actions/runs/47742328909)
+independently qualifies source commit
+`e93e080a485630a5bfe27ca31b7b9b3d234a4a989ba9265a4c488282cd258ad6`.
+Both jobs pass using the same CI image, SHA-256
+`8fb7ab3d0011809724d79827fe9c46c5a45d8df562494163327679f593a49f61`:
+45 Linux semantic runs, the baseline at its default timeout, source-hidden
+checks and the Express application, plus 20 Windows runtime checks. Downloaded
+artifact archives were verified against GitHub's recorded SHA-256 digests.
+This is a separately built image; the larger local comparison does not imply
+that the full Node selection ran on Windows. The exported image above remains
+separately identified until its replacement passes the export gates.
 
 ## Upstream test baseline
 
