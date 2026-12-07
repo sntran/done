@@ -58,6 +58,7 @@ jobs:
           python3 scripts/node_compat.py --candidate --check-baseline
           python3 scripts/node_apps.py --candidate
           python3 scripts/node_features.py --candidate --include-node-cli
+          python3 scripts/node_npm.py --candidate
       - name: Export the qualified Linux bytes and check installed size
         run: |
           sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source
@@ -149,6 +150,8 @@ jobs:
             build/node-compat/candidate-results.json
             build/node-compat/candidate-results-logs/
             build/node-apps/candidate-results.json
+            build/node-npm/candidate-results.json
+            build/node-npm/candidate-results-logs/
             build/node-features/candidate-results.json
             build/node-features/candidate-results-logs/
           retention-days: 7

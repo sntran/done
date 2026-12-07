@@ -1,0 +1,14 @@
+--- a/cli/util/resource_management.rs
++++ b/cli/util/resource_management.rs
+@@ -6,7 +6,10 @@
+ /// Lower explicit resource management only when it occurs in the parsed AST.
+ /// Strings, regular expressions, comments and properties named `using` are left intact.
+ pub fn lower(specifier: &deno_ast::ModuleSpecifier, source: &str) -> Result<Option<(String, Vec<u8>)>, String> {
+-  if !source.contains("using") {
++  // CommonJS's text loader also reads JSON, which is data even when a
++  // string or property contains `using`. Never send it to the JS parser.
++  if matches!(MediaType::from_specifier(specifier), MediaType::Json | MediaType::Jsonc | MediaType::Wasm)
++    || !source.contains("using") {
+     return Ok(None);
+   }
+   let parsed = deno_ast::parse_program(ParseParams {

@@ -119,6 +119,10 @@ node-apps:
 node-features:
 	$(PYTHON) scripts/node_features.py --include-node-cli
 
+.PHONY: node-npm
+node-npm:
+	$(PYTHON) scripts/node_npm.py
+
 node-compat-extended:
 	$(PYTHON) scripts/node_compat.py --extended
 

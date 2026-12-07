@@ -102,6 +102,7 @@ make node-compat                 # strict: any gap exits unsuccessfully
 make node-compat-baseline        # reject regressions against explicit known gaps
 make node-apps                  # locked Express app + independent HTTP client
 make node-features              # public semantics under both dOne entry points
+make node-npm                   # offline npm install, clean npm ci and package execution
 python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
 python3 scripts/node_apps.py --candidate
 python3 scripts/node_compat.py --discover
@@ -187,6 +188,21 @@ response and graceful shutdown. Evidence is in `build/node-apps/results.json`.
 The compact [runtime profile](SIZE.md) keeps this same selection and unchanged
 application fixture; removing developer CLI commands does not remove Node
 assertions from the acceptance gate.
+
+The offline npm gate runs the npm CLI bundled in the same verified Node archive
+under both runtimes. It creates one deterministic local package archive and
+uses separate fresh application directories. Each runtime must report npm's
+version, install that package, execute it, remove the installed dependency,
+reconstruct it with `npm ci`, and execute it again. All ten checks must pass;
+runtime, loader and package hashes must remain unchanged. The package's install
+script deliberately throws, verifying that `--ignore-scripts` is respected.
+The scope is offline local-package operation with lifecycle scripts disabled.
+Evidence is recorded in `build/node-npm/results.json`, or its separate candidate
+report. A local candidate with SHA-256
+`7ec2bd1b2e1114aa42000cf228f9f596c154c26f4efc9a9e191ff5348863ea4c`
+passes this workflow with npm 11.17.0; its full semantic qualification still
+has other failures. The JSON loader fix prevents resource-management lowering
+from parsing package metadata as JavaScript when it contains the word `using`.
 
 ## Known language and API gaps
 
