@@ -53,12 +53,14 @@ jobs:
           make test-socket-abi
           make test-statfs-abi
           python3 scripts/probe_rust.py --optimize
-      - name: Check Node compatibility baseline and unchanged npm application
-        run: |
-          python3 scripts/node_compat.py --candidate --check-baseline
-          python3 scripts/node_apps.py --candidate
-          python3 scripts/node_features.py --candidate --include-node-cli
-          python3 scripts/node_npm.py --candidate
+      - name: Check Node compatibility baseline
+        run: python3 scripts/node_compat.py --candidate --check-baseline
+      - name: Run unchanged npm application
+        run: python3 scripts/node_apps.py --candidate
+      - name: Check Node public semantics
+        run: python3 scripts/node_features.py --candidate --include-node-cli
+      - name: Check offline npm install and clean ci
+        run: python3 scripts/node_npm.py --candidate
       - name: Export the qualified Linux bytes and check installed size
         run: |
           sudo -E env "PATH=$PATH" python3 scripts/verify_native.py --ape --hide-source

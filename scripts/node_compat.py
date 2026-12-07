@@ -227,6 +227,27 @@ def check_baseline(rows, gaps):
     return bool(rows) and all(row['baseline_accepted'] for row in rows)
 
 
+def ci_diagnostics(report, baseline=False):
+    """Keep failing acceptance cases visible in public Actions annotations."""
+    if report.get('discovery_only') or report.get('baseline_passed' if baseline else 'passed'):
+        return []
+    messages = []
+    for row in report.get('runs', []):
+        if row.get('baseline_accepted' if baseline else 'comparable_pass'):
+            continue
+        details = []
+        for label in ('node', 'done'):
+            result = row.get(label, {})
+            if result.get('status') != 'pass':
+                diagnostic = result.get('stderr') or result.get('reason') or result.get('stdout') or ''
+                details.append(f"{label}={result.get('status', 'missing')}: {diagnostic[:1200]}")
+        messages.append(row['test'] + ': ' + ('; '.join(details) or 'source hash changed'))
+    if not messages:
+        messages.append('Runtime, loader or reference identity check failed; inspect the saved report')
+    return [message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            for message in messages[:10]]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=ROOT / 'tests/node_compat.json')
@@ -378,6 +399,9 @@ def main(argv=None):
     options.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({key: report[key] for key in ['inventory_counts', 'counts', 'comparable_passes', 'passed', 'baseline_passed'] if key in report}, indent=2))
     print('Evidence: ' + str(options.output))
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        for message in ci_diagnostics(report, options.check_baseline):
+            print('::error title=Node compatibility::' + message)
     return 0 if options.discover or report.get('baseline_passed' if options.check_baseline else 'passed') else 1
 
 

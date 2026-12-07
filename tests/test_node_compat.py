@@ -62,6 +62,20 @@ class NodeCompatibilityHarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'differs from its recorded'):
                     runner.runtime_identity(candidate=True)
 
+    def test_ci_annotations_retain_regressions_and_escape_workflow_commands(self):
+        report = dict(baseline_passed=False, runs=[
+            dict(test='known-gap.js', baseline_accepted=True, comparable_pass=False,
+                 node={'status': 'pass'}, done={'status': 'fail'}),
+            dict(test='regression.js', baseline_accepted=False, comparable_pass=False,
+                 node={'status': 'pass'}, done={'status': 'timeout', 'stderr': '50%\n::notice::data'}),
+        ])
+        messages = runner.ci_diagnostics(report, baseline=True)
+        self.assertEqual(len(messages), 1)
+        self.assertIn('regression.js: done=timeout: 50%25%0A::notice::data', messages[0])
+        self.assertNotIn('\n', messages[0])
+        report['baseline_passed'] = True
+        self.assertEqual(runner.ci_diagnostics(report, baseline=True), [])
+
     def test_saved_candidate_survives_a_new_build_and_rejects_modified_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
