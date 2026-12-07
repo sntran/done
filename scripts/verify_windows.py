@@ -42,7 +42,7 @@ def run_windows(artifact, arguments, environment=None):
 
 
 def runtime_cases(version):
-    return [
+    cases = [
         ('version', ['--version'], version),
         ('evaluation', ['eval', 'console.log(6 * 7)'], '42\n'),
         ('typescript', ['eval', 'const n: number = 42; console.log(n)'], '42\n'),
@@ -118,6 +118,19 @@ def runtime_cases(version):
          'if(saved.fd!==-1) throw Error("not disposed"); console.log("dispose-ok");} '
          'finally {await fs.rm(dir,{recursive:true,force:true})}'], 'dispose-ok\n'),
     ]
+    # Reuse the exact public fixtures exercised on Linux. Node eval avoids
+    # depending on WSL paths or source files on the Windows filesystem.
+    for filename, marker in [
+        ('node_key_slots.cjs', 'NODE_KEY_SLOTS_PASS'),
+        ('node_json_require.cjs', 'NODE_JSON_REQUIRE_PASS'),
+        ('node_number_format.cjs', 'NODE_NUMBER_FORMAT_PASS'),
+        ('node_decipher_final.cjs', 'NODE_DECIPHER_FINAL_PASS'),
+        ('node_message_pause.cjs', 'NODE_MESSAGE_PAUSE_PASS'),
+        ('node_worker_tla.cjs', 'NODE_WORKER_TLA_PASS'),
+    ]:
+        source = (ROOT / 'tests' / filename).read_text()
+        cases.append((Path(filename).stem, ['node', '-e', source], marker + '\n'))
+    return cases
 
 
 def record_manifest(report, path):
