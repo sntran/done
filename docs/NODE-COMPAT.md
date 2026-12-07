@@ -66,6 +66,19 @@ This is a separately built image; the larger local comparison does not imply
 that the full Node selection ran on Windows. The exported image above remains
 separately identified until its replacement passes the export gates.
 
+The following local candidate adds native engine type predicates, module search
+paths, copied-executable dispatch, promisify warnings and worker/URL argument
+validation. SHA-256
+`3915a0457b893eafe165a064261afe8e93ba77bf4480b6947bc3cde388486679`
+records **328 passes, 23 failures, seven skips and two timeouts** in the same
+360-file selection, with **327 comparable passes**, no lost passes and no native
+crashes. All **54 public semantic runs**, the unchanged baseline and all 20
+local Windows cases pass. Its full report is
+`build/node-expansion/phase11/extended.json`; the source fixes are committed
+through `6f44747` on `main`. This local result does not establish full Node
+parity or qualify a replacement export. The remaining deleted-Array-iterator
+loader failure is retained in the broader counts.
+
 ## Upstream test baseline
 
 The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned
