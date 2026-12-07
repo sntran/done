@@ -1,0 +1,25 @@
+'use strict';
+const assert = require('node:assert/strict');
+const cp = require('node:child_process');
+const {promisify} = require('node:util');
+(async () => {
+  const execFile = promisify(cp.execFile), exec = promisify(cp.exec);
+  let output = await execFile(process.execPath, ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', '--', 42, null, undefined]);
+  assert.equal(output.stdout, '["42","null","undefined"]\n');
+  assert.equal(output.stderr, '');
+  assert.throws(() => cp.spawn(process.execPath, ['bad\0argument']), {code: 'ERR_INVALID_ARG_VALUE'});
+  const expression = 'console.log("child-value");console.error("child-error")';
+  output = await exec(`"${process.execPath}" -e '${expression}'`);
+  assert.equal(output.stdout, 'child-value\n');
+  assert.equal(output.stderr, 'child-error\n');
+  const environment = {...process.env, NODE: process.execPath, DONE_CHILD_VALUE: 'child-environment'};
+  output = await exec('"$NODE" -p process.env.DONE_CHILD_VALUE', {env: environment});
+  assert.equal(output.stdout, 'child-environment\n');
+  output = cp.spawnSync('printf', ['%s', 'first', '|', 'cat'], {shell: true, encoding: 'utf8'});
+  assert.equal(output.status, 0);
+  assert.equal(output.stdout, 'first');
+  const promise = execFile(process.execPath, ['-e', 'console.log("before-error");process.exit(7)']);
+  assert.ok(promise.child instanceof cp.ChildProcess);
+  await assert.rejects(promise, error => error.code === 7 && error.stdout === 'before-error\n');
+  console.log('NODE_CHILD_PROCESS_PASS');
+})().catch(error => {console.error(error);process.exitCode = 1;});

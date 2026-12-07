@@ -1,0 +1,113 @@
+--- a/ext/node/polyfills/internal/child_process.ts
++++ b/ext/node/polyfills/internal/child_process.ts
+@@ -58,6 +58,7 @@
+   op_node_ipc_write_json,
+   op_node_parse_shell_args,
+   op_node_translate_cli_args,
++  op_node_ape_interpreter,
+ } = core.ops;
+ const {
+   ArrayIsArray,
+@@ -1321,31 +1322,18 @@
+   ]);
+ 
+   if (options.shell) {
+-    // When args are provided, escape them to prevent shell injection.
+-    // When no args are provided (just a string command), the user intends
+-    // for shell interpretation, so don't escape.
+-    let command;
+-    if (args.length > 0) {
+-      if (!emittedShellDeprecation) {
+-        process.emitWarning(
+-          "Passing args to a child process with shell option true can lead to security " +
+-            "vulnerabilities, as the arguments are not escaped, only concatenated.",
+-          "DeprecationWarning",
+-          "DEP0190",
+-        );
+-        emittedShellDeprecation = true;
+-      }
+-      const escapedParts = [
+-        escapeShellArg(stripShellArgQuotes(file)),
+-        ...new SafeArrayIterator(ArrayPrototypeMap(
+-          args,
+-          (arg) => escapeShellArg(stripShellArgQuotes(arg)),
+-        )),
+-      ];
+-      command = ArrayPrototypeJoin(escapedParts, " ");
+-    } else {
+-      command = file;
+-    }
++    // Match Node's shell contract: concatenate arguments verbatim, retaining
++    // caller-supplied quotes, expansions and shell operators.
++    if (args.length > 0 && !emittedShellDeprecation) {
++      process.emitWarning(
++        "Passing args to a child process with shell option true can lead to security " +
++          "vulnerabilities, as the arguments are not escaped, only concatenated.",
++        "DeprecationWarning",
++        "DEP0190",
++      );
++      emittedShellDeprecation = true;
++    }
++    const command = ArrayPrototypeJoin([file, ...new SafeArrayIterator(args)], " ");
+     // Set the shell, switches, and commands.
+     // Note: transformDenoShellCommand is NOT called here because buildCommand()
+     // already handles it for both `-c` (POSIX) and `/d /s /c` (cmd.exe) cases.
+@@ -1658,8 +1646,15 @@
+         }
+         return a;
+       });
+-    const prefix = shellVarPrefix ||
++    let prefix = shellVarPrefix ||
+       StringPrototypeSlice(command, 0, denoPathLength);
++    // A shell may otherwise hand the APE to WSL's Windows MZ handler. Use
++    // our actual Linux interpreter, preserving argv0 and translated args.
++    const interpreter = isCmdExe ? "" : op_node_ape_interpreter();
++    if (interpreter) {
++      prefix = escapeShellArg(interpreter) + " - " + escapeShellArg(denoPath) +
++        " " + escapeShellArg(denoPath);
++    }
+     let transformed = prefix + " " + ArrayPrototypeJoin(quotedArgs, " ");
+     if (shellSuffix) {
+       transformed += " " + shellSuffix;
+--- a/ext/node/ops/node_cli_parser.rs
++++ b/ext/node/ops/node_cli_parser.rs
+@@ -93,6 +93,29 @@
+     needs_npm_process_state: script_in_npm_package,
+     trace_event_categories,
+   }
++}
++
++/// The interpreter hosting this APE, only when Linux is actually using one.
++/// Use the PID spelling: /proc/self/exe is intentionally virtualized for
++/// std::env::current_exe() so the public API reports the loaded program.
++#[op2]
++#[string]
++pub fn op_node_ape_interpreter() -> String {
++  use std::io::Read;
++  let find = || -> Option<String> {
++    if !cfg!(target_os = "linux") { return None; }
++    let program = std::env::current_exe().ok()?;
++    let interpreter = std::fs::read_link(format!("/proc/{}/exe", std::process::id())).ok()?;
++    if program == interpreter { return None; }
++    let mut magic = [0u8; 6];
++    std::fs::File::open(program).ok()?.read_exact(&mut magic).ok()?;
++    if &magic != b"MZqFpD" { return None; }
++    let mut elf = [0u8; 4];
++    std::fs::File::open(&interpreter).ok()?.read_exact(&mut elf).ok()?;
++    if &elf != b"\x7fELF" { return None; }
++    Some(interpreter.to_string_lossy().into_owned())
++  };
++  find().unwrap_or_default()
+ }
+ 
+ /// Op that parses Node.js CLI arguments and translates them to Deno CLI arguments.
+--- a/ext/node/lib.rs
++++ b/ext/node/lib.rs
+@@ -412,6 +412,7 @@
+     ops::process::op_node_process_constrained_memory<TSys>,
+     ops::process::op_node_process_resource_usage,
+     ops::node_cli_parser::op_node_translate_cli_args,
++    ops::node_cli_parser::op_node_ape_interpreter,
+     ops::shell::op_node_parse_shell_args,
+     ops::tls::op_get_root_certificates,
+     ops::tls::op_node_get_ca_certificates<TSys>,

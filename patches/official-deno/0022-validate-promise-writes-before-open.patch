@@ -1,0 +1,70 @@
+--- a/ext/node/polyfills/internal/fs/promises.ts
++++ b/ext/node/polyfills/internal/fs/promises.ts
+@@ -14,12 +14,13 @@
+ const { lstatPromise } = core.loadExtScript("ext:deno_node/_fs/_fs_lstat.ts");
+ const lazyFs = core.createLazyLoader("node:fs");
+ import { globPromise } from "ext:deno_node/_fs/_fs_glob.ts";
+-import { getValidatedPathToString } from "ext:deno_node/internal/fs/utils.mjs";
++import { getOptions, getValidatedPathToString, validateStringAfterArrayBufferView } from "ext:deno_node/internal/fs/utils.mjs";
++const { isIterable } = core.loadExtScript("ext:deno_node/internal/streams/utils.js");
+ import type { Buffer } from "node:buffer";
+ import Dir from "ext:deno_node/_fs/_fs_dir.ts";
+ import { FileHandle } from "ext:deno_node/internal/fs/handle.ts";
+ import { primordials } from "ext:core/mod.js";
+-const { parseFileMode, validateAbortSignal } = core.loadExtScript(
++const { parseFileMode, validateAbortSignal, validateBoolean } = core.loadExtScript(
+   "ext:deno_node/internal/validators.mjs",
+ );
+ import { op_node_lchmod } from "ext:core/ops";
+@@ -32,6 +33,7 @@
+ 
+ const {
+   ObjectPrototypeIsPrototypeOf,
++  ArrayBufferIsView,
+   Promise,
+   PromiseReject,
+   SafeArrayIterator,
+@@ -113,19 +115,12 @@
+ // Delegates to writeFilePromise with an "a" flag, mirroring Node's
+ // lib/internal/fs/promises.js appendFile(). Per Node semantics, when given a
+ // FileHandle the existing flag stays in effect.
+-function appendFilePromise(
++async function appendFilePromise(
+   path: string | number | URL | FileHandle,
+   data: string | Uint8Array,
+   options?: Encodings | WriteFileOptions,
+ ): Promise<void> {
+-  let opts: WriteFileOptions;
+-  if (typeof options === "string") {
+-    opts = { encoding: options };
+-  } else if (options == null || typeof options !== "object") {
+-    opts = {};
+-  } else {
+-    opts = { ...options };
+-  }
++  const opts: WriteFileOptions = { ...getOptions(options, { encoding: "utf8", mode: 0o666, flag: "a" }) };
+   opts.flag = opts.flag || "a";
+   return writeFilePromise(path, data, opts);
+ }
+@@ -353,12 +348,16 @@
+   ) {
+     return rawWriteFilePromise(pathOrRid, data, options);
+   }
+-  const opts: WriteFileOptions = typeof options === "string"
+-    ? { encoding: options }
+-    : (options ?? {});
+-  const flag = opts.flag ?? "w";
+-  const mode = opts.mode ?? 0o666;
+   return (async () => {
++    const opts: WriteFileOptions = { ...getOptions(options, { encoding: "utf8", mode: 0o666, flag: "w" }) };
++    const flag = opts.flag ?? "w";
++    const mode = opts.mode ?? 0o666;
++    validateBoolean(opts.flush ?? false, "options.flush");
++    // Validate before opening/truncating the destination. FileHandle.writeFile
++    // validates too late to prevent filesystem side effects for bad input.
++    if (!ArrayBufferIsView(data) && typeof data !== "string" && !isIterable(data)) {
++      validateStringAfterArrayBufferView(data, "data");
++    }
+     validateAbortSignal(opts.signal, "options.signal");
+     if (opts.signal?.aborted) {
+       throw new AbortError(undefined, { cause: opts.signal.reason });
