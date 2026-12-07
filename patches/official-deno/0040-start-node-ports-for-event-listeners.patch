@@ -1,0 +1,16 @@
+--- a/ext/web/13_message_port.js
++++ b/ext/web/13_message_port.js
+@@ -258,7 +258,12 @@
+     super.addEventListener(...new SafeArrayIterator(args));
+     if (args[0] === "message") {
+       this[_messageEventListenerCount] = listenerCount(this, "message");
+-      if (this[_messageEventListenerCount] > 0) this[refMessagePort](true);
++      if (this[_messageEventListenerCount] > 0) {
++        this[refMessagePort](true);
++        if (typeof this[nodeWorkerThreadCloseCb] === "function") {
++          queueMicrotask(() => this.start());
++        }
++      }
+     }
+   }
+ }

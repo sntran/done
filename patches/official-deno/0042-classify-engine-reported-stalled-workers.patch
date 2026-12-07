@@ -1,0 +1,67 @@
+--- a/libs/core/runtime/jsruntime.rs
++++ b/libs/core/runtime/jsruntime.rs
+@@ -569,6 +569,7 @@
+   // Embedders can apply Node's idle-worker policy without changing Deno's
+   // default treatment of unreferenced operations during module evaluation.
+   unrefed_ops_keep_tla_alive: Cell<bool>,
++  stalled_top_level_await: Cell<bool>,
+ }
+ 
+ #[derive(Default)]
+@@ -920,6 +921,7 @@
+       lazy_extensions,
+       tla_stall_retries: Cell::new(0),
+       unrefed_ops_keep_tla_alive: Cell::new(true),
++      stalled_top_level_await: Cell::new(false),
+     });
+ 
+     // ...now we're moving on to ops; set them up, create `OpCtx` for each op
+@@ -2393,6 +2395,12 @@
+     self.inner.state.unrefed_ops_keep_tla_alive.set(keep_alive);
+   }
+ 
++  /// Identifies an engine-reported stalled module without inspecting a
++  /// user-controlled exception message. Consume the signal after polling.
++  pub fn take_stalled_top_level_await(&self) -> bool {
++    self.inner.state.stalled_top_level_await.replace(false)
++  }
++
+   /// Runs a single tick of event loop
+   ///
+   /// If `PollEventLoopOptions.wait_for_inspector` is set to true, the event
+@@ -2402,6 +2410,7 @@
+     cx: &mut Context,
+     poll_options: PollEventLoopOptions,
+   ) -> Poll<Result<(), CoreError>> {
++    self.inner.state.stalled_top_level_await.set(false);
+     let has_inspector = self.inner.state.has_inspector.get();
+ 
+     // SAFETY: We know this isolate is valid and non-null at this time
+@@ -2770,6 +2779,7 @@
+           find_and_report_stalled_level_await_in_any_realm(scope, &realm.0)
+         {
+           self.inner.state.tla_stall_retries.set(0);
++          self.inner.state.stalled_top_level_await.set(true);
+           return Poll::Ready(Err(CoreErrorKind::Js(js_error).into_box()));
+         } else {
+           // V8 reports no stalled TLA but the evaluation promise is still
+@@ -2815,6 +2825,7 @@
+           find_and_report_stalled_level_await_in_any_realm(scope, &realm.0)
+         {
+           self.inner.state.tla_stall_retries.set(0);
++          self.inner.state.stalled_top_level_await.set(true);
+           return Poll::Ready(Err(CoreErrorKind::Js(js_error).into_box()));
+         } else {
+           const MAX_TLA_STALL_RETRIES: u32 = 10;
+--- a/runtime/web_worker.rs
++++ b/runtime/web_worker.rs
+@@ -1225,7 +1225,8 @@
+ 
+   if let Err(e) = result {
+     if internal_handle.worker_type == WorkerThreadType::Node
+-      && matches!(e.as_kind(), CoreErrorKind::ModuleEvaluationDeadlock)
++      && (worker.js_runtime.take_stalled_top_level_await()
++        || matches!(e.as_kind(), CoreErrorKind::ModuleEvaluationDeadlock))
+     {
+       // Node exits an idle worker with unsettled TLA using code 13,
+       // preserving an existing nonzero exitCode and synchronous exit hooks.

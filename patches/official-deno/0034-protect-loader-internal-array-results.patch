@@ -1,0 +1,61 @@
+--- a/libs/core/01_core.js
++++ b/libs/core/01_core.js
+@@ -1139,7 +1139,7 @@
+       hostDefinedOptions,
+       params,
+     ) => {
+-      const [result, error] = op_compile_function(
++      const { 0: result, 1: error } = op_compile_function(
+         source,
+         specifier,
+         hostDefinedOptions,
+@@ -1163,7 +1163,7 @@
+       specifier,
+       hostDefinedOptions,
+     ) => {
+-      const [result, error] = op_eval_context(
++      const { 0: result, 1: error } = op_eval_context(
+         source,
+         specifier,
+         hostDefinedOptions,
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -2106,29 +2106,17 @@
+   cjsModuleInstance,
+   format,
+ ) {
+-  let f;
+-  let err;
+-
+-  if (patched) {
+-    [f, err] = core.evalContext(
+-      Module.wrap(content),
+-      url.pathToFileURL(filename).toString(),
++  // Internal compile results must not depend on user-mutable iterators.
++  const { 0: f, 1: err } = patched
++    ? core.evalContext(
++      Module.wrap(content), url.pathToFileURL(filename).toString(),
+       [format !== "module"],
++    )
++    : core.compileFunction(
++      content, url.pathToFileURL(filename).toString(),
++      [format !== "module"],
++      ["exports", "require", "module", "__filename", "__dirname"],
+     );
+-  } else {
+-    [f, err] = core.compileFunction(
+-      content,
+-      url.pathToFileURL(filename).toString(),
+-      [format !== "module"],
+-      [
+-        "exports",
+-        "require",
+-        "module",
+-        "__filename",
+-        "__dirname",
+-      ],
+-    );
+-  }
+   if (err) {
+     if (process.mainModule === cjsModuleInstance) {
+       enrichCJSError(err.thrown);

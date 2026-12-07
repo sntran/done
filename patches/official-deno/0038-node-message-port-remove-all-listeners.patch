@@ -1,0 +1,34 @@
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -78,6 +78,7 @@
+ const lazyProcess = core.createLazyLoader("node:process");
+ const lazyUrl = core.createLazyLoader("node:url");
+ const lazyModule = core.createLazyLoader("node:module");
++const { eventTargetData } = core.loadExtScript("ext:deno_web/02_event.js");
+ const { URL: NativeURL } = core.loadExtScript("ext:deno_web/00_url.js");
+ 
+ // Eagerly bind: node:process is in the eager ESM bundle so this is cheap, and
+@@ -2055,6 +2056,23 @@
+     }
+     return this;
+   };
++  port.removeAllListeners = function (name) {
++    if (name === undefined) customEventListeners.clear();
++    else customEventListeners.delete(name);
++    const listeners = port[eventTargetData]?.listeners;
++    const names = name === undefined ? ObjectKeys(listeners ?? {})
++      : typeof name === "string" ? [name] : [];
++    for (let i = 0; i < names.length; i++) {
++      const type = names[i];
++      const entries = ArrayPrototypeSlice(listeners?.[type] ?? []);
++      for (let j = 0; j < entries.length; j++) {
++        port.removeEventListener(type, entries[j].callback, entries[j].options);
++      }
++      getListenerMap(type).clear();
++    }
++    return this;
++  };
++
+   // Node's MessagePort mixes in `emit` from EventEmitter so calling
+   // `port.emit('foo', arg)` invokes listeners registered via `port.on`
+   // *and* dispatches the equivalent Event for addEventListener listeners.

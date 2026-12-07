@@ -1,0 +1,400 @@
+--- a/ext/node/polyfills/internal/crypto/_keys.ts
++++ b/ext/node/polyfills/internal/crypto/_keys.ts
+@@ -5,18 +5,32 @@
+ 
+ (function () {
+ const { core, primordials } = __bootstrap;
+-const { Symbol } = primordials;
++const { SafeWeakMap, WeakMapPrototypeHas, WeakMapPrototypeGet, WeakMapPrototypeSet } = primordials;
++const lazyErrors = () => core.loadExtScript("ext:deno_node/internal/errors.ts");
+ const { kKeyObject } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/constants.ts",
+ );
+ 
+-const kKeyType = Symbol("kKeyType");
+-
+-function isKeyObject(obj) {
+-  return (
+-    obj != null && obj[kKeyType] !== undefined
+-  );
++// Only actual native key handles can create a KeyObject brand. The mapping
++// is private to the module and contributes no own properties to public keys.
++const slots = new SafeWeakMap();
++function registerKeyObject(value, type, handle) {
++  let actual;
++  try { actual = core.ops.op_node_key_type(handle); }
++  catch { throw new (lazyErrors().ERR_INVALID_ARG_TYPE)("handle", "object", handle); }
++  if (actual !== type) throw new (lazyErrors().ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE)(actual, type);
++  WeakMapPrototypeSet(slots, value, {type, handle});
+ }
++function getKeyObjectSlots(value, expected) {
++  const state = WeakMapPrototypeGet(slots, value);
++  if (!state || (expected === "secret" && state.type !== "secret") ||
++      (expected === "asymmetric" && state.type === "secret")) {
++    throw new (lazyErrors().ERR_INVALID_THIS)("KeyObject");
++  }
++  return state;
++}
++function keyObjectHandle(value, expected) { return getKeyObjectSlots(value, expected).handle; }
++function isKeyObject(value) { return WeakMapPrototypeHas(slots, value); }
+ 
+ function isCryptoKey(obj) {
+   return (
+@@ -24,5 +38,5 @@
+   );
+ }
+ 
+-return { kKeyType, isKeyObject, isCryptoKey };
++return { registerKeyObject, getKeyObjectSlots, keyObjectHandle, isKeyObject, isCryptoKey };
+ })();
+--- a/ext/node/polyfills/internal/crypto/keys.ts
++++ b/ext/node/polyfills/internal/crypto/keys.ts
+@@ -54,10 +54,6 @@
+   importCryptoKeySync,
+ } = core.loadExtScript("ext:deno_crypto/00_crypto.js");
+ 
+-const { kHandle } = core.loadExtScript(
+-  "ext:deno_node/internal/crypto/constants.ts",
+-);
+-
+ // Lazy import of cipher.ts to break circular dependency
+ const lazyCipher = () =>
+   core.loadExtScript("ext:deno_node/internal/crypto/cipher.ts");
+@@ -81,7 +77,9 @@
+ const {
+   isCryptoKey,
+   isKeyObject,
+-  kKeyType,
++  registerKeyObject,
++  getKeyObjectSlots,
++  keyObjectHandle,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/_keys.ts");
+ const {
+   validateObject,
+@@ -149,8 +147,6 @@
+ const kCreatePrivate = 3;
+ 
+ class KeyObject {
+-  [kKeyType]: any;
+-  [kHandle]: any;
+ 
+   constructor(type: any, handle: any) {
+     if (type !== "secret" && type !== "public" && type !== "private") {
+@@ -161,12 +157,11 @@
+       throw new ERR_INVALID_ARG_TYPE("handle", "object", handle);
+     }
+ 
+-    this[kKeyType] = type;
+-    this[kHandle] = handle;
++    registerKeyObject(this, type, handle);
+   }
+ 
+   get type(): any {
+-    return this[kKeyType];
++    return getKeyObjectSlots(this).type;
+   }
+ 
+   static from(key: CryptoKey): KeyObject {
+@@ -200,7 +195,7 @@
+       );
+     }
+ 
+-    return op_node_key_equals(this[kHandle], otherKeyObject[kHandle]);
++    return op_node_key_equals(keyObjectHandle(this), keyObjectHandle(otherKeyObject));
+   }
+ 
+   export(_options?: unknown): string | Buffer | JsonWebKey {
+@@ -238,7 +233,7 @@
+     }
+   }
+ 
+-  return key[kHandle];
++  return keyObjectHandle(key);
+ }
+ 
+ function getKeyObjectHandleFromJwk(key, ctx) {
+@@ -353,7 +348,7 @@
+     return {
+       // @ts-ignore __proto__ is magic
+       __proto__: null,
+-      handle: KeyObject.from(key)[kHandle],
++      handle: keyObjectHandle(KeyObject.from(key)),
+     };
+   } else if (lazyCipher().isStringOrBuffer(key)) {
+     return {
+@@ -374,7 +369,7 @@
+       return {
+         // @ts-ignore __proto__ is magic
+         __proto__: null,
+-        handle: KeyObject.from(data)[kHandle],
++        handle: keyObjectHandle(KeyObject.from(data)),
+       };
+     } else if (format === "jwk") {
+       if (typeof data !== "object" || data === null) {
+@@ -692,12 +687,12 @@
+       if (key.type !== "secret") {
+         throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(key.type, "secret");
+       }
+-      return key[kHandle];
++      return keyObjectHandle(key);
+     } else if (isCryptoKey(key)) {
+       if (key.type !== "secret") {
+         throw new ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE(key.type, "secret");
+       }
+-      return KeyObject.from(key)[kHandle];
++      return keyObjectHandle(KeyObject.from(key));
+     }
+   }
+   if (
+@@ -721,18 +716,14 @@
+   }
+ 
+   get symmetricKeySize() {
+-    return op_node_get_symmetric_key_size(this[kHandle]);
+-  }
+-
+-  get asymmetricKeyType() {
+-    return undefined;
++    return op_node_get_symmetric_key_size(keyObjectHandle(this, "secret"));
+   }
+ 
+   [core.hostObjectBrand]() {
+     return {
+       type: "NodeCryptoKeyObject",
+       keyType: "secret",
+-      keyData: new Uint8Array(op_node_export_secret_key(this[kHandle])),
++      keyData: new Uint8Array(op_node_export_secret_key(keyObjectHandle(this))),
+     };
+   }
+ 
+@@ -745,7 +736,7 @@
+       ? algorithm
+       : (algorithm as { name: string }).name;
+ 
+-    const rawData = new Uint8Array(op_node_export_secret_key(this[kHandle]));
++    const rawData = new Uint8Array(op_node_export_secret_key(keyObjectHandle(this)));
+ 
+     if (TypedArrayPrototypeGetByteLength(rawData) === 0) {
+       throw new DOMException(
+@@ -853,11 +844,11 @@
+     }
+     switch (format) {
+       case "buffer":
+-        return Buffer.from(op_node_export_secret_key(this[kHandle]));
++        return Buffer.from(op_node_export_secret_key(keyObjectHandle(this)));
+       case "jwk":
+         return {
+           kty: "oct",
+-          k: op_node_export_secret_key_b64url(this[kHandle]),
++          k: op_node_export_secret_key_b64url(keyObjectHandle(this)),
+         };
+     }
+   }
+@@ -869,11 +860,11 @@
+   }
+ 
+   get asymmetricKeyType() {
+-    return op_node_get_asymmetric_key_type(this[kHandle]);
++    return op_node_get_asymmetric_key_type(keyObjectHandle(this, "asymmetric"));
+   }
+ 
+   get asymmetricKeyDetails() {
+-    return { ...op_node_get_asymmetric_key_details(this[kHandle]) };
++    return { ...op_node_get_asymmetric_key_details(keyObjectHandle(this, "asymmetric")) };
+   }
+ }
+ 
+@@ -887,7 +878,7 @@
+       type: "NodeCryptoKeyObject",
+       keyType: "private",
+       keyData: new Uint8Array(
+-        op_node_export_private_key_der(this[kHandle], "pkcs8", null, null),
++        op_node_export_private_key_der(keyObjectHandle(this), "pkcs8", null, null),
+       ),
+     };
+   }
+@@ -914,7 +905,7 @@
+     }
+ 
+     const pkcs8Data = Buffer.from(
+-      op_node_export_private_key_der(this[kHandle], "pkcs8", null, null),
++      op_node_export_private_key_der(keyObjectHandle(this), "pkcs8", null, null),
+     );
+     return importCryptoKeySync(
+       "pkcs8",
+@@ -936,7 +927,7 @@
+           "does not support encryption",
+         );
+       }
+-      return { ...op_node_export_private_key_jwk(this[kHandle]) };
++      return { ...op_node_export_private_key_jwk(keyObjectHandle(this)) };
+     }
+     const {
+       format,
+@@ -947,7 +938,7 @@
+ 
+     if (format === "pem") {
+       return op_node_export_private_key_pem(
+-        this[kHandle],
++        keyObjectHandle(this),
+         type,
+         cipher ?? null,
+         passphrase ?? null,
+@@ -955,7 +946,7 @@
+     } else {
+       return Buffer.from(
+         op_node_export_private_key_der(
+-          this[kHandle],
++          keyObjectHandle(this),
+           type,
+           cipher ?? null,
+           passphrase ?? null,
+@@ -975,7 +966,7 @@
+       type: "NodeCryptoKeyObject",
+       keyType: "public",
+       keyData: new Uint8Array(
+-        op_node_export_public_key_der(this[kHandle], "spki"),
++        op_node_export_public_key_der(keyObjectHandle(this), "spki"),
+       ),
+     };
+   }
+@@ -995,7 +986,7 @@
+     }
+ 
+     const spkiData = Buffer.from(
+-      op_node_export_public_key_der(this[kHandle], "spki"),
++      op_node_export_public_key_der(keyObjectHandle(this), "spki"),
+     );
+     return importCryptoKeySync(
+       "spki",
+@@ -1008,7 +999,7 @@
+ 
+   export(options: any) {
+     if (options && options.format === "jwk") {
+-      return { ...op_node_export_public_key_jwk(this[kHandle]) };
++      return { ...op_node_export_public_key_jwk(keyObjectHandle(this)) };
+     }
+ 
+     const {
+@@ -1017,9 +1008,9 @@
+     } = parsePublicKeyEncoding(options, this.asymmetricKeyType);
+ 
+     if (format === "pem") {
+-      return op_node_export_public_key_pem(this[kHandle], type);
++      return op_node_export_public_key_pem(keyObjectHandle(this), type);
+     } else {
+-      return Buffer.from(op_node_export_public_key_der(this[kHandle], type));
++      return Buffer.from(op_node_export_public_key_der(keyObjectHandle(this), type));
+     }
+   }
+ }
+--- a/ext/node/polyfills/internal/crypto/cipher.ts
++++ b/ext/node/polyfills/internal/crypto/cipher.ts
+@@ -66,11 +66,8 @@
+   createPublicKey,
+   getArrayBufferOrView,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
+-const { isKeyObject } = core.loadExtScript(
++const { isKeyObject, keyObjectHandle } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/_keys.ts",
+-);
+-const { kHandle } = core.loadExtScript(
+-  "ext:deno_node/internal/crypto/constants.ts",
+ );
+ const { getDefaultEncoding } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/util.ts",
+@@ -177,7 +174,7 @@
+     return new Uint8Array(0);
+   }
+   if (isKeyObject(input)) {
+-    return op_node_export_secret_key(input[kHandle]);
++    return op_node_export_secret_key(keyObjectHandle(input, "secret"));
+   }
+   return typeof input === "string" ? encode(input) : input;
+ }
+--- a/ext/node/polyfills/internal/crypto/hkdf.ts
++++ b/ext/node/polyfills/internal/crypto/hkdf.ts
+@@ -34,7 +34,6 @@
+   hideStackFrames,
+ } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+ const {
+-  kHandle,
+   toBuf,
+   validateByteSource,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/util.ts");
+@@ -48,7 +47,7 @@
+   isAnyArrayBuffer,
+   isArrayBufferView,
+ } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
+-const { isKeyObject } = core.loadExtScript(
++const { isKeyObject, keyObjectHandle } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/_keys.ts",
+ );
+ const { getHashes } = core.loadExtScript(
+@@ -158,7 +157,7 @@
+ 
+   PromisePrototypeCatch(
+     PromisePrototypeThen(
+-      op_node_hkdf_async(hash, key[kHandle], salt, info, length),
++      op_node_hkdf_async(hash, keyObjectHandle(key, "secret"), salt, info, length),
+       (okm) => callback(null, TypedArrayPrototypeGetBuffer(okm)),
+     ),
+     (err) => callback(new ERR_CRYPTO_INVALID_DIGEST(err), undefined),
+@@ -184,7 +183,7 @@
+ 
+   const okm = new Uint8Array(length);
+   try {
+-    op_node_hkdf(hash, key[kHandle], salt, info, okm);
++    op_node_hkdf(hash, keyObjectHandle(key, "secret"), salt, info, okm);
+   } catch (e) {
+     throw new ERR_CRYPTO_INVALID_DIGEST(e);
+   }
+--- a/ext/node/polyfills/internal/crypto/x509.ts
++++ b/ext/node/polyfills/internal/crypto/x509.ts
+@@ -45,8 +45,8 @@
+   KeyObject,
+   PublicKeyObject,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
+-const { kHandle } = core.loadExtScript(
+-  "ext:deno_node/internal/crypto/constants.ts",
++const { isKeyObject, keyObjectHandle } = core.loadExtScript(
++  "ext:deno_node/internal/crypto/_keys.ts",
+ );
+ const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
+ const {
+@@ -203,7 +203,7 @@
+   }
+ 
+   checkPrivateKey(privateKey: KeyObject): boolean {
+-    if (!ObjectPrototypeIsPrototypeOf(KeyObject.prototype, privateKey)) {
++    if (!isKeyObject(privateKey)) {
+       throw new ERR_INVALID_ARG_TYPE(
+         "privateKey",
+         "KeyObject",
+@@ -215,7 +215,7 @@
+     }
+     return op_node_x509_check_private_key(
+       this.#handle,
+-      (privateKey as any)[kHandle],
++      keyObjectHandle(privateKey),
+     );
+   }
+ 
+@@ -332,7 +332,7 @@
+   }
+ 
+   verify(publicKey: KeyObject): boolean {
+-    if (!ObjectPrototypeIsPrototypeOf(KeyObject.prototype, publicKey)) {
++    if (!isKeyObject(publicKey)) {
+       throw new ERR_INVALID_ARG_TYPE(
+         "publicKey",
+         "KeyObject",
+@@ -344,7 +344,7 @@
+     }
+     return op_node_x509_verify(
+       this.#handle,
+-      (publicKey as any)[kHandle],
++      keyObjectHandle(publicKey),
+     );
+   }
+ }

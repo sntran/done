@@ -1,0 +1,24 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1236,12 +1236,18 @@
+     return Ok(style!(scope, quoted, "string")? + &trailer);
+   }
+   if value.is_number() {
+-    let s = number_display(scope, value);
++    let mut s = number_display(scope, value);
++    if ctx.numeric_separator.is_some_and(|value| value.boolean_value(scope)) {
++      s = numeric_separators(&s);
++    }
+     return style!(scope, s, "number");
+   }
+   if value.is_big_int() {
+-    let s = format!("{}n", value.to_rust_string_lossy(scope));
+-    return style!(scope, s, "bigint");
++    let mut s = value.to_rust_string_lossy(scope);
++    if ctx.numeric_separator.is_some_and(|value| value.boolean_value(scope)) {
++      s = numeric_separators(&s);
++    }
++    return style!(scope, format!("{s}n"), "bigint");
+   }
+   if value.is_boolean() {
+     let s = if value.is_true() { "true" } else { "false" };

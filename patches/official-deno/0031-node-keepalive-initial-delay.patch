@@ -1,0 +1,20 @@
+--- a/ext/node/polyfills/net.ts
++++ b/ext/node/polyfills/net.ts
+@@ -1511,7 +1511,7 @@
+   this[kHandle] = null;
+   this[kSetNoDelay] = Boolean(options.noDelay);
+   this[kSetKeepAlive] = Boolean(options.keepAlive);
+-  this[kSetKeepAliveInitialDelay] = ~~(options.keepAliveInitialDelay / 1000);
++  this[kSetKeepAliveInitialDelay] = MathMax(0, ~~(options.keepAliveInitialDelay / 1000));
+   this[kLastWriteQueueSize] = 0;
+   this[kTimeout] = null;
+   this[kBuffer] = null;
+@@ -1750,7 +1750,7 @@
+   }
+ 
+   const newEnable = Boolean(enable);
+-  const newDelay = ~~(initialDelay / 1000);
++  const newDelay = MathMax(0, ~~(initialDelay / 1000));
+ 
+   if (
+     newEnable !== this[kSetKeepAlive] ||

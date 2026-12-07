@@ -1,0 +1,114 @@
+--- a/libs/core/runtime/jsruntime.rs
++++ b/libs/core/runtime/jsruntime.rs
+@@ -566,6 +566,9 @@
+   /// is pending but V8 reports no stalled top-level await. Used to detect
+   /// deadlocks and avoid spinning the event loop indefinitely.
+   tla_stall_retries: Cell<u32>,
++  // Embedders can apply Node's idle-worker policy without changing Deno's
++  // default treatment of unreferenced operations during module evaluation.
++  unrefed_ops_keep_tla_alive: Cell<bool>,
+ }
+ 
+ #[derive(Default)]
+@@ -916,6 +919,7 @@
+       callsite_prototype: None.into(),
+       lazy_extensions,
+       tla_stall_retries: Cell::new(0),
++      unrefed_ops_keep_tla_alive: Cell::new(true),
+     });
+ 
+     // ...now we're moving on to ops; set them up, create `OpCtx` for each op
+@@ -2383,6 +2387,12 @@
+     .await
+   }
+ 
++  /// Whether otherwise-unreferenced operations postpone stalled-module
++  /// detection. Defaults to true; Node workers update it from port liveness.
++  pub fn set_unrefed_ops_keep_tla_alive(&mut self, keep_alive: bool) {
++    self.inner.state.unrefed_ops_keep_tla_alive.set(keep_alive);
++  }
++
+   /// Runs a single tick of event loop
+   ///
+   /// If `PollEventLoopOptions.wait_for_inspector` is set to true, the event
+@@ -2724,14 +2734,22 @@
+       }
+     }
+ 
++    let unrefed_keep_alive = self.inner.state.unrefed_ops_keep_tla_alive.get();
++    let tla_pending_ops = if unrefed_keep_alive {
++      pending_state.has_pending_ops
++    } else {
++      pending_state.has_pending_refed_ops
++    };
++    let tla_pending_timers = unrefed_keep_alive && pending_state.has_pending_timers;
++
+     if pending_state.has_pending_module_evaluation {
+-      if pending_state.has_pending_ops
++      if tla_pending_ops
+         || pending_state.has_pending_dyn_imports
+         || pending_state.has_pending_dyn_module_evaluation
+         || pending_state.has_pending_background_tasks
+         || pending_state.has_pending_external_ops
+         || pending_state.has_tick_scheduled
+-        || pending_state.has_pending_timers
++        || tla_pending_timers
+         || pending_state.has_uv_alive_handles
+       {
+         // pass, will be polled again
+@@ -2783,12 +2801,12 @@
+     }
+ 
+     if pending_state.has_pending_dyn_module_evaluation {
+-      if pending_state.has_pending_ops
++      if tla_pending_ops
+         || pending_state.has_pending_dyn_imports
+         || pending_state.has_pending_background_tasks
+         || pending_state.has_pending_external_ops
+         || pending_state.has_tick_scheduled
+-        || pending_state.has_pending_timers
++        || tla_pending_timers
+         || pending_state.has_uv_alive_handles
+       {
+         // pass, will be polled again
+--- a/runtime/web_worker.rs
++++ b/runtime/web_worker.rs
+@@ -1035,6 +1035,11 @@
+ 
+     self.internal_handle.terminate_waker.register(cx.waker());
+ 
++    if self.worker_type == WorkerThreadType::Node {
++      let ports_keep_alive = self.has_message_event_listener();
++      self.js_runtime.set_unrefed_ops_keep_tla_alive(ports_keep_alive);
++    }
++
+     match self.js_runtime.poll_event_loop(cx, poll_options) {
+       Poll::Ready(r) => {
+         // If js ended because we are terminating, just return Ok
+@@ -1219,6 +1224,26 @@
+   };
+ 
+   if let Err(e) = result {
++    if internal_handle.worker_type == WorkerThreadType::Node
++      && matches!(e.as_kind(), CoreErrorKind::ModuleEvaluationDeadlock)
++    {
++      // Node exits an idle worker with unsettled TLA using code 13,
++      // preserving an existing nonzero exitCode and synchronous exit hooks.
++      let _ = worker.execute_script(located_script_name!(), r#"
++        if (typeof globalThis.process !== 'undefined') {
++          globalThis.process.exitCode = globalThis.process.exitCode || 13;
++          if (!globalThis.process._exiting) {
++            globalThis.process._exiting = true;
++            globalThis.process.emit("exit", globalThis.process.exitCode);
++          }
++        }
++      "#.to_string().into());
++      let exit_code = worker.js_runtime.op_state().borrow()
++        .try_borrow::<deno_os::ExitCode>().map(|code| code.get()).unwrap_or(13);
++      let _ = internal_handle.post_event(WorkerControlEvent::Close(exit_code));
++      internal_handle.terminate();
++      return Ok(());
++    }
+     // For Node workers with OOM, skip script execution (V8 is terminated)
+     // and use a dedicated error type with exit code 1.
+     if internal_handle.worker_type == WorkerThreadType::Node

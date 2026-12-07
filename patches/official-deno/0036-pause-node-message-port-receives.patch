@@ -1,0 +1,199 @@
+--- a/ext/web/message_port.rs
++++ b/ext/web/message_port.rs
+@@ -10,7 +10,6 @@
+ use deno_core::DetachedBuffer;
+ use deno_core::JsBuffer;
+ use deno_core::OpState;
+-use deno_core::RcRef;
+ use deno_core::Resource;
+ use deno_core::ResourceId;
+ use deno_core::TransferredResource;
+@@ -161,7 +160,7 @@
+ 
+ pub struct MessagePortResource {
+   port: MessagePort,
+-  cancel: CancelHandle,
++  cancel: RefCell<Rc<CancelHandle>>,
+ }
+ 
+ impl Resource for MessagePortResource {
+@@ -170,13 +169,13 @@
+   }
+ 
+   fn close(self: Rc<Self>) {
+-    self.cancel.cancel();
++    self.cancel.borrow().cancel();
+   }
+ 
+   fn transfer(
+     self: Rc<Self>,
+   ) -> Result<Box<dyn TransferredResource>, JsErrorBox> {
+-    self.cancel.cancel();
++    self.cancel.borrow().cancel();
+     let resource = Rc::try_unwrap(self)
+       .map_err(|_| JsErrorBox::from_err(MessagePortError::NotReady))?;
+     Ok(Box::new(resource.port))
+@@ -187,7 +186,7 @@
+   fn receive(self: Box<Self>) -> Rc<dyn Resource> {
+     Rc::new(MessagePortResource {
+       port: *self,
+-      cancel: CancelHandle::new(),
++      cancel: RefCell::new(Rc::new(CancelHandle::new())),
+     })
+   }
+ }
+@@ -200,12 +199,12 @@
+ 
+   let port1_id = state.resource_table.add(MessagePortResource {
+     port: port1,
+-    cancel: CancelHandle::new(),
++    cancel: RefCell::new(Rc::new(CancelHandle::new())),
+   });
+ 
+   let port2_id = state.resource_table.add(MessagePortResource {
+     port: port2,
+-    cancel: CancelHandle::new(),
++    cancel: RefCell::new(Rc::new(CancelHandle::new())),
+   });
+ 
+   (port1_id, port2_id)
+@@ -376,8 +375,21 @@
+       Err(_) => return Ok(None),
+     }
+   };
+-  let cancel = RcRef::map(resource.clone(), |r| &r.cancel);
++  let cancel = resource.cancel.borrow().clone();
+   resource.port.recv(state).or_cancel(cancel).await?
++}
++
++// Cancel only the pending receive. The endpoint and queued messages stay
++// transferable; a resumed read gets a fresh cancellation handle.
++#[op2(fast)]
++pub fn op_message_port_pause(
++  state: &mut OpState,
++  #[smi] rid: ResourceId,
++) -> Result<(), MessagePortError> {
++  let resource = state.resource_table.get::<MessagePortResource>(rid)
++    .map_err(MessagePortError::Resource)?;
++  resource.cancel.replace(Rc::new(CancelHandle::new())).cancel();
++  Ok(())
+ }
+ 
+ #[op2]
+--- a/ext/web/lib.rs
++++ b/ext/web/lib.rs
+@@ -59,6 +59,7 @@
+ use crate::message_port::op_message_port_create_entangled;
+ use crate::message_port::op_message_port_post_message;
+ use crate::message_port::op_message_port_post_message_raw;
++use crate::message_port::op_message_port_pause;
+ use crate::message_port::op_message_port_recv_message;
+ use crate::message_port::op_message_port_recv_message_sync;
+ pub use crate::message_port::serialize_transferables;
+@@ -98,6 +99,7 @@
+     op_message_port_create_entangled,
+     op_message_port_post_message,
+     op_message_port_post_message_raw,
++    op_message_port_pause,
+     op_message_port_recv_message,
+     op_message_port_recv_message_sync,
+     compression::op_compression_new,
+--- a/ext/web/13_message_port.js
++++ b/ext/web/13_message_port.js
+@@ -12,6 +12,7 @@
+   op_message_port_create_entangled,
+   op_message_port_post_message,
+   op_message_port_post_message_raw,
++  op_message_port_pause,
+   op_message_port_recv_message,
+   op_message_port_recv_message_sync,
+ } = core.ops;
+@@ -72,6 +73,7 @@
+   MessageEvent,
+   setEventTargetData,
+   setIsTrusted,
++  listenerCount,
+ } = core.loadExtScript("ext:deno_web/02_event.js");
+ 
+ const { DOMException } = core.loadExtScript("ext:deno_web/01_dom_exception.js");
+@@ -128,6 +130,7 @@
+   "MessagePortReceiveMessageOnPort",
+ );
+ const _enabled = Symbol("enabled");
++const _paused = Symbol("paused");
+ const _refed = Symbol("refed");
+ const _messageEventListenerCount = Symbol("messageEventListenerCount");
+ const nodeWorkerThreadCloseCb = Symbol("nodeWorkerThreadCloseCb");
+@@ -237,31 +240,33 @@
+ // the listener-count bookkeeping still happens for any port instance.
+ class _MessagePortBase extends EventTarget {
+   removeEventListener(...args) {
++    super.removeEventListener(...new SafeArrayIterator(args));
+     if (args[0] === "message") {
+-      if (--this[_messageEventListenerCount] === 0 && this[_refed]) {
+-        // Use refMessagePort so the underlying recv op promise is also
+-        // unrefed in lock-step. Otherwise the runtime's
+-        // hasMessageEventListener() check (which gates worker exit) and
+-        // the op's ref count can disagree.
++      this[_messageEventListenerCount] = listenerCount(this, "message");
++      if (this[_messageEventListenerCount] === 0) {
+         this[refMessagePort](false);
+-      }
+-    }
+-    super.removeEventListener(...new SafeArrayIterator(args));
++        if (typeof this[nodeWorkerThreadCloseCb] === "function") {
++          this[_paused] = true;
++          const id = getMessagePortId(this);
++          if (id !== null && this[_dataPromise]) op_message_port_pause(id);
++        }
++      }
++    }
+   }
+ 
+   addEventListener(...args) {
++    super.addEventListener(...new SafeArrayIterator(args));
+     if (args[0] === "message") {
+-      if (++this[_messageEventListenerCount] === 1 && !this[_refed]) {
+-        this[refMessagePort](true);
+-      }
+-    }
+-    super.addEventListener(...new SafeArrayIterator(args));
++      this[_messageEventListenerCount] = listenerCount(this, "message");
++      if (this[_messageEventListenerCount] > 0) this[refMessagePort](true);
++    }
+   }
+ }
+ 
+ class MessagePort extends _MessagePortBase {
+   /** @type {boolean} */
+   [_enabled] = false;
++  [_paused] = false;
+   [_refed] = false;
+   /** @type {Promise<any> | undefined} */
+   [_dataPromise] = undefined;
+@@ -391,10 +396,12 @@
+ 
+   start() {
+     webidl.assertBranded(this, MessagePortPrototype);
++    this[_paused] = false;
+     if (this[_enabled]) return;
+     (async () => {
+       this[_enabled] = true;
+       while (true) {
++        if (this[_paused]) break;
+         const portId = getMessagePortId(this);
+         if (portId === null) break;
+         let data;
+@@ -412,6 +419,12 @@
+           this[_dataPromise] = undefined;
+         } catch (err) {
+           if (ObjectPrototypeIsPrototypeOf(InterruptedPrototype, err)) {
++            this[_dataPromise] = undefined;
++            // A listener may have been reattached before the canceled op
++            // resumed. Restart after this loop clears its enabled flag.
++            if (!this[_paused] && getMessagePortId(this) !== null) {
++              queueMicrotask(() => this.start());
++            }
+             break;
+           }
+           nodeWorkerThreadMaybeInvokeCloseCb(this);

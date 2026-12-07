@@ -18,6 +18,12 @@ and preserve compiler operation bindings after bootstrap removes them from the
 mutable core operation table. See
 [backend details](../docs/OFFICIAL-QUICKJS.md).
 
+Node numeric formatting and RegExp highlighting are adapted from the pinned
+Node.js 26.5.1 runtime's `internal/util/inspect`. The Node.js contributors'
+[MIT license](Node.js-LICENSE.txt) accompanies those portions. The acceptance
+tests compare the resulting public APIs with that same checksum-pinned Node
+release.
+
 ## Retain QuickJS import edges
 
 The pinned Deno drops module import requests after instantiation and from its

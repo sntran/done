@@ -1,0 +1,177 @@
+--- a/ext/web/01_console.js
++++ b/ext/web/01_console.js
+@@ -50,6 +50,12 @@
+   ObjectAssign,
+   ObjectCreate,
+   ObjectDefineProperty,
++  MathTrunc,
++  NumberIsFinite,
++  NumberIsNaN,
++  StringPrototypeSlice,
++  StringPrototypeIndexOf,
++  StringPrototypeIncludes,
+   ObjectIs,
+   ObjectPrototype,
+   ObjectPrototypeIsPrototypeOf,
+@@ -437,13 +443,70 @@
+   return op_console_strip_vt(str);
+ }
+ 
+-function formatNumber(fn, value) {
+-  // Format -0 as '-0'. Checking `value === -0` won't distinguish 0 from -0.
+-  return fn(ObjectIs(value, -0) ? "-0" : `${value}`, "number");
+-}
+-
+-function formatBigInt(fn, value) {
+-  return fn(`${value}n`, "bigint");
++// Numeric formatting follows Node 26 (Node.js contributors, MIT license).
++function addNumericSeparator(integerString) {
++  let result = '';
++  let i = integerString.length;
++  const start = integerString[0] === '-' ? 1 : 0;
++  for (; i >= start + 4; i -= 3) {
++    result = `_${StringPrototypeSlice(integerString, i - 3, i)}${result}`;
++  }
++  return i === integerString.length ?
++    integerString :
++    `${StringPrototypeSlice(integerString, 0, i)}${result}`;
++}
++
++function addNumericSeparatorEnd(integerString) {
++  let result = '';
++  let i = 0;
++  for (; i < integerString.length - 3; i += 3) {
++    result += `${StringPrototypeSlice(integerString, i, i + 3)}_`;
++  }
++  return i === 0 ?
++    integerString :
++    `${result}${StringPrototypeSlice(integerString, i)}`;
++}
++
++function formatNumber(fn, number, numericSeparator) {
++  // Format -0 as '-0'. Checking `number === -0` won't distinguish 0 from -0.
++  // String(-0) === '0', so this must be checked before any String() conversion.
++  if (ObjectIs(number, -0)) {
++    return fn('-0', 'number');
++  }
++  if (!numericSeparator) {
++    return fn(`${number}`, 'number');
++  }
++
++  const numberString = String(number);
++  const integer = MathTrunc(number);
++
++  if (integer === number) {
++    if (!NumberIsFinite(number) || StringPrototypeIncludes(numberString, 'e')) {
++      return fn(numberString, 'number');
++    }
++    return fn(addNumericSeparator(numberString), 'number');
++  }
++  if (NumberIsNaN(number) || StringPrototypeIncludes(numberString, 'e')) {
++    return fn(numberString, 'number');
++  }
++
++  const decimalIndex = StringPrototypeIndexOf(numberString, '.');
++  const integerPart = StringPrototypeSlice(numberString, 0, decimalIndex);
++  const fractionalPart = StringPrototypeSlice(numberString, decimalIndex + 1);
++
++  return fn(`${
++    addNumericSeparator(integerPart)
++  }.${
++    addNumericSeparatorEnd(fractionalPart)
++  }`, 'number');
++}
++
++function formatBigInt(fn, bigint, numericSeparator) {
++  const string = String(bigint);
++  if (!numericSeparator) {
++    return fn(`${string}n`, 'bigint');
++  }
++  return fn(`${addNumericSeparator(string)}n`, 'bigint');
+ }
+ 
+ function formatValue(ctx, value, recurseTimes) {
+--- a/ext/node/polyfills/internal/util/inspect.mjs
++++ b/ext/node/polyfills/internal/util/inspect.mjs
+@@ -186,6 +186,7 @@
+ 
+   // node only
+   maxArrayLength: 100,
++  numericSeparator: false,
+   maxStringLength: 10000, // deno: strAbbreviateSize: 100
+   customInspect: true,
+ 
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1067,12 +1067,39 @@
+   }
+ }
+ 
++// JavaScript decimal spellings contain only ASCII. Group integral digits
++// from the right and fractional digits from the left; exponential notation
++// and non-finite numbers keep their original representation.
++fn numeric_separators(text: &str) -> String {
++  if text.bytes().any(|b| !b.is_ascii_digit() && b != b'-' && b != b'.') {
++    return text.to_string();
++  }
++  let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
++  let start = usize::from(integer.starts_with('-'));
++  let mut result = String::with_capacity(text.len() + text.len() / 3);
++  for (i, ch) in integer.bytes().enumerate() {
++    if i > start && (integer.len() - i) % 3 == 0 { result.push('_'); }
++    result.push(ch as char);
++  }
++  if text.contains('.') {
++    result.push('.');
++    for (i, ch) in fraction.bytes().enumerate() {
++      if i > 0 && i % 3 == 0 { result.push('_'); }
++      result.push(ch as char);
++    }
++  }
++  result
++}
++
+ pub fn format_number<'s>(
+   scope: &mut v8::PinScope<'s, '_>,
+   ctx: &mut Ctx<'s>,
+   value: v8::Local<'s, v8::Value>,
+ ) -> R<String> {
+-  let s = number_display(scope, value);
++  let mut s = number_display(scope, value);
++  if ctx.numeric_separator.is_some_and(|value| value.boolean_value(scope)) {
++    s = numeric_separators(&s);
++  }
+   ctx.stylize(scope, &s, "number")
+ }
+ 
+@@ -1081,7 +1108,10 @@
+   ctx: &mut Ctx<'s>,
+   value: v8::Local<'s, v8::Value>,
+ ) -> R<String> {
+-  let s = value.to_rust_string_lossy(scope);
++  let mut s = value.to_rust_string_lossy(scope);
++  if ctx.numeric_separator.is_some_and(|value| value.boolean_value(scope)) {
++    s = numeric_separators(&s);
++  }
+   ctx.stylize(scope, &format!("{s}n"), "bigint")
+ }
+ 
+--- a/ext/web/console/quote.rs
++++ b/ext/web/console/quote.rs
+@@ -107,7 +107,6 @@
+   ('\n', "\\n"),
+   ('\r', "\\r"),
+   ('\t', "\\t"),
+-  ('\u{b}', "\\v"),
+ ];
+ 
+ /// `replaceEscapeSequences` from 01_console.js.
+@@ -120,7 +119,7 @@
+     }
+     let code = c as u32;
+     if code <= 0x1f || (0x7f..=0x9f).contains(&code) {
+-      out.push_str(&format!("\\x{:02x}", code));
++      out.push_str(&format!("\\x{:02X}", code));
+       continue;
+     }
+     out.push(c);

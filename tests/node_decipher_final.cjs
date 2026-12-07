@@ -1,0 +1,15 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createCipheriv, createDecipheriv } = require('node:crypto');
+const key = Buffer.alloc(16, 7), iv = Buffer.alloc(12, 8);
+const cipher = createCipheriv('aes-128-gcm', key, iv);
+const ciphertext = Buffer.concat([cipher.update('payload'), cipher.final()]);
+const tag = cipher.getAuthTag();
+const decipher = createDecipheriv('aes-128-gcm', key, iv);
+tag[0] ^= 1;
+decipher.setAuthTag(tag);
+decipher.update(ciphertext, undefined, 'ascii');
+assert.throws(() => decipher.final('hex'), /auth/i);
+assert.throws(() => decipher.update(Buffer.alloc(0)), /state/i);
+assert.throws(() => decipher.final(), /state/i);
+console.log('NODE_DECIPHER_FINAL_PASS');

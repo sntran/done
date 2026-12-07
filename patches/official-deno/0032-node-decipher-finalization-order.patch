@@ -1,0 +1,32 @@
+--- a/ext/node/polyfills/internal/crypto/cipher.ts
++++ b/ext/node/polyfills/internal/crypto/cipher.ts
+@@ -573,22 +573,26 @@
+     throw new ERR_CRYPTO_INVALID_STATE("final");
+   }
+ 
+-  _lazyInitDecipherDecoder(this, encoding);
+-
+   if (this._isAesWrap) {
++    _lazyInitDecipherDecoder(this, encoding);
+     this._finalized = true;
+     return encoding === "buffer" ? Buffer.from([]) : this._decoder!.end();
+   }
+ 
+   const bs = this._blockSize;
+   let buf = new FastBuffer(bs);
+-  op_node_decipheriv_final(
++  // Complete native authentication before inspecting the output encoding,
++  // and consume the context even when authentication fails (Node semantics).
++  try {
++    op_node_decipheriv_final(
+     this._context,
+     this._autoPadding,
+     this._cache.cache,
+     buf,
+     this._authTag || NO_TAG,
+   );
++  } finally { this._finalized = true; }
++  _lazyInitDecipherDecoder(this, encoding);
+ 
+   if (
+     !this._needsBlockCache ||
