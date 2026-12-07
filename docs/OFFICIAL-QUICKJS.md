@@ -43,6 +43,18 @@ uses SWC for `using` and `await using` in ESM and CommonJS files and retains
 source maps. Native JavaScript `eval` and `Function` still use QuickJS's parser;
 resource declarations inside those strings are not lowered.
 
+The [async iterator patch](../patches/official-quickjs/0006-async-iterator-close.patch)
+backports [Bellard's awaited-close fix](https://github.com/bellard/quickjs/commit/1ec58aaa769a992213ec2b871b0228074169904b)
+and handles exceptions from the loop body using
+[AsyncIteratorClose](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-asynciteratorclose).
+It awaits cleanup on break, return and throw, preserves an original throw over
+cleanup failures, validates returned objects and avoids closing on exhaustion
+or failed `next()` calls. A body-only catch record keeps next-step failures out
+of the close handler. Native bytecode version 7 invalidates older cached loop
+code. The [shared regression fixture](../tests/node_async_iterator_close.cjs)
+runs under pinned Node and the native engine adapter, with the runtime feature
+matrix checking both dOne entry points.
+
 The [graph serializer](../patches/official-quickjs/v8x-0004-structured-collection-graphs.patch)
 preserves Map/Set cycles, object-key identity, shared backing buffers and aliases
 across containers. It snapshots native collection entries and reads enumerable

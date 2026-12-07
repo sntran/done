@@ -431,6 +431,33 @@ static void test_empty_buffer_detachment(JSContext *ctx)
     JS_FreeValue(ctx, buffer);
 }
 
+static void test_async_iterator_close(JSContext *ctx)
+{
+    FILE *file = fopen("tests/node_async_iterator_close.cjs", "rb");
+    if (!file) {
+        check(0, "load async iterator cleanup fixture");
+        return;
+    }
+    fseek(file, 0, SEEK_END);
+    long length = ftell(file);
+    rewind(file);
+    char *source = length >= 0 && length < 1024 * 1024
+        ? js_malloc(ctx, length + 1) : NULL;
+    if (!source || fread(source, 1, length, file) != (size_t)length) {
+        check(0, "read async iterator cleanup fixture");
+        js_free(ctx, source);
+        fclose(file);
+        return;
+    }
+    fclose(file);
+    source[length] = 0;
+    run(ctx, source);
+    js_free(ctx, source);
+    drain(JS_GetRuntime(ctx));
+    test_boolean(ctx, "globalThis.NODE_ASYNC_ITERATOR_PASS===true",
+        "async iterator cleanup preserves awaited completion semantics");
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -444,6 +471,7 @@ int main(void)
     }
     JSValue global = JS_GetGlobalObject(ctx);
     test_empty_buffer_detachment(ctx);
+    test_async_iterator_close(ctx);
     test_collection_clones(ctx, global);
     test_boolean(ctx,
         "(()=>{const prepare=Error.prepareStackTrace,limit=Error.stackTraceLimit;try{"

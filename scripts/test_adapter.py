@@ -22,7 +22,8 @@ def main():
     source = work / 'source'
     adapter = ROOT / 'c_src/official_quickjs'
     inputs = [*sorted(adapter.glob('*.c')), *sorted(adapter.glob('*.h')),
-              adapter / 'prepare.py', *sorted(p for p in (ROOT / 'patches/official-quickjs').glob('*.patch')
+              adapter / 'prepare.py', ROOT / 'tests/node_async_iterator_close.cjs',
+              *sorted(p for p in (ROOT / 'patches/official-quickjs').glob('*.patch')
                                              if not p.name.startswith('v8x-'))]
     hashes = {str(p.relative_to(ROOT)): sha256(p) for p in inputs}
     environment = compiler_environment(os.environ)
@@ -37,7 +38,8 @@ def main():
         command.insert(1, '-fsanitize=address')
         environment['ASAN_OPTIONS'] = 'detect_leaks=1:abort_on_error=1'
     subprocess.run(command, check=True, env=environment)
-    result = subprocess.run([str(binary)], capture_output=True, text=True, env=environment, timeout=120)
+    result = subprocess.run([str(binary)], capture_output=True, text=True, env=environment,
+                            cwd=ROOT, timeout=120)
     unchanged = all(sha256(ROOT / name) == digest for name, digest in hashes.items())
     checks = [line for line in result.stdout.splitlines() if line.startswith(('PASS ', 'FAIL '))]
     passed = (unchanged and result.returncode == 0 and bool(checks)

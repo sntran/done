@@ -1,0 +1,276 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -16831,14 +16831,18 @@
+ 
+ static __exception int js_iterator_get_value_done(JSContext *ctx, JSValue *sp)
+ {
+-    JSValue obj, value;
++    JSValue obj, value, done_value;
+     BOOL done;
+     obj = sp[-1];
+     if (!JS_IsObject(obj)) {
+         JS_ThrowTypeError(ctx, "iterator must return an object");
+         return -1;
+     }
+-    value = JS_IteratorGetCompleteValue(ctx, obj, &done);
++    done_value = JS_GetProperty(ctx, obj, JS_ATOM_done);
++    if (JS_IsException(done_value))
++        return -1;
++    done = JS_ToBoolFree(ctx, done_value);
++    value = done ? JS_UNDEFINED : JS_GetProperty(ctx, obj, JS_ATOM_value);
+     if (JS_IsException(value))
+         return -1;
+     JS_FreeValue(ctx, obj);
+@@ -16847,6 +16851,10 @@
+     sp[-2] = JS_NewCatchOffset(ctx, 0); 
+     sp[-1] = value;
+     sp[0] = JS_NewBool(ctx, done);
++    if (done) {
++        JS_FreeValue(ctx, sp[-4]);
++        sp[-4] = JS_UNDEFINED;
++    }
+     return 0;
+ }
+ 
+@@ -21865,6 +21873,7 @@
+     int label_finally; /* -1 if none */
+     int scope_level;
+     uint8_t has_iterator : 1;
++    uint8_t is_async_iterator : 1;
+     uint8_t is_regular_stmt : 1; /* i.e. not a loop statement */
+ } BlockEnv;
+ 
+@@ -28302,6 +28311,7 @@
+     be->label_finally = -1;
+     be->scope_level = fd->scope_level;
+     be->has_iterator = FALSE;
++    be->is_async_iterator = FALSE;
+     be->is_regular_stmt = FALSE;
+ }
+ 
+@@ -28310,6 +28320,51 @@
+     BlockEnv *be;
+     be = fd->top_break;
+     fd->top_break = be->prev;
++}
++
++/* Backport Bellard 1ec58aaa769a992213ec2b871b0228074169904b, with
++   object-result validation and awaited abrupt-completion cleanup. */
++static void emit_async_iterator_close_value(JSParseState *s)
++{
++    int label_no_return, label_done;
++    emit_op(s, OP_dup);
++    emit_op(s, OP_is_undefined);
++    label_done = emit_goto(s, OP_if_true, -1);
++    emit_op(s, OP_get_field2);
++    emit_atom(s, JS_ATOM_return);
++    emit_op(s, OP_dup);
++    emit_op(s, OP_is_undefined_or_null);
++    label_no_return = emit_goto(s, OP_if_true, -1);
++    emit_op(s, OP_call_method);
++    emit_u16(s, 0);
++    emit_op(s, OP_await);
++    emit_op(s, OP_iterator_check_object);
++    emit_goto(s, OP_goto, label_done);
++    emit_label(s, label_no_return);
++    emit_op(s, OP_drop);
++    emit_label(s, label_done);
++    emit_op(s, OP_drop);
++}
++
++static void emit_iterator_close(JSParseState *s, BOOL is_async,
++                                BOOL preserve_completion)
++{
++    if (!is_async) {
++        if (preserve_completion) {
++            emit_op(s, OP_rot3r);
++            emit_op(s, OP_undefined);
++        }
++        emit_op(s, OP_iterator_close);
++        return;
++    }
++    if (preserve_completion) {
++        emit_op(s, OP_nip);
++        emit_op(s, OP_swap);
++    } else {
++        emit_op(s, OP_drop);
++        emit_op(s, OP_drop);
++    }
++    emit_async_iterator_close_value(s);
+ }
+ 
+ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
+@@ -28326,6 +28381,10 @@
+             top->label_cont != -1 &&
+             (name == JS_ATOM_NULL || top->label_name == name)) {
+             /* continue stays inside the same block */
++            if (top->is_async_iterator) {
++                emit_op(s, OP_drop);
++                emit_op(s, OP_undefined);
++            }
+             emit_goto(s, OP_goto, top->label_cont);
+             return 0;
+         }
+@@ -28333,12 +28392,16 @@
+             top->label_break != -1 &&
+             ((name == JS_ATOM_NULL && !top->is_regular_stmt) ||
+              top->label_name == name)) {
++            if (top->is_async_iterator) {
++                emit_op(s, OP_drop);
++                emit_op(s, OP_undefined);
++            }
+             emit_goto(s, OP_goto, top->label_break);
+             return 0;
+         }
+         i = 0;
+         if (top->has_iterator) {
+-            emit_op(s, OP_iterator_close);
++            emit_iterator_close(s, top->is_async_iterator, FALSE);
+             i += 3;
+         }
+         for(; i < top->drop_count; i++)
+@@ -28392,30 +28455,7 @@
+             emit_op(s, OP_nip_catch);
+             /* stack: iter_obj next ret_val */
+             if (top->has_iterator) {
+-                if (s->cur_func->func_kind == JS_FUNC_ASYNC_GENERATOR) {
+-                    int label_next, label_next2;
+-                    emit_op(s, OP_nip); /* next */
+-                    emit_op(s, OP_swap);
+-                    emit_op(s, OP_get_field2);
+-                    emit_atom(s, JS_ATOM_return);
+-                    /* stack: iter_obj return_func */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_is_undefined_or_null);
+-                    label_next = emit_goto(s, OP_if_true, -1);
+-                    emit_op(s, OP_call_method);
+-                    emit_u16(s, 0);
+-                    emit_op(s, OP_iterator_check_object);
+-                    emit_op(s, OP_await);
+-                    label_next2 = emit_goto(s, OP_goto, -1);
+-                    emit_label(s, label_next);
+-                    emit_op(s, OP_drop);
+-                    emit_label(s, label_next2);
+-                    emit_op(s, OP_drop);
+-                } else {
+-                    emit_op(s, OP_rot3r);
+-                    emit_op(s, OP_undefined); /* dummy catch offset */
+-                    emit_op(s, OP_iterator_close);
+-                }
++                emit_iterator_close(s, top->is_async_iterator, TRUE);
+             } else {
+                 /* execute the "finally" block */
+                 emit_goto(s, OP_gosub, top->label_finally);
+@@ -28645,6 +28685,7 @@
+     int tok, tok1, opcode, scope, block_scope_level;
+     int label_next, label_expr, label_cont, label_body, label_break;
+     int pos_next, pos_expr;
++    int async_catch = -1, async_value = -1, async_iterator = -1;
+     BlockEnv break_entry;
+ 
+     has_initializer = FALSE;
+@@ -28655,6 +28696,13 @@
+     label_body = new_label(s);
+     label_break = new_label(s);
+     label_next = new_label(s);
++    if (is_async) {
++        async_catch = new_label(s);
++        async_value = add_var(ctx, fd, JS_ATOM_NULL);
++        async_iterator = add_var(ctx, fd, JS_ATOM_NULL);
++        if (async_value < 0 || async_iterator < 0)
++            return -1;
++    }
+ 
+     /* create scope for the lexical variables declared in the enumeration
+        expressions. XXX: Not completely correct because of weird capturing
+@@ -28671,6 +28719,16 @@
+ 
+     pos_next = s->cur_func->byte_code.size;
+     emit_label(s, label_next);
++    if (is_async) {
++        /* Activate an actual catch record only after next()/Await succeeded.
++           Save the value so catch's static and runtime stack depths agree. */
++        emit_op(s, OP_put_loc); emit_u16(s, async_value);
++        emit_op(s, OP_drop);
++        emit_goto(s, OP_catch, async_catch);
++        emit_op(s, OP_get_loc); emit_u16(s, async_value);
++        emit_op(s, OP_undefined);
++        emit_op(s, OP_put_loc); emit_u16(s, async_value);
++    }
+ 
+     tok = s->token.val;
+     switch (is_let(s, DECL_MASK_OTHER)) {
+@@ -28787,6 +28845,7 @@
+            that a yield in the expression does not try to close a
+            not-yet-created iterator */
+         break_entry.has_iterator = TRUE;
++        break_entry.is_async_iterator = is_async;
+         break_entry.drop_count += 2;
+         if (is_async)
+             emit_op(s, OP_for_await_of_start);
+@@ -28828,6 +28887,10 @@
+ 
+     close_scopes(s, s->cur_func->scope_level, block_scope_level);
+ 
++    if (is_async) {
++        emit_op(s, OP_drop);
++        emit_op(s, OP_undefined);
++    }
+     emit_label(s, label_cont);
+     if (is_for_of) {
+         if (is_async) {
+@@ -28853,7 +28916,32 @@
+     emit_label(s, label_break);
+     if (is_for_of) {
+         /* close and drop enum_rec */
+-        emit_op(s, OP_iterator_close);
++        emit_iterator_close(s, is_async, FALSE);
++        if (is_async) {
++            int label_done, label_close_error, label_rethrow;
++            label_done = emit_goto(s, OP_goto, -1);
++            emit_label(s, async_catch);
++            /* iter_obj next original_error: await return(), retaining the
++               original throw even if getting/calling/awaiting return fails. */
++            emit_op(s, OP_put_loc); emit_u16(s, async_value);
++            emit_op(s, OP_drop);
++            emit_op(s, OP_put_loc); emit_u16(s, async_iterator);
++            label_close_error = emit_goto(s, OP_catch, -1);
++            emit_op(s, OP_get_loc); emit_u16(s, async_iterator);
++            emit_op(s, OP_undefined);
++            emit_op(s, OP_put_loc); emit_u16(s, async_iterator);
++            emit_async_iterator_close_value(s);
++            emit_op(s, OP_drop);
++            label_rethrow = emit_goto(s, OP_goto, -1);
++            emit_label(s, label_close_error);
++            emit_op(s, OP_drop);
++            emit_label(s, label_rethrow);
++            emit_op(s, OP_get_loc); emit_u16(s, async_value);
++            emit_op(s, OP_undefined);
++            emit_op(s, OP_put_loc); emit_u16(s, async_value);
++            emit_op(s, OP_throw);
++            emit_label(s, label_done);
++        }
+     } else {
+         emit_op(s, OP_drop);
+     }
+@@ -35875,8 +35963,10 @@
+             catch_pos = pos;
+             break;
+         case OP_for_of_start:
++            catch_pos = pos;
++            break;
+         case OP_for_await_of_start:
+-            catch_pos = pos;
++            /* Async loops install a body-only catch after next()/Await. */
+             break;
+             /* we assume the catch offset entry is only removed with
+                some op codes */
+@@ -37523,7 +37613,7 @@
+     BC_TAG_SET,
+ } BCTagEnum;
+ 
+-#define BC_VERSION 6
++#define BC_VERSION 7
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
