@@ -87,6 +87,27 @@ runtime cases pass, alongside the baseline and application gates. The native
 adapter has 98 passing AddressSanitizer checks. That component count is separate
 from full-runtime and Windows evidence. Downloaded artifact digests are verified.
 
+## Latest independent CI qualification
+
+[CI run 47835153368](https://github.com/sntran/done/actions/runs/47835153368)
+qualifies `main` commit `744d71b` on both Linux and Windows. Its exact image is
+58,272,380 bytes, SHA-256
+`7ec15392fda529c6d575aab358b4e85388c68d14bd7add8438c0f848ad742d29`.
+All **72 Linux public semantic runs**, **ten offline npm checks** and **26 Windows
+runtime cases** pass. The 58-file baseline retains 56 passes, one failure and one
+skip, and passes its regression gate at the default timeout. Source-hidden,
+capability, application and ABI gates also pass. Downloaded artifact archives
+were checked against GitHub's recorded digests, and the downloaded executable
+was hash-checked and executed on Linux.
+
+The preceding [CI run 47830515531](https://github.com/sntran/done/actions/runs/47830515531)
+had a failing combined Linux Node acceptance step and a passing Windows job.
+Its individual failing gate could not be recovered from public logs. The newer
+workflow separates baseline, application, semantic and npm gates and emits
+annotations for baseline regressions; it does not relax acceptance or timeouts.
+The green rerun establishes current qualification, not a diagnosis of that
+older failure. Neither CI image has replaced the separately identified export.
+
 ## Upstream test baseline
 
 The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned
