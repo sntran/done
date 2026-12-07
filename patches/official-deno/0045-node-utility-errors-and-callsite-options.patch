@@ -1,0 +1,110 @@
+--- a/ext/node/polyfills/util.ts
++++ b/ext/node/polyfills/util.ts
+@@ -59,6 +59,7 @@
+   validateAbortSignal,
+   validateBoolean,
+   validateNumber,
++  validateInteger,
+   validateObject,
+   validateString,
+   validateStringArray,
+@@ -73,7 +74,7 @@
+   "ext:deno_node/internal/mime.ts",
+ );
+ const abortSignal = core.loadExtScript("ext:deno_web/03_abort_signal.js");
+-const { ERR_INVALID_ARG_TYPE, ERR_WORKER_UNSUPPORTED_OPERATION } = core
++const { errnoException, exceptionWithHostPort, ERR_INVALID_ARG_TYPE, ERR_WORKER_UNSUPPORTED_OPERATION } = core
+   .loadExtScript(
+     "ext:deno_node/internal/errors.ts",
+   );
+@@ -318,6 +319,18 @@
+   });
+ }
+ 
++function _errnoException(...args) {
++  const error = ReflectApply(errnoException, undefined, args);
++  ErrorCaptureStackTrace(error, _errnoException);
++  return error;
++}
++
++function _exceptionWithHostPort(...args) {
++  const error = ReflectApply(exceptionWithHostPort, undefined, args);
++  ErrorCaptureStackTrace(error, _exceptionWithHostPort);
++  return error;
++}
++
+ const kDefaultMaxCallStackSizeToCapture = 200;
+ 
+ /**
+@@ -328,17 +341,21 @@
+  */
+ function getCallSites(
+   frameCount = 10,
+-  options = { __proto__: null },
++  options = undefined,
+ ) {
+-  validateNumber(
+-    frameCount,
+-    "frameCount",
+-    0,
+-    kDefaultMaxCallStackSizeToCapture,
+-  );
+-  if (options) {
+-    validateObject(options, "options");
+-  }
++  if (options === undefined) {
++    if (typeof frameCount === "object") {
++      options = frameCount;
++      frameCount = 10;
++    } else {
++      options = { __proto__: null };
++    }
++  }
++  validateObject(options, "options");
++  if (options.sourceMap !== undefined) {
++    validateBoolean(options.sourceMap, "options.sourceMap");
++  }
++  validateInteger(frameCount, "frameCount", 1, kDefaultMaxCallStackSizeToCapture);
+   const target = {};
+   // deno-lint-ignore deno-internal/prefer-primordials
+   const original = Error.prepareStackTrace;
+@@ -346,18 +363,18 @@
+   const limitOriginal = Error.stackTraceLimit;
+ 
+   // deno-lint-ignore deno-internal/prefer-primordials
+-  Error.stackTraceLimit = frameCount;
+-  // deno-lint-ignore deno-internal/prefer-primordials
+-  Error.prepareStackTrace = prepareStackTrace;
+-  ErrorCaptureStackTrace(target, getCallSites);
+-
+-  const capturedTraces = target.stack;
+-  // deno-lint-ignore deno-internal/prefer-primordials
+-  Error.prepareStackTrace = original;
+-  // deno-lint-ignore deno-internal/prefer-primordials
+-  Error.stackTraceLimit = limitOriginal;
+-
+-  return capturedTraces;
++  try {
++    Error.stackTraceLimit = frameCount;
++    // deno-lint-ignore deno-internal/prefer-primordials
++    Error.prepareStackTrace = prepareStackTrace;
++    ErrorCaptureStackTrace(target, getCallSites);
++    return target.stack;
++  } finally {
++    // deno-lint-ignore deno-internal/prefer-primordials
++    Error.prepareStackTrace = original;
++    // deno-lint-ignore deno-internal/prefer-primordials
++    Error.stackTraceLimit = limitOriginal;
++  }
+ }
+ 
+ function parseEnv(input) {
+@@ -431,6 +448,8 @@
+ 
+ return {
+   callbackify,
++  _errnoException,
++  _exceptionWithHostPort,
+   diff,
+   debuglog,
+   debug: debuglog,

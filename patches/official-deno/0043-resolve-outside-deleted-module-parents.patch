@@ -1,0 +1,25 @@
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -1280,11 +1280,20 @@
+     trailingSlash = RegExpPrototypeTest(TRAILING_SLASH_REGEX, request);
+   }
+ 
++  // A relative request can escape a lookup directory that no longer
++  // exists. Normalize before deciding whether its existence matters.
++  const insidePath = !op_require_is_request_relative(request) ||
++    !StringPrototypeStartsWith(path.normalize(request), "..");
++
+   // For each path
+   for (let i = 0; i < paths.length; i++) {
+-    // Don't search further if path doesn't exist
+     const curPath = paths[i];
+-    if (curPath && stat(curPath) < 1) continue;
++    if (typeof curPath !== "string") {
++      throw new internalErrors.ERR_INVALID_ARG_TYPE(
++        "paths", "array of strings", paths,
++      );
++    }
++    if (insidePath && curPath && stat(curPath) < 1) continue;
+ 
+     if (!absoluteRequest) {
+       const exportsResolved = resolveExports(

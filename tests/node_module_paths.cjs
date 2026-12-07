@@ -18,6 +18,18 @@ try {
   assert.equal(Module.globalPaths.includes(''), false);
   assert.equal(require('done-global-fixture.cjs'), 42);
   assert.equal(require.resolve.paths('done-global-fixture.cjs').includes(second), true);
+  // A retained module can still resolve outside a parent directory after
+  // that directory is deleted. The normalized target remains on disk.
+  const parent = path.join(directory, 'removed-parent');
+  fs.mkdirSync(parent);
+  const sibling = path.join(directory, 'sibling.cjs');
+  fs.writeFileSync(sibling, 'module.exports={answer:42};');
+  fs.writeFileSync(path.join(parent, 'entry.cjs'), "module.exports=request=>require(request);");
+  const siblingExports = require(sibling);
+  const retainedRequire = require(path.join(parent, 'entry.cjs'));
+  fs.rmSync(parent, {recursive:true});
+  assert.equal(retainedRequire('../sibling.cjs'), siblingExports);
+  assert.equal(retainedRequire('./../sibling.cjs'), siblingExports);
   const copy = path.join(directory, process.platform === 'win32' ? 'renamed.exe' : 'renamed');
   fs.copyFileSync(process.execPath, copy);
   fs.chmodSync(copy, 0o755);

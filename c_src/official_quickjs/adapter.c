@@ -225,12 +225,12 @@ JSValue done_qjs_JS_NewSymbol(JSContext *ctx, const char *description, int globa
 JSValue done_qjs_JS_GetProxyTarget(JSContext *ctx, JSValue v)
 {
     JSProxyData *p = JS_GetOpaque(v, JS_CLASS_PROXY);
-    return p ? JS_DupValue(ctx, p->target) : JS_UNDEFINED;
+    return !p ? JS_UNDEFINED : p->is_revoked ? JS_NULL : JS_DupValue(ctx, p->target);
 }
 JSValue done_qjs_JS_GetProxyHandler(JSContext *ctx, JSValue v)
 {
     JSProxyData *p = JS_GetOpaque(v, JS_CLASS_PROXY);
-    return p ? JS_DupValue(ctx, p->handler) : JS_UNDEFINED;
+    return !p ? JS_UNDEFINED : p->is_revoked ? JS_NULL : JS_DupValue(ctx, p->handler);
 }
 JSValue done_qjs_JS_NewProxy(JSContext *ctx, JSValue target, JSValue handler)
 {
@@ -254,6 +254,11 @@ JSValue done_qjs_JS_PromiseThen(JSContext *ctx, JSValue p, JSValue ok, JSValue e
     JS_FreeValue(ctx, resolving_funcs[1]);
     if (status) { JS_FreeValue(ctx, result); return JS_EXCEPTION; }
     return result;
+}
+bool done_qjs_JS_PromiseHasHandler(JSValue p)
+{
+    JSPromiseData *s = JS_GetOpaque(p, JS_CLASS_PROMISE);
+    return s && s->is_handled;
 }
 void done_qjs_JS_PromiseMarkAsHandled(JSContext *ctx, JSValue p)
 {
@@ -771,4 +776,65 @@ JSContext *done_qjs_JS_NewContext(JSRuntime *rt)
     JS_DefinePropertyValueStr(ctx, ctor, "stackTraceLimit", JS_NewInt32(ctx, 10), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     JS_FreeValue(ctx, ctor); JS_FreeValue(ctx, global);
     return ctx;
+}
+
+/* Detach state belongs to native slots, never user-visible properties. */
+void done_qjs_JS_SetArrayBufferDetachKey(JSContext *ctx, JSValue buffer, JSValue key)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(buffer, JS_CLASS_ARRAY_BUFFER);
+    if (!abuf) return;
+    JSValue previous = abuf->done_detach_key;
+    abuf->done_detach_key = JS_DupValue(ctx, key);
+    JS_FreeValue(ctx, previous);
+}
+bool done_qjs_JS_ArrayBufferDetachKeyMatches(JSContext *ctx, JSValue buffer, JSValue key)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(buffer, JS_CLASS_ARRAY_BUFFER);
+    return abuf && js_same_value(ctx, abuf->done_detach_key, key);
+}
+void done_qjs_JS_MarkArrayBufferNonDetachable(JSValue buffer)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(buffer, JS_CLASS_ARRAY_BUFFER);
+    if (abuf) abuf->done_nondetachable = 1;
+}
+bool done_qjs_JS_ArrayBufferIsDetachable(JSValue buffer)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(buffer, JS_CLASS_ARRAY_BUFFER);
+    return abuf && !abuf->done_nondetachable;
+}
+
+/* Preserve JavaScript code units, including lone UTF-16 surrogates. */
+JSValue done_qjs_JS_NewString16(JSContext *ctx, const uint16_t *data, size_t length)
+{
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "Invalid string length");
+    if (!length) return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    if (!data) return JS_ThrowTypeError(ctx, "missing UTF-16 string data");
+    BOOL narrow = TRUE;
+    for (size_t i = 0; i < length; i++) {
+        if (data[i] > 0xff) { narrow = FALSE; break; }
+    }
+    if (!narrow) return js_new_string16_len(ctx, data, (int)length);
+    JSString *text = js_alloc_string(ctx, (int)length, 0);
+    if (!text) return JS_EXCEPTION;
+    for (size_t i = 0; i < length; i++) text->u.str8[i] = data[i];
+    text->u.str8[length] = 0;
+    return JS_MKPTR(JS_TAG_STRING, text);
+}
+size_t done_qjs_JS_StringLength(JSValue value)
+{
+    return JS_IsString(value) ? JS_VALUE_GET_STRING(value)->len : 0;
+}
+size_t done_qjs_JS_CopyString16(JSValue value, uint16_t *data, size_t capacity)
+{
+    if (!JS_IsString(value) || !data) return 0;
+    JSString *text = JS_VALUE_GET_STRING(value);
+    size_t length = (size_t)text->len < capacity ? (size_t)text->len : capacity;
+    if (text->is_wide_char) memcpy(data, text->u.str16, length * sizeof(*data));
+    else for (size_t i = 0; i < length; i++) data[i] = text->u.str8[i];
+    return length;
+}
+bool done_qjs_JS_StringIsOneByte(JSValue value)
+{
+    return JS_IsString(value) && !JS_VALUE_GET_STRING(value)->is_wide_char;
 }

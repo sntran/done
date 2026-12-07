@@ -1,0 +1,48 @@
+--- a/src/quickjs/exception.rs
++++ b/src/quickjs/exception.rs
+@@ -87,28 +87,13 @@
+   unsafe { JS_Throw(ctx, error) };
+ }
+ const MODULE_LINK_FRAME_PROP: &std::ffi::CStr = c"__v8qjs_module_link_frame";
+-const JS_CLASS_PROMISE: JSClassID = 52;
+-
+-#[repr(C)]
+-struct QjsListHead {
+-  prev: *mut QjsListHead,
+-  next: *mut QjsListHead,
+-}
+-
+-#[repr(C)]
+-struct QjsPromiseData {
+-  promise_state: c_int,
+-  promise_reactions: [QjsListHead; 2],
+-  is_handled: bool,
+-  promise_result: JSValue,
+-}
+-
+ unsafe extern "C" {
+   #[link_name = "done_qjs_JS_GetCapturedSourceLine"]
+   fn captured_source_line(ctx: *mut JSContext, error: JSValue) -> JSValue;
+   #[link_name = "done_qjs_JS_GetCapturedSourceColumn"]
+   fn captured_source_column(ctx: *mut JSContext, error: JSValue) -> c_int;
+-  fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut c_void;
++  #[link_name = "done_qjs_JS_PromiseHasHandler"]
++  fn promise_has_handler(promise: JSValue) -> bool;
+ }
+ 
+ thread_local! {
+@@ -1461,13 +1446,7 @@
+     return false;
+   }
+ 
+-  let data =
+-    unsafe { JS_GetOpaque(jsval_of(this as *const Promise), JS_CLASS_PROMISE) };
+-  if data.is_null() {
+-    return false;
+-  }
+-
+-  unsafe { (*(data as *const QjsPromiseData)).is_handled }
++  unsafe { promise_has_handler(jsval_of(this as *const Promise)) }
+ }
+ 
+ #[unsafe(no_mangle)]

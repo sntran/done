@@ -108,6 +108,27 @@ annotations for baseline regressions; it does not relax acceptance or timeouts.
 The green rerun establishes current qualification, not a diagnosis of that
 older failure. Neither CI image has replaced the separately identified export.
 
+## Current local development image
+
+The following local image adds Bellard's native `Array.fromAsync`, private
+buffer detach state and transfer marks, lossless UTF-16 bridging, revoked-proxy
+inspection, deleted-parent module lookup, and utility argument/error contracts.
+SHA-256 `50b0a00314c7361ac3f8836abef1d0b92e09189895e6531212233e2a69f74890`
+is 58,280,572 bytes. All **87 public semantic runs**, **ten offline npm checks**,
+**31 Windows runtime cases**, Express checks, source-hidden smoke checks and
+capability checks pass. The baseline remains 56 passes, one failure and one
+skip, with its regression gate passing. This candidate has not replaced the
+separate export.
+
+A separate 94-file utility/URL/decoder comparison records **68 passes, 12
+failures, 11 skips and three timeouts**, with **67 comparable passes**. Decoder
+end-state, legacy host/port errors and proxy inspection now pass their unchanged
+upstream files. The larger decoder file reaches a large Buffer fill and times
+out; it is not counted as passing. The selected zlib trailing-data test also
+passes after native asynchronous collection becomes available. Reports are in
+`build/node-expansion/phase16/`; the fixed 360-file measurement is still in
+progress. These bounded results do not establish complete Node 26 parity.
+
 ## Upstream test baseline
 
 The runner uses the actual Node.js 26.5.1 tests vendored by Deno's pinned

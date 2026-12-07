@@ -458,6 +458,126 @@ static void test_async_iterator_close(JSContext *ctx)
         "async iterator cleanup preserves awaited completion semantics");
 }
 
+static void test_promise_handler_state(JSContext *ctx)
+{
+    JSValue promise = evaluate(ctx, "new Promise(()=>{})");
+    check(!done_qjs_JS_PromiseHasHandler(promise), "pending promise starts without handlers");
+    JSValue child = done_qjs_JS_PromiseThen(ctx, promise, JS_UNDEFINED, JS_UNDEFINED);
+    check(done_qjs_JS_PromiseHasHandler(promise), "native then marks its parent handled");
+    check(!done_qjs_JS_PromiseHasHandler(child), "derived promise has independent handler state");
+    done_qjs_JS_PromiseMarkAsHandled(ctx, child);
+    check(done_qjs_JS_PromiseHasHandler(child), "explicit native mark updates handler state");
+    JSValue ordinary = JS_NewObject(ctx);
+    check(!done_qjs_JS_PromiseHasHandler(ordinary) && !done_qjs_JS_PromiseHasHandler(JS_NULL),
+          "non-promises have no native handlers");
+    JS_FreeValue(ctx, ordinary);
+    JS_FreeValue(ctx, child);
+    JS_FreeValue(ctx, promise);
+}
+
+static void test_private_buffer_slots(JSContext *ctx)
+{
+    JSValue buffer = evaluate(ctx, "globalThis.protectedBuffer = new ArrayBuffer(8)");
+    JSValue key = JS_NewString(ctx, "untransferable");
+    done_qjs_JS_SetArrayBufferDetachKey(ctx, buffer, key);
+    check(done_qjs_JS_ArrayBufferDetachKeyMatches(ctx, buffer, key), "native detach keys match by value");
+    check(!done_qjs_JS_ArrayBufferDetachKeyMatches(ctx, buffer, JS_UNDEFINED), "undefined cannot bypass a native detach key");
+    test_boolean(ctx, "Reflect.ownKeys(protectedBuffer).length===0", "buffer detach keys have no public property");
+    test_boolean(ctx, "(()=>{try{protectedBuffer.transfer();return false}catch(e){return e instanceof TypeError&&protectedBuffer.byteLength===8}})()", "transfer rejects protected buffer without detaching it");
+    test_boolean(ctx, "(()=>{protectedBuffer.__v8x_detach_key_set=false;protectedBuffer.__v8x_detach_key=undefined;try{protectedBuffer.transferToFixedLength();return false}catch(e){return e instanceof TypeError&&protectedBuffer.byteLength===8}})()", "spoofed properties cannot bypass native transfer state");
+    done_qjs_JS_SetArrayBufferDetachKey(ctx, buffer, JS_UNDEFINED);
+    test_boolean(ctx, "(()=>{const copy=protectedBuffer.transfer();return copy.byteLength===8&&protectedBuffer.detached})()", "clearing the key restores normal transfer");
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, buffer);
+    buffer = evaluate(ctx, "globalThis.fixedBuffer = new ArrayBuffer(8)");
+    done_qjs_JS_MarkArrayBufferNonDetachable(buffer);
+    check(!done_qjs_JS_ArrayBufferIsDetachable(buffer), "non-detachable backing stores use native state");
+    test_boolean(ctx, "(()=>{for(const method of ['transfer','transferToFixedLength']){try{fixedBuffer[method]();return false}catch(e){if(!(e instanceof TypeError))return false}}return fixedBuffer.byteLength===8})()", "both transfer methods preserve non-detachable backing stores");
+    JS_FreeValue(ctx, buffer);
+    buffer = JS_NewArrayBufferCopy(ctx, (const uint8_t *)"1234", 4);
+    key = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, key, "buffer", JS_DupValue(ctx, buffer));
+    done_qjs_JS_SetArrayBufferDetachKey(ctx, buffer, key);
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, buffer);
+    JS_RunGC(JS_GetRuntime(ctx));
+    check(!JS_HasException(ctx), "native detach-key cycles survive garbage collection");
+}
+
+static void test_revoked_proxy_slots(JSContext *ctx)
+{
+    JSValue proxy = evaluate(ctx, "(()=>{const pair=Proxy.revocable({},{});pair.revoke();return pair.proxy})()");
+    JSValue target = done_qjs_JS_GetProxyTarget(ctx, proxy);
+    JSValue handler = done_qjs_JS_GetProxyHandler(ctx, proxy);
+    check(JS_IsNull(target) && JS_IsNull(handler), "revoked proxy introspection exposes null slots");
+    JS_FreeValue(ctx, target);
+    JS_FreeValue(ctx, handler);
+    JS_FreeValue(ctx, proxy);
+}
+
+static void test_native_utf16_strings(JSContext *ctx)
+{
+    uint16_t units[] = {0xd800, 0x41, 0xdc00, 0xd83d, 0xdc4d, 0, 0xff, 0x100};
+    uint16_t copy[9] = {0};
+    JSValue text = done_qjs_JS_NewString16(ctx, units, 8);
+    check(!JS_IsException(text) && done_qjs_JS_StringLength(text) == 8,
+          "native UTF-16 construction counts code units");
+    check(done_qjs_JS_CopyString16(text, copy, 8) == 8 && !memcmp(units, copy, sizeof(units)),
+          "native UTF-16 copy preserves lone surrogates, pairs and NUL");
+    check(!done_qjs_JS_StringIsOneByte(text), "wide native UTF-16 strings retain their representation");
+    units[0] = 0;
+    check(done_qjs_JS_CopyString16(text, copy, 1) == 1 && copy[0] == 0xd800,
+          "native UTF-16 constructors copy caller storage");
+    copy[3] = 0xbeef;
+    check(done_qjs_JS_CopyString16(text, copy, 3) == 3 && copy[3] == 0xbeef,
+          "native UTF-16 writes respect capacity");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "nativeUnits", JS_DupValue(ctx, text));
+    test_boolean(ctx, "nativeUnits.length===8&&nativeUnits.charCodeAt(0)===0xd800&&nativeUnits.charCodeAt(2)===0xdc00&&nativeUnits.charCodeAt(5)===0",
+          "JavaScript sees exact host-supplied UTF-16 code units");
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, text);
+    uint16_t latin[] = {0x41, 0xff};
+    text = done_qjs_JS_NewString16(ctx, latin, 2);
+    check(done_qjs_JS_StringIsOneByte(text) && done_qjs_JS_StringLength(text) == 2,
+          "Latin-1 UTF-16 input compacts without UTF-8 conversion");
+    JS_FreeValue(ctx, text);
+    text = done_qjs_JS_NewString16(ctx, NULL, 0);
+    check(JS_IsString(text) && done_qjs_JS_StringLength(text) == 0,
+          "empty UTF-16 strings accept null storage");
+    JS_FreeValue(ctx, text);
+    text = done_qjs_JS_NewString16(ctx, NULL, (size_t)JS_STRING_LEN_MAX + 1);
+    check(JS_IsException(text), "oversized UTF-16 strings fail before reading caller storage");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
+static void test_array_from_async(JSContext *ctx)
+{
+    FILE *file = fopen("tests/node_array_from_async.cjs", "rb");
+    if (!file) {
+        check(0, "load Array.fromAsync fixture");
+        return;
+    }
+    fseek(file, 0, SEEK_END);
+    long length = ftell(file);
+    rewind(file);
+    char *source = length >= 0 && length < 1024 * 1024
+        ? js_malloc(ctx, length + 1) : NULL;
+    if (!source || fread(source, 1, length, file) != (size_t)length) {
+        check(0, "read Array.fromAsync fixture");
+        js_free(ctx, source);
+        fclose(file);
+        return;
+    }
+    fclose(file);
+    source[length] = 0;
+    run(ctx, source);
+    js_free(ctx, source);
+    drain(JS_GetRuntime(ctx));
+    test_boolean(ctx, "globalThis.NODE_ARRAY_FROM_ASYNC_PASS===true",
+        "Array.fromAsync preserves asynchronous collection semantics");
+}
+
 static void test_native_brands(JSContext *ctx)
 {
     struct { const char *expression; const char *brand; } cases[] = {
@@ -510,6 +630,11 @@ int main(void)
     test_native_brands(ctx);
     test_empty_buffer_detachment(ctx);
     test_async_iterator_close(ctx);
+    test_array_from_async(ctx);
+    test_native_utf16_strings(ctx);
+    test_revoked_proxy_slots(ctx);
+    test_private_buffer_slots(ctx);
+    test_promise_handler_state(ctx);
     test_collection_clones(ctx, global);
     test_boolean(ctx,
         "(()=>{const prepare=Error.prepareStackTrace,limit=Error.stackTraceLimit;try{"

@@ -23,6 +23,7 @@ def main():
     adapter = ROOT / 'c_src/official_quickjs'
     inputs = [*sorted(adapter.glob('*.c')), *sorted(adapter.glob('*.h')),
               adapter / 'prepare.py', ROOT / 'tests/node_async_iterator_close.cjs',
+              ROOT / 'tests/node_array_from_async.cjs',
               *sorted(p for p in (ROOT / 'patches/official-quickjs').glob('*.patch')
                                              if not p.name.startswith('v8x-'))]
     hashes = {str(p.relative_to(ROOT)): sha256(p) for p in inputs}

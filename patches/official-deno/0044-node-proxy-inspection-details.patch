@@ -1,0 +1,130 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -621,33 +621,50 @@
+     v8::Local<'s, v8::Value>,
+     v8::Local<'s, v8::Value>,
+   )> = None;
++  let node_inspect = ctx.ctx_inspect_fn.is_some();
++  let mut proxies = 0;
+   if let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(value) {
+     let target = proxy.get_target(scope);
+     let handler = proxy.get_handler(scope);
+-    // A revoked proxy has null target/handler. Proceeding would feed `null`
+-    // into `format_raw` (which expects an object) and abort the process; the
+-    // old JS threw a catchable TypeError instead.
+     if target.is_null() || handler.is_null() {
+-      return Err(type_err(
+-        scope,
+-        "Cannot inspect a proxy that has been revoked",
+-      ));
++      if node_inspect {
++        return ctx.stylize(scope, "<Revoked Proxy>", "special");
++      }
++      return Err(type_err(scope, "Cannot inspect a proxy that has been revoked"));
++    }
++    if node_inspect && ctx.show_proxy {
++      if ctx.depth.is_some_and(|depth| recurse_times > depth) {
++        return ctx.stylize(scope, "Proxy [Array]", "special");
++      }
++      let next_depth = recurse_times + 1.0;
++      ctx.indentation_lvl += 2;
++      let output = vec![
++        format_value(scope, intr, ctx, target, next_depth, false)?,
++        format_value(scope, intr, ctx, handler, next_depth, false)?,
++      ];
++      ctx.indentation_lvl -= 2;
++      return reduce_to_single_string(scope, ctx, output, "",
++        &("Proxy [".to_string(), "]".to_string()), K_ARRAY_EXTRAS_TYPE,
++        next_depth, None);
+     }
+     if !ctx.show_proxy {
+-      // Inspect the underlying target directly. Unwrap nested proxies fully so
+-      // downstream type checks (array/typed-array/map/...) see through a proxy
+-      // chain, matching the old console's `ArrayIsArray`/prototype probes which
+-      // pierce proxies (`new Proxy(new Proxy([1, 2], {}), {})` -> `[ 1, 2 ]`).
+       value = target;
++      if node_inspect { proxies += 1; }
+       while let Ok(inner) = v8::Local::<v8::Proxy>::try_from(value) {
+         let inner_target = inner.get_target(scope);
+         if inner_target.is_null() || inner.get_handler(scope).is_null() {
+-          return Err(type_err(
+-            scope,
+-            "Cannot inspect a proxy that has been revoked",
+-          ));
++          if node_inspect {
++            let mut formatted = ctx.stylize(scope, "<Revoked Proxy>", "special")?;
++            for _ in 0..proxies {
++              formatted = format!("{}{}{}", ctx.stylize(scope, "Proxy(", "special")?,
++                formatted, ctx.stylize(scope, ")", "special")?);
++            }
++            return Ok(formatted);
++          }
++          return Err(type_err(scope, "Cannot inspect a proxy that has been revoked"));
+         }
+         value = inner_target;
++        if node_inspect { proxies += 1; }
+       }
+     } else {
+       proxy_details = Some((target, handler));
+@@ -687,15 +704,14 @@
+     return ctx.stylize(scope, &format!("[Circular *{index}]"), "special");
+   }
+ 
+-  format_raw(
+-    scope,
+-    intr,
+-    ctx,
+-    value,
+-    recurse_times,
+-    typed_array,
+-    proxy_details,
+-  )
++  let mut formatted = format_raw(
++    scope, intr, ctx, value, recurse_times, typed_array, proxy_details,
++  )?;
++  for _ in 0..proxies {
++    formatted = format!("{}{}{}", ctx.stylize(scope, "Proxy(", "special")?,
++      formatted, ctx.stylize(scope, ")", "special")?);
++  }
++  Ok(formatted)
+ }
+ 
+ /// Returns `Ok(Some(string))` when a custom-inspect hook produced output.
+@@ -800,7 +816,7 @@
+     Some(d) => v8::Number::new(scope, d - recurse_times).into(),
+   };
+   let object_prototype = intr.object_prototype(scope);
+-  let is_cross_context =
++  let is_cross_context = context.is_proxy() ||
+     !is_prototype_of(scope, object_prototype.into(), context);
+   let user_options = get_user_options(scope, intr, ctx, is_cross_context)?;
+   let ctx_inspect: v8::Local<v8::Value> = match ctx.ctx_inspect_fn {
+--- a/ext/node/polyfills/internal_binding/util.ts
++++ b/ext/node/polyfills/internal_binding/util.ts
+@@ -115,10 +115,18 @@
+   "nodejs.worker_threads.untransferable",
+ );
+ 
++// Node's binding uses undefined for non-proxies and can return only the
++// target. The engine operation reads internal slots without invoking traps.
++function getProxyDetails(value: unknown, fullProxy = true) {
++  const details = core.getProxyDetails(value);
++  return details === null ? undefined : fullProxy === false ? details[0] : details;
++}
++
+ const _defaultExport = {
+   guessHandleType,
+   isArrayIndex,
+   getOwnNonIndexProperties,
++  getProxyDetails,
+   arrayBufferViewHasBuffer,
+   parseEnv,
+   untransferableSymbol,
+@@ -128,6 +136,7 @@
+   guessHandleType,
+   isArrayIndex,
+   getOwnNonIndexProperties,
++  getProxyDetails,
+   arrayBufferViewHasBuffer,
+   ALL_PROPERTIES,
+   ONLY_WRITABLE,

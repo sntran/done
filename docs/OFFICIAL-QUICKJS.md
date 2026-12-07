@@ -55,6 +55,27 @@ code. The [shared regression fixture](../tests/node_async_iterator_close.cjs)
 runs under pinned Node and the native engine adapter, with the runtime feature
 matrix checking both dOne entry points.
 
+The [native Array.fromAsync backport](../patches/official-quickjs/0007-array-from-async.patch)
+uses Bellard's official implementation from commit
+[`ec87e1a59fc3fdb153230363c6ca9323866a589b`](https://github.com/bellard/quickjs/commit/ec87e1a59fc3fdb153230363c6ca9323866a589b).
+Its state machine awaits input and mapper results sequentially, closes iterators
+on mapper failure, and traces suspended values through garbage collection.
+Bytecode version 8 invalidates older atom/class tables. The promise bridge now
+queries native handler state instead of assuming a fixed promise class number.
+The current native engine and adapter pass all 186 selected Test262 variants
+for this API, with no skips; this is separate from full-runtime qualification.
+
+Native buffer slots hold detach keys and non-detachable backing-store flags.
+Keys are traced and released by QuickJS's collector. The facade and JavaScript
+transfer methods read the same state, so public property changes cannot make
+pooled Buffers or WebAssembly memory transferable. Node's explicit transfer marks
+use private weak identity and apply to frozen objects without adding symbols.
+
+The string bridge copies native Latin-1 or UTF-16 code units directly for
+construction, length, views and concatenation. This preserves lone surrogates,
+including StringDecoder output split across UTF-16 chunks. Converting through
+Rust's lossy UTF-8 strings previously changed both contents and lengths.
+
 The [graph serializer](../patches/official-quickjs/v8x-0004-structured-collection-graphs.patch)
 preserves Map/Set cycles, object-key identity, shared backing buffers and aliases
 across containers. It snapshots native collection entries and reads enumerable
@@ -123,10 +144,12 @@ make native verify-native verify-native-relocated
 make capabilities-native
 ```
 
-The adapter has 46 behavioral checks, including explicit module linking before
-evaluation, nested source-line adjustments across LEB widths, promise jobs, weak
-references, error stacks, BigInt, destructured exports, contextual class fields
-and six cyclic/re-export graphs. AddressSanitizer with leak detection passes.
+The adapter has 123 behavioral checks, including explicit module linking before
+evaluation, nested source-line adjustments across LEB widths, promise jobs and
+handler state, weak references, error stacks, BigInt, destructured exports,
+contextual class fields, cyclic/re-export graphs, revoked proxies, native detach
+keys, exact UTF-16 units and asynchronous collection. AddressSanitizer with leak
+detection passes for the current adapter and official engine patches.
 Separate Rust facade tests cover repeated bootstrap, compiled and synthetic
 module teardown, template data, nested isolates, sibling contexts, repeated
 cleanup and native payloads holding traced JS references. The tracked facade

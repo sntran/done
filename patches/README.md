@@ -18,11 +18,28 @@ and preserve compiler operation bindings after bootstrap removes them from the
 mutable core operation table. See
 [backend details](../docs/OFFICIAL-QUICKJS.md).
 
-Node numeric formatting and RegExp highlighting are adapted from the pinned
-Node.js 26.5.1 runtime's `internal/util/inspect`. The Node.js contributors'
+Node formatting and proxy inspection are adapted from the pinned Node.js 26.5.1
+runtime's `internal/util/inspect`; relative module lookup follows its CommonJS
+loader. The Node.js contributors'
 [MIT license](Node.js-LICENSE.txt) accompanies those portions. The acceptance
 tests compare the resulting public APIs with that same checksum-pinned Node
 release.
+
+## Bellard Array.fromAsync backport
+
+[The native Array.fromAsync patch](official-quickjs/0007-array-from-async.patch)
+backports Bellard commit
+[`ec87e1a59fc3fdb153230363c6ca9323866a589b`](https://github.com/bellard/quickjs/commit/ec87e1a59fc3fdb153230363c6ca9323866a589b)
+to the pinned official 2026-06-04 engine. The upstream commit patch has SHA-256
+`61052c07049385ce50d769597b4cffac203897e48140259c04e38fdffccfc83b`.
+The state machine, promise reactions and garbage-collector ownership remain
+upstream code; surrounding class registrations are adapted to the older source.
+The bytecode version increases to invalidate caches with older atom/class IDs.
+
+[The promise-handler bridge](official-quickjs/v8x-0012-native-promise-handler-state.patch)
+queries actual engine state through the C adapter. It removes a hardcoded class
+number and a Rust copy of QuickJS's private promise layout, both of which would
+be invalidated by adding a native engine class.
 
 ## Retain QuickJS import edges
 
@@ -92,3 +109,19 @@ Cosmocc still requires a symbol table. This symbol contributes no executable
 code and cannot satisfy a missing crypto function. Both selected libraries
 receive 24 known-vector/authentication checks in addition to the entropy
 probes. See [size and profile details](../docs/SIZE.md).
+
+## Private buffer state and lossless strings
+
+[The native buffer patch](official-quickjs/0008-private-array-buffer-detach-state.patch)
+and [facade bridge](official-quickjs/v8x-0013-native-array-buffer-detach-state.patch)
+store detach keys and non-detachable state in QuickJS's actual ArrayBuffer data.
+The collector traces keys and releases them with their buffer. Public properties
+cannot bypass pooled Buffer or WebAssembly memory transfer restrictions.
+[Private Node marks](official-deno/0046-private-untransferable-object-marks.patch)
+use weak object identity, including frozen objects, and reject marked transfer
+lists after iterable conversion but before sending or detaching anything.
+
+[The UTF-16 facade patch](official-quickjs/v8x-0014-preserve-native-utf16-code-units.patch)
+uses native QuickJS code-unit copies for string construction, length, views and
+concatenation. It preserves lone surrogates instead of replacing them during a
+UTF-8 round trip, including Node StringDecoder's split UTF-16 output.

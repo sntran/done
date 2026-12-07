@@ -1,0 +1,272 @@
+--- a/ext/node/polyfills/internal_binding/util.ts
++++ b/ext/node/polyfills/internal_binding/util.ts
+@@ -28,14 +28,18 @@
+ (function () {
+ const { core, primordials } = __bootstrap;
+ const {
++  op_mark_as_untransferable,
+   op_node_get_own_non_index_properties,
+   op_node_guess_handle_type,
+   op_node_parse_env,
+   op_node_view_has_buffer,
+ } = core.ops;
+ const {
++  TypeError,
+   StringPrototypeCharCodeAt,
+-  SymbolFor,
++  SafeWeakSet,
++  WeakSetPrototypeAdd,
++  WeakSetPrototypeHas,
+ } = primordials;
+ 
+ const handleTypes = ["TCP", "TTY", "UDP", "FILE", "PIPE", "UNKNOWN"];
+@@ -111,9 +115,23 @@
+   env: string,
+ ) => Record<string, string>;
+ 
+-const untransferableSymbol = SymbolFor(
+-  "nodejs.worker_threads.untransferable",
+-);
++// Private object identity state: marking also works on frozen objects and
++// must not expose a property, invoke proxy traps, or inherit through prototypes.
++const untransferableObjects = new SafeWeakSet();
++function markUntransferable(value: unknown) {
++  if (value === null ||
++      (typeof value !== "object" && typeof value !== "function")) return;
++  if (core.isProxy(value)) {
++    throw new TypeError("Cannot pass private property name to proxy trap");
++  }
++  if (core.isArrayBuffer(value)) op_mark_as_untransferable(value);
++  WeakSetPrototypeAdd(untransferableObjects, value);
++}
++function isUntransferable(value: unknown): boolean {
++  return value !== null &&
++    (typeof value === "object" || typeof value === "function") &&
++    WeakSetPrototypeHas(untransferableObjects, value);
++}
+ 
+ // Node's binding uses undefined for non-proxies and can return only the
+ // target. The engine operation reads internal slots without invoking traps.
+@@ -129,7 +147,8 @@
+   getProxyDetails,
+   arrayBufferViewHasBuffer,
+   parseEnv,
+-  untransferableSymbol,
++  markUntransferable,
++  isUntransferable,
+ };
+ 
+ return {
+@@ -146,7 +165,8 @@
+   SKIP_STRINGS,
+   SKIP_SYMBOLS,
+   parseEnv,
+-  untransferableSymbol,
++  markUntransferable,
++  isUntransferable,
+   default: _defaultExport,
+ };
+ })();
+--- a/ext/node/polyfills/internal/buffer.mjs
++++ b/ext/node/polyfills/internal/buffer.mjs
+@@ -88,7 +88,6 @@
+   op_base64url_encode_from_buffer,
+   op_is_ascii,
+   op_is_utf8,
+-  op_mark_as_untransferable,
+   op_node_buffer_compare,
+   op_node_buffer_compare_offset,
+   op_node_call_is_from_dependency,
+@@ -143,7 +142,7 @@
+ const { Blob, blobFromObjectUrl, File } = core.loadExtScript(
+   "ext:deno_web/09_file.js",
+ );
+-const { untransferableSymbol } = core.loadExtScript(
++const { markUntransferable } = core.loadExtScript(
+   "ext:deno_node/internal_binding/util.ts",
+ );
+ 
+@@ -292,8 +291,7 @@
+   poolSize = Buffer.poolSize;
+   allocBuffer = new Uint8Array(poolSize);
+   allocPool = TypedArrayPrototypeGetBuffer(allocBuffer);
+-  allocPool[untransferableSymbol] = true;
+-  op_mark_as_untransferable(allocPool);
++  markUntransferable(allocPool);
+   poolOffset = 0;
+ }
+ createPool();
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -12,7 +12,6 @@
+   op_host_recv_message,
+   op_host_recv_message_sync,
+   op_host_terminate_worker,
+-  op_mark_as_untransferable,
+   op_message_port_post_message_raw,
+   op_message_port_recv_message,
+   op_message_port_recv_message_sync,
+@@ -38,6 +37,7 @@
+   serializeJsMessageData,
+   serializeMessageData,
+   setMessagePortId,
++  setUntransferableChecker,
+   unrefParentPort,
+ } = core.loadExtScript("ext:deno_web/13_message_port.js");
+ const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
+@@ -72,9 +72,10 @@
+   BroadcastChannel: WebBroadcastChannel,
+   refBroadcastChannel,
+ } = core.loadExtScript("ext:deno_web/01_broadcast_channel.js");
+-const { untransferableSymbol } = core.loadExtScript(
++const { markUntransferable, isUntransferable } = core.loadExtScript(
+   "ext:deno_node/internal_binding/util.ts",
+ );
++setUntransferableChecker(isUntransferable);
+ const lazyProcess = core.createLazyLoader("node:process");
+ const lazyUrl = core.createLazyLoader("node:url");
+ const lazyModule = core.createLazyLoader("node:module");
+@@ -1701,38 +1702,11 @@
+ }
+ 
+ function markAsUntransferable(obj: object) {
+-  // Primitives are silently ignored to match Node.
+-  if (obj === null) return;
+-  const t = typeof obj;
+-  if (t !== "object" && t !== "function") return;
+-
+-  if (core.isArrayBuffer(obj)) {
+-    // Sets V8's detach key so postMessage(..., [ab]) throws DataCloneError
+-    // without detaching the buffer.
+-    op_mark_as_untransferable(obj as ArrayBuffer);
+-  }
+-
+-  // For non-ArrayBuffer transferables (e.g. MessagePort) Node uses a
+-  // symbol marker that postMessage checks before adding to the transfer
+-  // list; we also set it on ArrayBuffer so `isMarkedAsUntransferable`
+-  // returns true without needing to poke at V8's detach key from JS.
+-  ObjectDefineProperty(obj, untransferableSymbol, {
+-    __proto__: null,
+-    value: true,
+-    enumerable: false,
+-    writable: false,
+-    configurable: false,
+-  });
++  markUntransferable(obj);
+ }
+ 
+ function isMarkedAsUntransferable(obj: unknown): boolean {
+-  if (obj === null) return false;
+-  const t = typeof obj;
+-  if (t !== "object" && t !== "function") return false;
+-  // Check own property -- Node's spec is explicit that the mark is *not*
+-  // inherited through the prototype chain.
+-  return ObjectHasOwn(obj as object, untransferableSymbol) &&
+-    (obj as Record<symbol, unknown>)[untransferableSymbol] === true;
++  return isUntransferable(obj);
+ }
+ 
+ function markAsUncloneable(obj: unknown) {
+@@ -2139,9 +2113,8 @@
+     // Node-style validation + untransferable check on the second argument.
+     // The Web spec normalizes via WebIDL dictionary conversion (different
+     // error wording), so do the validation up-front and pass a normalized
+-    // value through. For iterables we materialize into an array so the
+-    // untransferable check below doesn't consume the iterator before the
+-    // serializer sees it.
++    // value through. The Web serializer consumes iterables once before
++    // checking private untransferable marks.
+     const normalized = transferOrOptions;
+     if (arguments.length >= 2 && transferOrOptions !== undefined) {
+       if (transferOrOptions === null) {
+@@ -2157,27 +2130,7 @@
+         (e as any).code = "ERR_INVALID_ARG_TYPE";
+         throw e;
+       } else if (transferOrOptions[SymbolIterator] !== undefined) {
+-        // Only check untransferable markers when we can do so without
+-        // consuming the iterator -- a user-provided iterator can only
+-        // be drained once and we have to leave that drain to the
+-        // underlying web `postMessage`. Arrays are random-access so
+-        // we can inspect them without consuming.
+-        if (ArrayIsArray(transferOrOptions)) {
+-          for (let i = 0; i < transferOrOptions.length; i++) {
+-            const item = transferOrOptions[i];
+-            if (
+-              item !== null && typeof item === "object" &&
+-              item[untransferableSymbol] === true
+-            ) {
+-              throw new DOMException(
+-                "Value not transferable",
+-                "DataCloneError",
+-              );
+-            }
+-          }
+-        }
+-        // For non-array iterables, pass through unchanged so the
+-        // serializer below sees the original iterator.
++        // The Web serializer validates the materialized transfer list.
+       } else {
+         // Treat as a StructuredSerializeOptions dict. Only `transfer` is
+         // recognized; if present, validate that it's iterable.
+@@ -2197,26 +2150,7 @@
+             (e as any).code = "ERR_INVALID_ARG_TYPE";
+             throw e;
+           }
+-          // Inspect arrays for untransferable markers. For non-array
+-          // iterables we have to leave the drain to the serializer
+-          // below -- consuming the iterator here would either lose
+-          // values or, for an infinite generator (the
+-          // terminate-transfer-list test), short-circuit Node's
+-          // expected hang.
+-          if (ArrayIsArray(t)) {
+-            for (let i = 0; i < t.length; i++) {
+-              const item = t[i];
+-              if (
+-                item !== null && typeof item === "object" &&
+-                item[untransferableSymbol] === true
+-              ) {
+-                throw new DOMException(
+-                  "Value not transferable",
+-                  "DataCloneError",
+-                );
+-              }
+-            }
+-          }
++
+         }
+       }
+     }
+--- a/ext/web/13_message_port.js
++++ b/ext/web/13_message_port.js
+@@ -913,6 +913,13 @@
+     : core.deserialize(buffer);
+ }
+ 
++// Node registers its private identity check without introducing a Web -> Node
++// module dependency. The transfer list has already been materialized here.
++let isUntransferable;
++function setUntransferableChecker(checker) {
++  isUntransferable = checker;
++}
++
+ function serializeJsMessageData(data, transferables) {
+   const { isDetachedBuffer } = core.loadExtScript("ext:deno_web/06_streams.js");
+ 
+@@ -937,6 +944,9 @@
+   const transferredArrayBuffers = [];
+   for (let i = 0, j = 0; i < transferables.length; i++) {
+     const t = transferables[i];
++    if (isUntransferable?.(t)) {
++      throw new DOMException("Value not transferable", "DataCloneError");
++    }
+     if (isArrayBuffer(t)) {
+       if (
+         ArrayBufferPrototypeGetByteLength(t) === 0 &&
+@@ -1197,6 +1207,7 @@
+   serializeJsMessageData,
+   serializeMessageData,
+   setMessagePortId,
++  setUntransferableChecker,
+   structuredClone,
+   unrefParentPort,
+ };

@@ -1,0 +1,156 @@
+--- a/src/quickjs/string.rs
++++ b/src/quickjs/string.rs
+@@ -2,10 +2,9 @@
+ //!
+ //! Construction, inspection, writing, external strings, and PrimitiveArray.
+ //!
+-//! QuickJS-ng stores strings internally as either Latin-1 or UTF-16, but its C
+-//! ABI hands them out as UTF-8 (`JS_ToCStringLen`). For the v8 surface — which
+-//! is fundamentally UTF-16 (offsets/lengths in code units) — we transcode the
+-//! UTF-8 bytes to UTF-16 once per call and operate on that. Refcount rules: any
++//! Official QuickJS stores strings as Latin-1 or UTF-16. Native code-unit
++//! copies preserve unpaired surrogates throughout the V8 string ABI; UTF-8
++//! transcoding would replace those values and change lengths and contents. Refcount rules: any
+ //! `JSValue` a QuickJS function RETURNS is owned (+1) and goes through
+ //! `intern`/`JS_FreeValue`; borrowed values we want to keep go through
+ //! `intern_dup`.
+@@ -26,6 +25,17 @@
+ use std::os::raw::{c_char, c_int};
+ use std::ptr;
+ use std::sync::OnceLock;
++
++unsafe extern "C" {
++  #[link_name = "done_qjs_JS_NewString16"]
++  fn new_string16(ctx: *mut JSContext, data: *const u16, length: usize) -> JSValue;
++  #[link_name = "done_qjs_JS_StringLength"]
++  fn native_string_length(value: JSValue) -> usize;
++  #[link_name = "done_qjs_JS_CopyString16"]
++  fn copy_string16(value: JSValue, data: *mut u16, capacity: usize) -> usize;
++  #[link_name = "done_qjs_JS_StringIsOneByte"]
++  fn native_string_is_one_byte(value: JSValue) -> bool;
++}
+ 
+ const K_NULL_TERMINATE: int =
+   crate::binding::v8_String_WriteFlags_kNullTerminate as int;
+@@ -176,18 +186,13 @@
+   if ctx.is_null() || this.is_null() {
+     return Vec::new();
+   }
+-  let v = jsval_of(this);
+-  let mut len: usize = 0;
+-  let cstr = unsafe { JS_ToCStringLen(ctx, &mut len, v) };
+-  if cstr.is_null() {
+-    return Vec::new();
+-  }
+-  let bytes = unsafe { std::slice::from_raw_parts(cstr as *const u8, len) };
+-  let out: Vec<u16> = std::string::String::from_utf8_lossy(bytes)
+-    .encode_utf16()
+-    .collect();
+-  unsafe { JS_FreeCString(ctx, cstr) };
+-  out
++  let value = jsval_of(this);
++  let length = unsafe { native_string_length(value) };
++  let mut units = vec![0u16; length];
++  let copied = unsafe { copy_string16(value, units.as_mut_ptr(), units.len()) };
++  units.truncate(copied);
++  units
++
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -221,14 +226,8 @@
+     return ptr::null();
+   }
+ 
+-  let utf8: std::string::String = if data.is_null() || len == 0 {
+-    std::string::String::new()
+-  } else {
+-    let units = unsafe { std::slice::from_raw_parts(data, len) };
+-    std::string::String::from_utf16_lossy(units)
+-  };
+-  let v =
+-    unsafe { JS_NewStringLen(ctx, utf8.as_ptr() as *const c_char, utf8.len()) };
++  let length = if data.is_null() { 0 } else { len };
++  let v = unsafe { new_string16(ctx, data, length) };
+   if v.tag == JS_TAG_EXCEPTION {
+     return ptr::null();
+   }
+@@ -237,8 +236,9 @@
+ }
+ 
+ #[unsafe(no_mangle)]
+-pub extern "C" fn v8__String__IsOneByte(_this: *const V8String) -> bool {
+-  v8__String__ContainsOnlyOneByte(_this)
++pub extern "C" fn v8__String__IsOneByte(this: *const V8String) -> bool {
++  !this.is_null() && unsafe { native_string_is_one_byte(jsval_of(this)) }
++
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -342,10 +342,7 @@
+     }
+     return ptr::null();
+   }
+-  let units = unsafe { std::slice::from_raw_parts(buffer, length) };
+-  let utf8 = std::string::String::from_utf16_lossy(units);
+-  let v =
+-    unsafe { JS_NewStringLen(ctx, utf8.as_ptr() as *const c_char, utf8.len()) };
++  let v = unsafe { new_string16(ctx, buffer, length) };
+   unsafe { free(buffer, length) };
+   if v.tag == JS_TAG_EXCEPTION {
+     return ptr::null();
+@@ -721,18 +718,8 @@
+   if ctx.is_null() || this.is_null() {
+     return 0;
+   }
+-  let v = jsval_of(this);
+-  let mut len: usize = 0;
+-  let cstr = unsafe { JS_ToCStringLen(ctx, &mut len, v) };
+-  if cstr.is_null() {
+-    return 0;
+-  }
+-  let bytes = unsafe { std::slice::from_raw_parts(cstr as *const u8, len) };
+-  let count = std::string::String::from_utf8_lossy(bytes)
+-    .encode_utf16()
+-    .count();
+-  unsafe { JS_FreeCString(ctx, cstr) };
+-  count as c_int
++  unsafe { native_string_length(jsval_of(this)) as c_int }
++
+ }
+ 
+ #[repr(C)]
+@@ -749,22 +736,7 @@
+   string: *const V8String,
+ ) {
+   let ctx = ctx_for(isolate);
+-  let units: Vec<u16> = if ctx.is_null() || string.is_null() {
+-    Vec::new()
+-  } else {
+-    let v = jsval_of(string);
+-    let mut len: usize = 0;
+-    let cstr = unsafe { JS_ToCStringLen(ctx, &mut len, v) };
+-    if cstr.is_null() {
+-      Vec::new()
+-    } else {
+-      let bytes = unsafe { std::slice::from_raw_parts(cstr as *const u8, len) };
+-      let s = std::string::String::from_utf8_lossy(bytes);
+-      let out: Vec<u16> = s.encode_utf16().collect();
+-      unsafe { JS_FreeCString(ctx, cstr) };
+-      out
+-    }
+-  };
++  let units = handle_to_utf16(ctx, string);
+   let is_one_byte = units.iter().all(|&u| u <= 0xFF);
+   let len = units.len();
+   let data = if is_one_byte {
+@@ -862,8 +834,7 @@
+   }
+   let mut units = handle_to_utf16(ctx, left);
+   units.extend(handle_to_utf16(ctx, right));
+-  let s = std::string::String::from_utf16_lossy(&units);
+-  let v = unsafe { JS_NewStringLen(ctx, s.as_ptr() as *const c_char, s.len()) };
++  let v = unsafe { new_string16(ctx, units.as_ptr(), units.len()) };
+   if v.tag == JS_TAG_EXCEPTION {
+     return ptr::null();
+   }

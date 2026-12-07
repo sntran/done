@@ -1,0 +1,141 @@
+--- a/src/quickjs/arraybuffer.rs
++++ b/src/quickjs/arraybuffer.rs
+@@ -16,7 +16,7 @@
+ use std::collections::{HashMap, HashSet};
+ use std::ffi::c_void;
+ use std::ptr;
+-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::{Mutex, OnceLock};
+ 
+ // BackingStore references may be dropped by blocking I/O/crypto threads.
+@@ -517,31 +517,20 @@
+   }
+ }
+ 
+-fn detach_key_matches(
+-  ctx: *mut JSContext,
+-  buf: JSValue,
+-  key: *const Value,
+-) -> bool {
+-  let has_key =
+-    unsafe { JS_GetPropertyStr(ctx, buf, c"__v8x_detach_key_set".as_ptr()) };
+-  let must_match = unsafe { JS_ToBool(ctx, has_key) } != 0;
+-  unsafe { JS_FreeValue(ctx, has_key) };
+-  if !must_match {
+-    return true;
+-  }
+-  if key.is_null() {
+-    return false;
+-  }
+-
+-  let expected =
+-    unsafe { JS_GetPropertyStr(ctx, buf, c"__v8x_detach_key".as_ptr()) };
+-  if expected.tag == JS_TAG_EXCEPTION {
+-    unsafe { JS_FreeValue(ctx, expected) };
+-    return false;
+-  }
+-  let ok = unsafe { JS_IsStrictEqual(ctx, expected, jsval_of(key)) };
+-  unsafe { JS_FreeValue(ctx, expected) };
+-  ok
++unsafe extern "C" {
++  #[link_name = "done_qjs_JS_SetArrayBufferDetachKey"]
++  fn set_native_detach_key(ctx: *mut JSContext, buffer: JSValue, key: JSValue);
++  #[link_name = "done_qjs_JS_ArrayBufferDetachKeyMatches"]
++  fn native_detach_key_matches(ctx: *mut JSContext, buffer: JSValue, key: JSValue) -> bool;
++  #[link_name = "done_qjs_JS_MarkArrayBufferNonDetachable"]
++  fn mark_native_nondetachable(buffer: JSValue);
++  #[link_name = "done_qjs_JS_ArrayBufferIsDetachable"]
++  fn native_is_detachable(buffer: JSValue) -> bool;
++}
++
++fn detach_key_matches(ctx: *mut JSContext, buf: JSValue, key: *const Value) -> bool {
++  let key = if key.is_null() { jsv_undefined() } else { jsval_of(key) };
++  unsafe { native_detach_key_matches(ctx, buf, key) }
+ }
+ 
+ unsafe extern "C" fn malloc_free_func(
+@@ -870,49 +859,15 @@
+   data as *mut c_void
+ }
+ 
+-// Some ArrayBuffers must report `IsDetachable() == false` — notably the backing
+-// store of a `WebAssembly.Memory`, which V8 keeps non-detachable so deno's
+-// `to_v8_slice_detachable` rejects ops that would steal its bytes. QuickJS has no
+-// per-buffer "detachable" flag, so we tag such buffers with a hidden (non-enum,
+-// non-writable, non-configurable) own property and look it up here. The
+-// `HAS_NONDETACHABLE` gate keeps the common all-detachable path (every plain
+-// `ArrayBuffer` deno hands us) a single atomic load with no property lookup.
+-pub(crate) static HAS_NONDETACHABLE: AtomicBool = AtomicBool::new(false);
+-
+-/// Mark `buf` (a JSValue holding an ArrayBuffer) as non-detachable.
+-pub(crate) fn mark_buffer_nondetachable(ctx: *mut JSContext, buf: JSValue) {
+-  unsafe {
+-    JS_DefinePropertyValueStr(
+-      ctx,
+-      buf,
+-      c"__v8x_nondetach".as_ptr(),
+-      jsv_bool(true),
+-      0,
+-    );
+-  }
+-  HAS_NONDETACHABLE.store(true, Ordering::Relaxed);
+-}
+-
+-#[unsafe(no_mangle)]
+-pub extern "C" fn v8__ArrayBuffer__IsDetachable(
+-  this: *const ArrayBuffer,
+-) -> bool {
+-  if this.is_null() {
+-    return false;
+-  }
+-  if !HAS_NONDETACHABLE.load(Ordering::Relaxed) {
+-    return true;
+-  }
+-  let ctx = current_ctx();
+-  if ctx.is_null() {
+-    return true;
+-  }
+-  let prop = unsafe {
+-    JS_GetPropertyStr(ctx, jsval_of(this), c"__v8x_nondetach".as_ptr())
+-  };
+-  let nondetach = unsafe { JS_ToBool(ctx, prop) } != 0;
+-  unsafe { JS_FreeValue(ctx, prop) };
+-  !nondetach
++// WebAssembly memory backing stores must remain attached. Store the flag
++// in the same engine slots checked by ArrayBuffer.prototype.transfer.
++pub(crate) fn mark_buffer_nondetachable(_ctx: *mut JSContext, buf: JSValue) {
++  unsafe { mark_native_nondetachable(buf) };
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn v8__ArrayBuffer__IsDetachable(this: *const ArrayBuffer) -> bool {
++  !this.is_null() && unsafe { native_is_detachable(jsval_of(this)) }
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -1533,22 +1488,8 @@
+   if ctx.is_null() || this.is_null() || key.is_null() {
+     return;
+   }
+-  unsafe {
+-    JS_DefinePropertyValueStr(
+-      ctx,
+-      jsval_of(this),
+-      c"__v8x_detach_key".as_ptr(),
+-      JS_DupValue(ctx, jsval_of(key)),
+-      JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE,
+-    );
+-    JS_DefinePropertyValueStr(
+-      ctx,
+-      jsval_of(this),
+-      c"__v8x_detach_key_set".as_ptr(),
+-      JS_NewBool(ctx, 1),
+-      JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE,
+-    );
+-  }
++  unsafe { set_native_detach_key(ctx, jsval_of(this), jsval_of(key)) };
++
+ }
+ 
+ #[unsafe(no_mangle)]

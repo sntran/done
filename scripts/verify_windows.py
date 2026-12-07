@@ -127,6 +127,11 @@ def runtime_cases(version):
         ('node_decipher_final.cjs', 'NODE_DECIPHER_FINAL_PASS'),
         ('node_message_pause.cjs', 'NODE_MESSAGE_PAUSE_PASS'),
         ('node_worker_tla.cjs', 'NODE_WORKER_TLA_PASS'),
+        ('node_array_from_async.cjs', 'NODE_ARRAY_FROM_ASYNC_PASS'),
+        ('node_proxy_inspection.cjs', 'NODE_PROXY_INSPECTION_PASS'),
+        ('node_buffer_detach.cjs', 'NODE_BUFFER_DETACH_PASS'),
+        ('node_string_decoder.cjs', 'NODE_STRING_DECODER_PASS'),
+        ('node_util_callsites.cjs', 'NODE_UTIL_CALLSITES_PASS'),
     ]:
         source = (ROOT / 'tests' / filename).read_text()
         cases.append((Path(filename).stem, ['node', '-e', source], marker + '\n'))

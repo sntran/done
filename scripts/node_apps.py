@@ -71,6 +71,7 @@ def exercise(command, work, environment, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate', action='store_true', help='qualify the local candidate before replacing the export')
+    parser.add_argument('--output', type=Path, help='save a separate application qualification record')
     options = parser.parse_args()
     config = json.loads((ROOT / 'tests/node_compat.json').read_text())
     artifact, manifest, loader = runtime_identity(options.candidate)
@@ -107,7 +108,9 @@ def main():
                                and all(sha256(app / name) == digest for name, digest in report['fixture_hashes'].items()))
         report['passed'] = (report['unchanged'] and len(report['runs']) == 2
                             and all(row['passed'] for row in report['runs']))
-    output = root / ('candidate-results.json' if options.candidate else 'results.json')
+    output = options.output or root / ('candidate-results.json' if options.candidate else 'results.json')
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
     return 0 if report['passed'] else 1

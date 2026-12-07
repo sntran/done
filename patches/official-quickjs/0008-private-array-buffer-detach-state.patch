@@ -1,0 +1,64 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -787,6 +787,8 @@
+     int max_byte_length; /* -1 if not resizable; >= byte_length otherwise */
+     uint8_t detached;
+     uint8_t shared; /* if shared, the array buffer cannot be detached */
++    uint8_t done_nondetachable;
++    JSValue done_detach_key;
+     uint8_t *data; /* NULL if detached */
+     struct list_head array_list;
+     void *opaque;
+@@ -1229,6 +1231,7 @@
+                                 JS_MarkFunc *mark_func);
+ static void js_regexp_finalizer(JSRuntime *rt, JSValue val);
+ static void js_array_buffer_finalizer(JSRuntime *rt, JSValue val);
++static void done_array_buffer_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
+ static void js_typed_array_finalizer(JSRuntime *rt, JSValue val);
+ static void js_typed_array_mark(JSRuntime *rt, JSValueConst val,
+                                 JS_MarkFunc *mark_func);
+@@ -2031,8 +2034,8 @@
+     { JS_ATOM_GeneratorFunction, js_bytecode_function_finalizer, js_bytecode_function_mark },  /* JS_CLASS_GENERATOR_FUNCTION */
+     { JS_ATOM_ForInIterator, js_for_in_iterator_finalizer, js_for_in_iterator_mark },      /* JS_CLASS_FOR_IN_ITERATOR */
+     { JS_ATOM_RegExp, js_regexp_finalizer, NULL },                              /* JS_CLASS_REGEXP */
+-    { JS_ATOM_ArrayBuffer, js_array_buffer_finalizer, NULL },                   /* JS_CLASS_ARRAY_BUFFER */
+-    { JS_ATOM_SharedArrayBuffer, js_array_buffer_finalizer, NULL },             /* JS_CLASS_SHARED_ARRAY_BUFFER */
++    { JS_ATOM_ArrayBuffer, js_array_buffer_finalizer, done_array_buffer_mark },                   /* JS_CLASS_ARRAY_BUFFER */
++    { JS_ATOM_SharedArrayBuffer, js_array_buffer_finalizer, done_array_buffer_mark },             /* JS_CLASS_SHARED_ARRAY_BUFFER */
+     { JS_ATOM_Uint8ClampedArray, js_typed_array_finalizer, js_typed_array_mark }, /* JS_CLASS_UINT8C_ARRAY */
+     { JS_ATOM_Int8Array, js_typed_array_finalizer, js_typed_array_mark },       /* JS_CLASS_INT8_ARRAY */
+     { JS_ATOM_Uint8Array, js_typed_array_finalizer, js_typed_array_mark },      /* JS_CLASS_UINT8_ARRAY */
+@@ -57476,6 +57479,8 @@
+     }
+     init_list_head(&abuf->array_list);
+     abuf->detached = FALSE;
++    abuf->done_nondetachable = FALSE;
++    abuf->done_detach_key = JS_UNDEFINED;
+     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+     abuf->opaque = opaque;
+     abuf->free_func = free_func;
+@@ -57614,8 +57619,15 @@
+             if (abuf->free_func)
+                 abuf->free_func(rt, abuf->opaque, abuf->data);
+         }
++        JS_FreeValueRT(rt, abuf->done_detach_key);
+         js_free_rt(rt, abuf);
+     }
++}
++
++static void done_array_buffer_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
++{
++    JSArrayBuffer *abuf = JS_VALUE_GET_OBJ(val)->u.array_buffer;
++    if (abuf) JS_MarkValue(rt, abuf->done_detach_key, mark_func);
+ }
+ 
+ static JSValue js_array_buffer_isView(JSContext *ctx,
+@@ -57812,6 +57824,8 @@
+         return JS_EXCEPTION;
+     if (abuf->detached)
+         return JS_ThrowTypeErrorDetachedArrayBuffer(ctx);
++    if (abuf->done_nondetachable || !JS_IsUndefined(abuf->done_detach_key))
++        return JS_ThrowTypeError(ctx, "ArrayBuffer is not transferable");
+     pmax_len = NULL;
+     if (!transfer_to_fixed_length) {
+         if (array_buffer_is_resizable(abuf)) { // carry over maxByteLength
