@@ -1,0 +1,70 @@
+--- a/ext/node/polyfills/url.ts
++++ b/ext/node/polyfills/url.ts
+@@ -71,6 +71,7 @@
+ );
+ const {
+   CHAR_0,
++  CHAR_COLON,
+   CHAR_9,
+   CHAR_AT,
+   CHAR_BACKWARD_SLASH,
+@@ -882,7 +883,7 @@
+ 
+       // validate a little.
+       if (!ipv6Hostname) {
+-        rest = getHostname(this, rest, hostname);
++        rest = getHostname(this, rest, hostname, url);
+       }
+ 
+       if (this.hostname.length > hostnameMaxLen) {
+@@ -1125,20 +1126,15 @@
+   );
+ }
+ 
+-function getHostname(self: Url, rest: string, hostname: string) {
++function getHostname(self: Url, rest: string, hostname: string, url: string) {
+   for (let i = 0; i < hostname.length; ++i) {
+     const code = StringPrototypeCharCodeAt(hostname, i);
+-    const isValid = (code >= CHAR_LOWERCASE_A && code <= CHAR_LOWERCASE_Z) ||
+-      code === CHAR_DOT ||
+-      (code >= CHAR_UPPERCASE_A && code <= CHAR_UPPERCASE_Z) ||
+-      (code >= CHAR_0 && code <= CHAR_9) ||
+-      code === CHAR_HYPHEN_MINUS ||
+-      code === CHAR_PLUS ||
+-      code === CHAR_UNDERSCORE ||
+-      code > 127;
+-
+-    // Invalid host character
++    const isValid = code !== CHAR_FORWARD_SLASH && code !== CHAR_BACKWARD_SLASH &&
++      code !== CHAR_HASH && code !== CHAR_QUESTION_MARK && code !== CHAR_COLON;
+     if (!isValid) {
++      if (code === CHAR_COLON) {
++        throw new ERR_INVALID_ARG_VALUE("url", "Invalid port in url", url);
++      }
+       self.hostname = StringPrototypeSlice(hostname, 0, i);
+       return `/${StringPrototypeSlice(hostname, i)}${rest}`;
+     }
+@@ -1318,11 +1314,23 @@
+  * the query property on the returned URL object will be an unparsed, undecoded string. Default: false.
+  * @param slashesDenoteHost If `true`, the first token after the literal string // and preceding the next / will be interpreted as the host
+  */
++let urlParseWarned = false;
++const lazyProcess = core.createLazyLoader("node:process");
++
+ function parse(
+   url: string | Url,
+   parseQueryString: boolean,
+   slashesDenoteHost: boolean,
+ ) {
++  if (!urlParseWarned && !core.ops.op_node_call_is_from_dependency()) {
++    urlParseWarned = true;
++    lazyProcess().default.emitWarning(
++      "`url.parse()` behavior is not standardized and prone to " +
++      "errors that have security implications. Use the WHATWG URL API " +
++      "instead. CVEs are not issued for `url.parse()` vulnerabilities.",
++      "DeprecationWarning", "DEP0169",
++    );
++  }
+   if (ObjectPrototypeIsPrototypeOf(Url.prototype, url)) return url;
+ 
+   const urlObject = new Url();

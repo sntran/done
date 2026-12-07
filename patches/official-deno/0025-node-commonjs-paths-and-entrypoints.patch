@@ -1,0 +1,92 @@
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -18,7 +18,6 @@
+   op_require_as_file_path,
+   op_require_break_on_next_statement,
+   op_require_can_parse_as_esm,
+-  op_require_init_paths,
+   op_require_is_deno_dir_package,
+   op_require_is_maybe_cjs,
+   op_require_is_request_relative,
+@@ -1242,8 +1241,9 @@
+   usesLocalNodeModulesDir,
+ ) {
+   // The implementation's behavior is meant to mirror resolution in ESM.
+-  const [, name, expansion = ""] =
+-    StringPrototypeMatch(request, EXPORTS_PATTERN) || [];
++  const match = StringPrototypeMatch(request, EXPORTS_PATTERN);
++  const name = match?.[1];
++  const expansion = match?.[2] ?? "";
+   if (!name) {
+     return;
+   }
+@@ -1406,6 +1406,7 @@
+   if (lookupPathsResult) {
+     ArrayPrototypePush(paths, ...new SafeArrayIterator(lookupPathsResult));
+   }
++  ArrayPrototypePush(paths, ...new SafeArrayIterator(modulePaths));
+   return paths;
+ };
+ 
+@@ -2602,7 +2603,22 @@
+ Module.findPackageJSON = findPackageJSON;
+ 
+ Module._initPaths = function () {
+-  const paths = op_require_init_paths();
++  // Respect Deno environment permissions when the Node loader is embedded.
++  // Node CLI mode grants these permissions as part of its normal translation.
++  const readEnv = (name) => { try { return process.env[name]; } catch { return undefined; } };
++  const windows = process.platform === "win32";
++  const home = readEnv(windows ? "USERPROFILE" : "HOME");
++  const nodePath = readEnv("NODE_PATH");
++  const paths = [];
++  if (nodePath) {
++    const entries = StringPrototypeSplit(nodePath, windows ? ";" : ":");
++    for (let i = 0; i < entries.length; i++) {
++      if (entries[i]) ArrayPrototypePush(paths, entries[i]);
++    }
++  }
++  if (home) ArrayPrototypePush(paths, path.resolve(home, ".node_modules"), path.resolve(home, ".node_libraries"));
++  const prefix = windows ? path.dirname(process.execPath) : path.dirname(path.dirname(process.execPath));
++  ArrayPrototypePush(paths, path.resolve(prefix, "lib", "node"));
+   modulePaths = paths;
+   Module.globalPaths = ArrayPrototypeSlice(modulePaths);
+ };
+@@ -3351,6 +3367,7 @@
+       false,
+       runningOnMainThread,
+     );
++    Module._initPaths();
+     internals.__initWorkerThreads(
+       runningOnMainThread,
+       workerId,
+@@ -3403,6 +3420,10 @@
+ if (!initialized && internals.__nodeBootstrapArgs?.usesLocalNodeModulesDir) {
+   usesLocalNodeModulesDir = true;
+ }
++
++// Deferred modules are evaluated after runtime arguments and permissions exist.
++// Snapshot evaluation has no bootstrap arguments and must not capture host paths.
++if (!initialized && internals.__nodeBootstrapArgs !== undefined) Module._initPaths();
+ 
+ // Pre-enable any trace event categories requested via the spawning process's
+ // --trace-event-categories flag (propagated as an env var by child_process).
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -91,7 +91,15 @@
+   let invoked_as_node = is_node_arg0(arg0);
+   let explicit_node = !invoked_as_node
+     && args.get(1).is_some_and(|arg| arg == "node");
+-  if !invoked_as_node && !explicit_node {
++  // dOne accepts Node's common entry points even after the executable has
++  // been copied or renamed. Explicit Deno subcommands retain their parser.
++  let implicit_node = args.get(1).is_some_and(|arg| {
++    let text = arg.to_string_lossy();
++    matches!(text.as_ref(), "-e" | "--eval" | "-p" | "--print")
++      || ["js", "cjs", "mjs"].iter().any(|ext|
++        Path::new(arg).extension().is_some_and(|value| value == *ext))
++  });
++  if !invoked_as_node && !explicit_node && !implicit_node {
+     return args;
+   }
+   // Respect the opt-out: a stale `node` shim left on PATH from a previous run

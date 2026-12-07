@@ -1,0 +1,33 @@
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -46,6 +46,7 @@
+   ERR_CLOSED_MESSAGE_PORT,
+   ERR_CONSTRUCT_CALL_REQUIRED,
+   ERR_INVALID_ARG_TYPE,
++  ERR_INVALID_ARG_VALUE,
+   ERR_INVALID_URL_SCHEME,
+   ERR_OUT_OF_RANGE,
+   ERR_WORKER_INVALID_EXEC_ARGV,
+@@ -77,6 +78,7 @@
+ const lazyProcess = core.createLazyLoader("node:process");
+ const lazyUrl = core.createLazyLoader("node:url");
+ const lazyModule = core.createLazyLoader("node:module");
++const { URL: NativeURL } = core.loadExtScript("ext:deno_web/00_url.js");
+ 
+ // Eagerly bind: node:process is in the eager ESM bundle so this is cheap, and
+ // it's used pervasively throughout this module. `Readable`/`Writable`,
+@@ -290,6 +292,14 @@
+ 
+   constructor(specifier: URL | string, options?: WorkerOptions) {
+     super();
++    if (options?.eval && typeof specifier !== "string") {
++      throw new ERR_INVALID_ARG_VALUE("options.eval", options.eval,
++        "must be false when 'filename' is not a string");
++    }
++    if (typeof specifier !== "string" &&
++        (specifier === null || !ObjectPrototypeIsPrototypeOf(NativeURL.prototype, specifier))) {
++      throw new ERR_INVALID_ARG_TYPE("filename", ["string", "URL"], specifier);
++    }
+ 
+     // Ensure the creating thread is wired up to send/receive cross-thread
+     // `postMessageToThread` messages. On the main thread under the deferred
