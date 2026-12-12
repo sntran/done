@@ -1,12 +1,23 @@
 # Validation: official QuickJS dOne
 
-Verified on 2026-12-06. Results are bound to executable hashes. The runtime uses
+Results are bound to executable hashes. The runtime uses
 official Bellard QuickJS with [tracked patches](OFFICIAL-QUICKJS.md); QuickJS-ng
 is retired. QuickJS assertions remain enabled.
 
 ## Current compact runtime
 
-`dist/done.com` is **58,251,900 bytes (55.55 MiB)**, 33.4% smaller than the
+The December 12 local export is 58,280,572 bytes (55.58 MiB), SHA-256
+`50b0a00314c7361ac3f8836abef1d0b92e09189895e6531212233e2a69f74890`.
+It passed 17 relocated smoke checks, 13 source-hidden workloads, two CLI
+omission checks, 87 public Node semantic runs, ten offline npm checks and 31
+Windows native runtime checks. Express passed five HTTP checks per runtime.
+The fixed 360-file comparison recorded 336 dOne passes, 16 failures and eight
+skips; 335 files passed under both runtimes and there were no native crashes.
+See [Node compatibility](NODE-COMPAT.md) for the selection and remaining gaps.
+
+## December 6 compact runtime (historical)
+
+This export was **58,251,900 bytes (55.55 MiB)**, 33.4% smaller than the
 preceding 83.38 MiB export. SHA-256:
 
 ```text

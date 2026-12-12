@@ -85,6 +85,7 @@ def main():
                         sha256=digest, bytes=exported.stat().st_size, source_hidden=options.hide_source,
                         deno=inputs['source_pin'], cosmocc=inputs['toolchain'], smoke_checks=len(checks))
         (exported.parent / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (exported.parent / 'SHA256SUMS').write_bytes(f'{digest}  done.com\n'.encode('ascii'))
     label = ('ape-relocated' if options.hide_source else 'ape') if options.ape else ('relocated' if options.hide_source else 'native')
     report = dict(kind=label, artifact_sha256=digest, smoke_sha256=sha256(ROOT / 'scripts/smoke.py'),
                   returncode=result.returncode, unchanged=unchanged, passed=passed,

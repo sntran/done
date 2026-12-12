@@ -16,6 +16,14 @@ available; Deno-specific APIs are secondary.
 
 ## Current export
 
+The December 12 compact export passes **87 public semantic runs**, **ten offline npm
+checks** and **31 Windows runtime checks**. It records **336 dOne passes, 16 failures
+and eight skips** on the fixed 360-file Linux selection, with **335 comparable
+passes** and no native crashes. The 58-file baseline has 56 passes, one failure
+and one skip. See [validation](VALIDATION.md) for the binary's checksum.
+
+## December 6 export (historical)
+
 On 2026-12-06, the 58-file selection has **56 passes, one failure and one skip**
 under dOne; the matching official Node reference passes all 58. The regression
 gate retains those two gaps in the raw counts. The unchanged Express application
@@ -117,8 +125,7 @@ SHA-256 `50b0a00314c7361ac3f8836abef1d0b92e09189895e6531212233e2a69f74890`
 is 58,280,572 bytes. All **87 public semantic runs**, **ten offline npm checks**,
 **31 Windows runtime cases**, Express checks, source-hidden smoke checks and
 capability checks pass. The baseline remains 56 passes, one failure and one
-skip, with its regression gate passing. This candidate has not replaced the
-separate export.
+skip, with its regression gate passing. These are the same bytes as the December 12 local export.
 
 A separate 94-file utility/URL/decoder comparison records **68 passes, 12
 failures, 11 skips and three timeouts**, with **67 comparable passes**. Decoder
@@ -126,8 +133,7 @@ end-state, legacy host/port errors and proxy inspection now pass their unchanged
 upstream files. The larger decoder file reaches a large Buffer fill and times
 out; it is not counted as passing. The selected zlib trailing-data test also
 passes after native asynchronous collection becomes available. Reports are in
-`build/node-expansion/phase16/`; the fixed 360-file measurement is still in
-progress. These bounded results do not establish complete Node 26 parity.
+`build/node-expansion/phase16/`; the completed fixed comparison is `extended.json`. These bounded results do not establish complete Node 26 parity.
 
 ## Upstream test baseline
 

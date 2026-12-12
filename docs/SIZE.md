@@ -1,15 +1,15 @@
 # Executable size
 
-The selected executable is **58,251,900 bytes (55.55 MiB)**, SHA-256
-`a309605347baf21a1e1627548f9aa8ee5e0da2624952858dd5d58240d950af64`.
-That is **27.83 MiB (33.4%) smaller** than the preceding 83.38 MiB export.
+The December 12 export is **58,280,572 bytes (55.58 MiB)**, SHA-256
+`50b0a00314c7361ac3f8836abef1d0b92e09189895e6531212233e2a69f74890`.
+That is **27.80 MiB (33.3%) smaller** than the preceding 83.38 MiB export.
 
 | Measured build | MiB |
 | --- | ---: |
 | Previous size-optimized full CLI, portable crypto | 83.38 |
 | Full CLI with abort-on-panic, portable crypto | 72.56 |
 | Initial compact runtime CLI | 55.45 |
-| Current runtime with expanded Node compatibility | 55.55 |
+| Current runtime with expanded Node compatibility | 55.58 |
 
 | Installed section | Previous MiB | Compact MiB |
 | --- | ---: | ---: |

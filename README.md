@@ -19,7 +19,7 @@ Node test comparison and unchanged npm application checks. Deno-specific APIs
 are secondary. Use `done.com node app.cjs` for Node-style execution; Deno's
 CLI commands are also retained.
 
-The verified APE is **55.55 MiB**, down **33.4%** from the previous 83.38 MiB
+The verified APE is **55.58 MiB**, down **33.3%** from the previous 83.38 MiB
 export. It passes 17 runtime checks, 13 practical workloads and two intentional
 CLI-omission checks with upstream sources hidden. [Size measurements and build
 profiles](docs/SIZE.md) explain the reduction and remaining opportunities.
@@ -32,6 +32,16 @@ LSP and desktop packaging; `--full-cli` retains their implementations.
 [Validation](docs/VALIDATION.md) records exact artifact identities and tested
 behavior; [capabilities](docs/CAPABILITIES.md) gives runnable examples and
 limits. This is a development port, not complete V8 or Deno conformance.
+
+## Get the executable
+
+In a successful [Portable runtime run on `main`](https://github.com/sntran/done/actions/workflows/runtime.yml),
+download the `done-x86_64` artifact when listed. It contains `done.com`, its
+SHA-256 checksum and a manifest reporting which checks passed on Linux and
+Windows for those exact bytes. Earlier runs may contain only diagnostic bundles.
+After extraction on Linux, run `sha256sum -c SHA256SUMS` and `chmod +x done.com`.
+On Windows PowerShell, use `Get-FileHash .\done.com -Algorithm SHA256` to compare
+with `SHA256SUMS`, then run `.\done.com node -e "console.log(process.version)"`.
 
 ## Build
 

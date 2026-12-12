@@ -90,6 +90,7 @@ jobs:
           bundle.mkdir()
           shutil.copy2(artifact, bundle / 'done.com')
           shutil.copy2(record, bundle / 'linux-result.json')
+          shutil.copy2('scripts/package_runtime.py', bundle / 'package_runtime.py')
           shutil.copy2('scripts/verify_windows.ps1', bundle / 'verify_windows.ps1')
           shutil.copy2('scripts/verify_windows_abi.ps1', bundle / 'verify_windows_abi.ps1')
           abi = []
@@ -192,3 +193,20 @@ jobs:
             windows-validation.json
             windows-abi.json
           retention-days: 7
+      - name: Download matching Linux qualification
+        if: success() && needs.linux.result == 'success'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: linux-evidence
+          path: linux-evidence
+      - name: Package the qualified executable
+        if: success() && needs.linux.result == 'success'
+        run: python bundle/package_runtime.py --artifact bundle/done.com --linux-evidence linux-evidence --windows-report windows-validation.json --output package
+      - name: Upload dOne for Linux and Windows x86_64
+        if: success() && needs.linux.result == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: done-x86_64
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
