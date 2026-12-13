@@ -1,5 +1,7 @@
 # Node.js compatibility
 
+[Roadmap to full Node 26 parity](plans/node-26-parity.md)
+
 Node.js compatibility is dOne's primary acceptance target. The pinned reference
 is Node.js 26.5.1. Use the explicit Node entry point for Node scripts and eval:
 
