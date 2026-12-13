@@ -1,8 +1,10 @@
 """Inventory relations and driver boundaries without executing upstream code."""
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -63,11 +65,11 @@ class NodeInventoryTests(unittest.TestCase):
             by_path = {row['path']: row for row in rows}
             for name in ['parallel/test-real.mjs', 'addons/one/test.js',
                          'cctest/test_native.cc', 'fuzzers/fuzz_env.cc',
-                         'trace_events/test-trace.js', 'system-ca/test-ca.js']:
+                         'trace_events/test-trace.js']:
                 self.assertTrue(by_path[name]['test_entry'], name)
             for name in ['parallel/test-not.cjs', 'parallel/nested/test-helper.js',
                          'addons/one/native.cc', 'cctest/node_test_fixture.cc', 'README.md',
-                         'unknown/test-uncertain.js', 'wpt/testcfg.py']:
+                         'unknown/test-uncertain.js', 'wpt/testcfg.py', 'system-ca/test-ca.js']:
                 self.assertFalse(by_path[name]['test_entry'], name)
             self.assertEqual(by_path['wpt/test-url.js']['class'], 'wpt-wrapper')
             self.assertEqual(by_path['cctest/test_native.cc']['class'], 'native-test')
@@ -78,6 +80,46 @@ class NodeInventoryTests(unittest.TestCase):
             self.assertTrue(suite_map['wpt']['uncertainty'])
             self.assertTrue(suite_map['unknown']['uncertainty'])
             self.assertIn('test/system-ca/test.cfg.py', suite_map['system-ca']['evidence'])
+            self.assertEqual(suite_map['system-ca']['kind'], 'manual-suite')
+            self.assertIn('only testcfg.py', suite_map['system-ca']['uncertainty'])
+            self.assertEqual(by_path['system-ca/test-ca.js']['class'], 'manual-test-source')
+
+    def test_cli_cleans_owned_official_tree_on_success_and_failure(self):
+        for fails in (False, True):
+            with self.subTest(failure=fails), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                config = base / 'tests/node_compat.json'
+                config.parent.mkdir()
+                config.write_text(json.dumps({'suite': {'sha256': 'fixture'}}))
+                staging = base / 'build/releases/extracted/private-call'
+                official = staging / 'node-fixture'
+                official.mkdir(parents=True)
+                unrelated = staging.parent / 'other-call/node-fixture'
+                unrelated.mkdir(parents=True)
+                marker = unrelated / 'preserve'
+                marker.write_text('unrelated')
+                cache = base / 'build/releases/downloads/archive'
+                cache.parent.mkdir(parents=True)
+                cache.write_text('verified cache')
+                output = base / 'build/report.json'
+                result = {'totals': {}}
+                argv = ['node_inventory.py', '--release', '26.5.1', '--output', str(output)]
+                with patch.object(inventory, 'ROOT', base), \
+                     patch.object(inventory, 'prepare_release', return_value={
+                         'root': str(official), 'archive_sha256': 'fixture'}), \
+                     patch.object(inventory.node_compat, 'extract', return_value=base), \
+                     patch.object(inventory, 'compare_trees', return_value=result,
+                                  side_effect=RuntimeError('fixture failure') if fails else None), \
+                     patch.object(sys, 'argv', argv), patch('builtins.print'):
+                    if fails:
+                        with self.assertRaisesRegex(RuntimeError, 'fixture failure'):
+                            inventory.main()
+                    else:
+                        inventory.main()
+                        self.assertTrue(output.is_file())
+                self.assertFalse(staging.exists())
+                self.assertEqual(marker.read_text(), 'unrelated')
+                self.assertEqual(cache.read_text(), 'verified cache')
 
 
 if __name__ == '__main__':

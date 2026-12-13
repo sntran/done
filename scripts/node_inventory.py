@@ -6,9 +6,11 @@ Test entries describe source entry points, not expanded native or WPT subcases.
 """
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import re
+import shutil
 import tempfile
 
 from bootstrap import ROOT, sha256
@@ -34,6 +36,11 @@ def describe_suite(test_root, name):
     elif name in {'cctest', 'fuzzers'}:
         kind = 'native' if name == 'cctest' else 'native-fuzzer'
         evidence += ['node.gyp', 'node.gypi']
+    elif configs and not any(p.name == 'testcfg.py' for p in configs):
+        kind = 'manual-suite'
+        evidence += ['tools/test.py']
+        uncertainty = ('Upstream suite discovery recognizes only testcfg.py; this alternate '
+                       'configuration is manual, not an automatically discovered test suite.')
     elif name == 'wpt' and configs:
         kind = 'wpt-custom' if 'class WPTTestConfiguration' in source else 'wpt-wrapper'
         uncertainty = 'Wrapper sources only; WPT groups, variants and runtime manifest are not expanded.'
@@ -68,6 +75,8 @@ def classify(relative, suite):
     if kind == 'support':
         return 'support', False
     immediate = len(relative.parts) == 2
+    if kind == 'manual-suite' and immediate and LS_RE.fullmatch(name):
+        return 'manual-test-source', False
     if kind == 'javascript' and immediate and LS_RE.fullmatch(name):
         return 'javascript-test', True
     if kind == 'native-addon':
@@ -137,6 +146,18 @@ def compare_trees(official, vendored):
                 suites=dict(official=official_suites, vendored=vendored_suites), files=files)
 
 
+@contextmanager
+def official_source(version):
+    """Release API gives each call a private parent; retain only its shared cache."""
+    official = prepare_release(version, 'source')
+    try:
+        yield official
+    finally:
+        # prepare_release owns cleanup if preparation itself fails. Once it
+        # returns, this exact private staging parent belongs to this caller.
+        shutil.rmtree(Path(official['root']).parent)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', required=True, choices=tuple(load_releases()))
@@ -144,13 +165,13 @@ def main():
     args = parser.parse_args()
     # Temporary extraction identities are deliberately excluded from reports so
     # repeated independently verified runs produce exactly the same bytes.
-    official = prepare_release(args.release, 'source')
     pin = json.loads((ROOT / 'tests/node_compat.json').read_text())['suite']
     work = ROOT / 'build/node-parity/vendored'
     work.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=work) as temporary:
-        vendored = node_compat.extract(pin, Path(temporary))
-        result = compare_trees(official['root'], vendored)
+    with official_source(args.release) as official:
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            vendored = node_compat.extract(pin, Path(temporary))
+            result = compare_trees(official['root'], vendored)
     result['release'] = args.release
     result['inputs'] = dict(official=dict(archive_sha256=official['archive_sha256'],
                                            **load_releases()[args.release]['source']), vendored=pin)
