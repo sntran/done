@@ -132,7 +132,10 @@ class NodeReleaseTests(unittest.TestCase):
                     elif name == 'file':
                         destination.write_text('keep')
                     else:
-                        destination.symlink_to(base / 'missing')
+                        try:
+                            destination.symlink_to(base / 'missing')
+                        except (OSError, NotImplementedError) as error:
+                            self.skipTest(f'Symlinks unavailable: {error}')
                     with self.assertRaises(FileExistsError):
                         release.extract_archive(archive, pin, destination)
                     if name == 'directory':
