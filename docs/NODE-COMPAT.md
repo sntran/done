@@ -22,6 +22,27 @@ and eight skips** on the fixed 360-file Linux selection, with **335 comparable
 passes** and no native crashes. The 58-file baseline has 56 passes, one failure
 and one skip. See [validation](VALIDATION.md) for the binary's checksum.
 
+## Newer Linux candidate
+
+The subsequent candidate has SHA-256
+`40b3da50c6f7c2ee402a45a7227484f2557063c5effcb8142d01aa88a2961e99`
+and the same installed size. Its native Buffer fill preserves overlapping patterns;
+the unchanged large StringDecoder test now finishes within the original 30-second
+limit. Compression streams validate flush kinds by codec, and `util.styleText`
+accepts nested three- and six-digit hex colors. All 96 public semantic runs,
+16 offline npm checks, the baseline gate and Express pass. The fixed 360-file
+comparison remains 336 passes, 16 failures and eight skips; these API gains
+include files outside that selection. The hex-color upstream file passed under
+dOne; Node reported a partial skip in the local environment.
+
+Windows Application Control blocked this build on the local Windows host before
+process startup. That is neither a JavaScript failure nor Windows qualification.
+The December 12 export above remains separately identified. The same host also
+blocked a new direct WSL-share launch of that export; its 31 passing Windows cases
+are from Windows-local storage on December 7. Reports for the newer build are
+in `build/node-expansion/phase17/`, including `npm-final.json` for the expanded
+npm gate.
+
 ## December 6 export (historical)
 
 On 2026-12-06, the 58-file selection has **56 passes, one failure and one skip**
