@@ -247,15 +247,15 @@ The offline npm gate runs the npm CLI bundled in the same verified Node archive
 under both runtimes. It creates one deterministic local package archive and
 uses separate fresh application directories. Each runtime must report npm's
 version, install that package, execute it, remove the installed dependency,
-reconstruct it with `npm ci`, and execute it again. All ten checks must pass;
-runtime, loader and package hashes must remain unchanged. The package's install
-script deliberately throws, verifying that `--ignore-scripts` is respected.
-The scope is offline local-package operation with lifecycle scripts disabled.
-Evidence is recorded in `build/node-npm/results.json`, or its separate candidate
-report. A local candidate with SHA-256
-`7ec2bd1b2e1114aa42000cf228f9f596c154c26f4efc9a9e191ff5348863ea4c`
-passes this workflow with npm 11.17.0; its full semantic qualification still
-has other failures. The JSON loader fix prevents resource-management lowering
+reconstruct it with `npm ci`, and execute it again. The install hook must leave
+no marker during either install with `--ignore-scripts`. The gate then approves
+the local fixture with `npm approve-scripts`, rebuilds it offline under strict
+script approval, and runs its package binary via `npm run` with quoted arguments.
+Both the install hook and the binary hash their actual executable: a host Node
+fallback cannot pass the dOne cases. This gate checks 16 runs in total. It does
+not qualify native addon compilation or arbitrary registry package installs.
+Evidence is recorded in `build/node-npm/results.json` or its candidate report.
+The JSON loader fix prevents resource-management lowering
 from parsing package metadata as JavaScript when it contains the word `using`.
 
 ## Known language and API gaps
