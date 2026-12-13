@@ -1,0 +1,23 @@
+--- a/ext/node/polyfills/zlib.js
++++ b/ext/node/polyfills/zlib.js
+@@ -348,6 +348,7 @@
+   this._outOffset = 0;
+ 
+   this._chunkSize = chunkSize;
++  this._flushBoundIdx = flushBoundIdx;
+   this._defaultFlushFlag = flush;
+   this._finishFlushFlag = finishFlush;
+   this._defaultFullFlushFlag = fullFlush;
+@@ -429,6 +430,12 @@
+     callback = kind;
+     kind = this._defaultFullFlushFlag;
+   }
++
++  kind = checkRangesOrGetDefault(
++    kind, "kind",
++    FLUSH_BOUND[this._flushBoundIdx][0], FLUSH_BOUND[this._flushBoundIdx][1],
++    this._defaultFullFlushFlag,
++  );
+ 
+   if (this.writableFinished) {
+     if (callback) {

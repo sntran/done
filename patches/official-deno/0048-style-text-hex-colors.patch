@@ -1,0 +1,49 @@
+--- a/ext/node/polyfills/internal/util/inspect.mjs
++++ b/ext/node/polyfills/internal/util/inspect.mjs
+@@ -912,6 +912,16 @@
+   return result + StringPrototypeSlice(str, lastIndex);
+ }
+ 
++const hexColorPattern = new SafeRegExp(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
++function hexColorOpenSequence(hex) {
++  const digits = hex.length === 4
++    ? hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3]
++    : StringPrototypeSlice(hex, 1);
++  return "\x1b[38;2;" + NumberParseInt(StringPrototypeSlice(digits, 0, 2), 16) +
++    ";" + NumberParseInt(StringPrototypeSlice(digits, 2, 4), 16) +
++    ";" + NumberParseInt(StringPrototypeSlice(digits, 4, 6), 16) + "m";
++}
++
+ function styleText(format, text, options) {
+   validateString(text, "text");
+   if (options !== undefined) {
+@@ -950,6 +960,14 @@
+   for (let i = 0; i < formatArray.length; i++) {
+     const key = formatArray[i];
+     if (key === "none") continue;
++    if (typeof key === "string" && key[0] === "#") {
++      if (!RegExpPrototypeTest(hexColorPattern, key)) {
++        throw new codes.ERR_INVALID_ARG_VALUE(
++          "format", key, "must be a valid hex color (#RGB or #RRGGBB)",
++        );
++      }
++      continue;
++    }
+     if (inspect.colors[key] == null) {
+       validateOneOf(key, "format", ObjectKeys(inspect.colors));
+     }
+@@ -972,6 +990,14 @@
+     const key = formatArray[i];
+     if (key === "none") continue;
+ 
++    if (typeof key === "string" && key[0] === "#") {
++      const openSeq = hexColorOpenSequence(key);
++      const closeSeq = "\x1b[39m";
++      openCodes += openSeq;
++      closeCodes = closeSeq + closeCodes;
++      processedText = replaceCloseCode(processedText, closeSeq, openSeq, false);
++      continue;
++    }
+     const formatCodes = inspect.colors[key];
+     const openNum = formatCodes[0];
+     const closeNum = formatCodes[1];

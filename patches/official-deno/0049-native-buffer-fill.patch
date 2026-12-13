@@ -1,0 +1,56 @@
+--- a/ext/node/polyfills/internal/buffer.mjs
++++ b/ext/node/polyfills/internal/buffer.mjs
+@@ -2279,7 +2279,6 @@
+   if (!val) {
+     val = 0;
+   }
+-  let i;
+   if (typeof val === "number") {
+     // OOB check
+     const byteLen = TypedArrayPrototypeGetByteLength(this);
+@@ -2288,15 +2287,11 @@
+       throw new codes.ERR_BUFFER_OUT_OF_BOUNDS();
+     }
+ 
+-    for (i = start; i < end; ++i) {
+-      this[i] = val;
+-    }
++    TypedArrayPrototypeFill(this, val, start, end);
+   } else {
+     if (typeof val !== "string" && !isArrayBufferView(val)) {
+       val = Number(val) & 255;
+-      for (i = start; i < end; ++i) {
+-        this[i] = val;
+-      }
++      TypedArrayPrototypeFill(this, val, start, end);
+       return this;
+     }
+     const bytes = BufferIsBuffer(val) ? val : BufferFrom(val, encoding);
+@@ -2307,8 +2302,25 @@
+         val,
+       );
+     }
+-    for (i = 0; i < end - start; ++i) {
+-      this[i + start] = bytes[i % len];
++    if (len === 1) {
++      TypedArrayPrototypeFill(this, bytes[0], start, end);
++    } else {
++      // Snapshot the initial pattern with native memmove semantics, including
++      // patterns that alias the destination. Expand that prefix by doubling.
++      // Construct views directly to avoid invoking user-defined @@species.
++      const fillLength = end - start;
++      let filled = MathMin(len, fillLength);
++      TypedArrayPrototypeSet(this, new Uint8Array(
++        TypedArrayPrototypeGetBuffer(bytes),
++        TypedArrayPrototypeGetByteOffset(bytes), filled,
++      ), start);
++      const buffer = TypedArrayPrototypeGetBuffer(this);
++      const offset = TypedArrayPrototypeGetByteOffset(this) + start;
++      while (filled < fillLength) {
++        const length = MathMin(filled, fillLength - filled);
++        TypedArrayPrototypeSet(this, new Uint8Array(buffer, offset, length), start + filled);
++        filled += length;
++      }
+     }
+   }
+   return this;

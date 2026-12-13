@@ -132,6 +132,9 @@ def runtime_cases(version):
         ('node_buffer_detach.cjs', 'NODE_BUFFER_DETACH_PASS'),
         ('node_string_decoder.cjs', 'NODE_STRING_DECODER_PASS'),
         ('node_util_callsites.cjs', 'NODE_UTIL_CALLSITES_PASS'),
+        ('node_buffer_fill.cjs', 'NODE_BUFFER_FILL_PASS'),
+        ('node_zlib_contract.cjs', 'NODE_ZLIB_CONTRACT_PASS'),
+        ('node_style_text.cjs', 'NODE_STYLE_TEXT_PASS'),
     ]:
         source = (ROOT / 'tests' / filename).read_text()
         cases.append((Path(filename).stem, ['node', '-e', source], marker + '\n'))
