@@ -59,6 +59,31 @@ class NodeReleaseTests(unittest.TestCase):
                     release.extract_archive(archive, pin, Path(directory) / 'output')
                 self.assertFalse((Path(directory) / 'output').exists())
 
+    def test_tar_relative_link_under_symlinked_destination_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            real_parent = base / 'real'
+            real_parent.mkdir()
+            linked_parent = base / 'linked'
+            try:
+                linked_parent.symlink_to(real_parent, target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f'Directory symlinks unavailable: {error}')
+            archive = base / 'fixture.tar.xz'
+            with tarfile.open(archive, 'w:xz') as source:
+                source.addfile(tarfile.TarInfo('node-test/lib/target'))
+                link = tarfile.TarInfo('node-test/bin/link')
+                link.type = tarfile.SYMTYPE
+                link.linkname = '../lib/target'
+                source.addfile(link)
+            pin = dict(sha256=release.sha256(archive), root='node-test')
+            destination = linked_parent / 'output'
+            self.assertEqual(release.extract_archive(archive, pin, destination), destination)
+            link = destination / 'bin/link'
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), (real_parent / 'output/lib/target').resolve())
+            self.assertEqual(link.read_bytes(), b'')
+
     def test_zip_traversal_and_foreign_root_rejected(self):
         for name in ['node-test/../../escape', 'other/file', 'node-test/..\\escape']:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
@@ -90,6 +115,69 @@ class NodeReleaseTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'SHA-256'):
                             release.prepare_release('fixture', kind, base)
                         extract.assert_not_called()
+
+    def test_extract_refuses_existing_destination_without_modifying_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            archive = base / 'fixture.zip'
+            with zipfile.ZipFile(archive, 'w') as source:
+                source.writestr('node-test/file', 'verified')
+            pin = dict(sha256=release.sha256(archive), root='node-test')
+            for name in ('directory', 'file', 'symlink'):
+                with self.subTest(destination=name):
+                    destination = base / name
+                    if name == 'directory':
+                        destination.mkdir()
+                        (destination / 'marker').write_text('keep')
+                    elif name == 'file':
+                        destination.write_text('keep')
+                    else:
+                        destination.symlink_to(base / 'missing')
+                    with self.assertRaises(FileExistsError):
+                        release.extract_archive(archive, pin, destination)
+                    if name == 'directory':
+                        self.assertEqual((destination / 'marker').read_text(), 'keep')
+                    elif name == 'file':
+                        self.assertEqual(destination.read_text(), 'keep')
+                    else:
+                        self.assertTrue(destination.is_symlink())
+
+    def test_prepare_independent_roots_and_failure_cleanup(self):
+        for kind, npm_path in [('linux-x64', 'lib/node_modules/npm/package.json'),
+                               ('win-x64', 'node_modules/npm/package.json')]:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                archive = base / 'downloads/fixture.zip'
+                archive.parent.mkdir()
+                with zipfile.ZipFile(archive, 'w') as source:
+                    source.writestr('node-test/' + npm_path, '{"version":"fixture-npm"}')
+                pin = dict(url='https://invalid.example/fixture.zip', archive=archive.name,
+                           root='node-test', sha256=release.sha256(archive))
+                with patch.object(release, 'release_pin', return_value=pin):
+                    first = release.prepare_release('fixture', kind, base)
+                    first_npm = Path(first['root']) / npm_path
+                    first_npm.write_text('{"version":"caller-modified"}')
+                    second = release.prepare_release('fixture', kind, base)
+                    self.assertNotEqual(first['root'], second['root'])
+                    self.assertEqual(second['npm_version'], 'fixture-npm')
+                    self.assertEqual(json.loads(first_npm.read_text())['version'], 'caller-modified')
+                    retained = set((base / 'extracted').iterdir())
+                    # Fail after extraction, while validating bundled npm metadata.
+                    with patch.object(release.json, 'loads', return_value={'version': ''}):
+                        with self.assertRaisesRegex(ValueError, 'Invalid bundled npm'):
+                            release.prepare_release('fixture', kind, base)
+                    self.assertEqual(set((base / 'extracted').iterdir()), retained)
+                    # A partially extracted archive must also leave no staging behind.
+                    with zipfile.ZipFile(archive, 'w') as source:
+                        source.writestr('node-test/partial', 'partial')
+                        source.writestr('outside-root/file', 'unsafe')
+                    pin['sha256'] = release.sha256(archive)
+                    with self.assertRaisesRegex(ValueError, 'Unsafe Node archive path'):
+                        release.prepare_release('fixture', kind, base)
+                    self.assertEqual(set((base / 'extracted').iterdir()), retained)
+                    self.assertTrue(first_npm.is_file())
+                    self.assertEqual((Path(second['root']) / npm_path).read_text(),
+                                     '{"version":"fixture-npm"}')
 
 
 if __name__ == '__main__':

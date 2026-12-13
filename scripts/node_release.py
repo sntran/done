@@ -40,11 +40,13 @@ def _member_path(name, root):
 def extract_archive(archive, pin, destination):
     """Verify again, extract into a fresh sibling, and publish only on success."""
     archive, destination = Path(archive), Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f'Node extraction destination already exists: {destination}')
     if sha256(archive) != pin['sha256']:
         raise ValueError('Node archive SHA-256 mismatch: ' + str(archive))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        fresh = Path(temporary)
+        fresh = Path(temporary).resolve()
         if archive.suffix == '.zip':
             with zipfile.ZipFile(archive) as source:
                 for info in source.infolist():
@@ -72,8 +74,6 @@ def extract_archive(archive, pin, destination):
         extracted = fresh / pin['root']
         if not extracted.is_dir() or extracted.is_symlink():
             raise ValueError('Node archive missing expected root')
-        if destination.exists():
-            shutil.rmtree(destination)
         extracted.rename(destination)
     return destination
 
@@ -84,18 +84,27 @@ def prepare_release(version, kind, build_dir=None):
     Output keys: version, kind, archive, archive_sha256, root, npm_version.
     npm_version is null for source archives; it is read from the freshly extracted
     verified binary distribution for Linux and Windows (no host npm invocation).
+    Each successful call owns an independent root, retained for its caller. A
+    failed call removes only its own staging tree, never another caller's root.
     """
     pin = release_pin(version, kind)
     base = Path(build_dir) if build_dir is not None else DEFAULT_BUILD
     archive = download(pin['url'], pin['sha256'], base / 'downloads' / pin['archive'])
-    root = extract_archive(archive, pin, base / 'extracted' / pin['root'])
-    npm_version = None
-    if kind != 'source':
-        npm = root / ('lib/node_modules/npm/package.json' if kind == 'linux-x64'
-                      else 'node_modules/npm/package.json')
-        npm_version = json.loads(npm.read_text())['version']
-        if not isinstance(npm_version, str) or not npm_version:
-            raise ValueError('Invalid bundled npm version')
+    extracted = base / 'extracted'
+    extracted.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=pin['root'] + '-', dir=extracted)).resolve()
+    try:
+        root = extract_archive(archive, pin, staging / pin['root'])
+        npm_version = None
+        if kind != 'source':
+            npm = root / ('lib/node_modules/npm/package.json' if kind == 'linux-x64'
+                          else 'node_modules/npm/package.json')
+            npm_version = json.loads(npm.read_text())['version']
+            if not isinstance(npm_version, str) or not npm_version:
+                raise ValueError('Invalid bundled npm version')
+    except BaseException:
+        shutil.rmtree(staging)
+        raise
     return dict(version=version, kind=kind, archive=str(archive.resolve()),
                 archive_sha256=pin['sha256'], root=str(root.resolve()), npm_version=npm_version)
 
