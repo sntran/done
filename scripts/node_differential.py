@@ -28,6 +28,9 @@ PARALLEL_CONFIG_SHA256 = '9b96860e5710c0dfa1d8f2603a364d4687af9b7a592025a38f7d7d
 # Initial subset passed literally to the Node-mode CLI, not translated by the runner.
 CANDIDATE_FLAGS = {'--no-warnings', '--pending-deprecation'}
 DIRECTIVES = re.compile(r'//\s+(Flags|Env|RLIMIT_AS):([^\n]*)')
+# Catch the direct literal used by the pinned suite. This is not process-tree
+# containment: it cannot see computed options or detachment in dependencies.
+DETACHED_OPTION = re.compile(r"""(?:\bdetached|'detached'|"detached")\s*:\s*true\b""")
 SCOPED_ENV = {'PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'DENO_DIR', 'NODE_TEST_DIR',
               'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
               'TEST_SERIAL_ID', 'TEST_THREAD_ID', 'TEST_PARALLEL', 'GITHUB_STEP_SUMMARY'}
@@ -114,11 +117,14 @@ def case_details(source, inventory, case):
     if not config.is_file() or sha256(config) != PARALLEL_CONFIG_SHA256:
         result['reason'] = 'Unsupported parallel driver configuration'
         return result
-    flags, variables, unsupported = source_metadata(path.read_text(encoding='utf-8'))
+    body = path.read_text(encoding='utf-8')
+    flags, variables, unsupported = source_metadata(body)
     rules = (status_rules(source / 'test/root.status', case)
              + status_rules(source / 'test/parallel/parallel.status', case))
     result.update(flags=flags, env=variables, unsupported_metadata=unsupported, status_rules=rules)
-    if rules:
+    if DETACHED_OPTION.search(body):
+        result['reason'] = 'Explicitly detached children are outside process-group cleanup'
+    elif rules:
         result['reason'] = 'Matching upstream status rule requires suite-driver evaluation'
     elif unsupported:
         result['reason'] = 'Unsupported upstream test metadata'

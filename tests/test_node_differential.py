@@ -66,6 +66,12 @@ class NodeDifferentialTests(unittest.TestCase):
                 self.assertIn('status rule', details['reason'])
                 self.assertEqual(details['status_rules'][0]['file'], 'root.status')
                 root_status.unlink()
+                body.write_text("spawn(process.execPath, [], { 'detached': true }).unref()")
+                row['official']['sha256'] = sha256(body)
+                details = runner.case_details(root, inventory, row['path'])
+                self.assertIn('detached', details['reason'])
+                body.write_text('require("../common")')
+                row['official']['sha256'] = sha256(body)
                 config.write_text('canonical driver with extra options')
                 self.assertIn('configuration', runner.case_details(root, inventory, row['path'])['reason'])
             for path, classification, driver in (
