@@ -1,5 +1,7 @@
 # Node 26 parity plan
 
+[Executor cards and SDD review gates](node-26-execution.md)
+
 **Decision:** retain Node 26.5.1 as the regression reference and add Node
 26.15.0 as the first release target. It was the newest 26.x entry in the
 [official release index](https://nodejs.org/dist/index.json) when this plan was
