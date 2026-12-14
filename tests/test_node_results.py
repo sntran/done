@@ -80,6 +80,38 @@ class ResultTests(unittest.TestCase):
             self.observation('TAP version 13\nok 1 - b\n1..1\n'), self.observation()))
         self.assertTrue(report['reference_unstable'])
 
+    def test_signatures_ignore_ephemeral_tap_descriptions_not_stable_labels(self):
+        def tap(root, pid, duration, label='reads'):
+            name = f'{label} "{root}" pid={pid} ({duration}ms)'
+            return (f'TAP version 13\n# Subtest: {name}\n'
+                    f'    ok 1 - {name}\n    1..1\nok 1 - {name}\n1..1\n')
+        texts = [tap('/tmp/reference-one/fixture.js', 123, '1.25'),
+                 tap('/tmp/reference-two/fixture.js', 456, '9.75'),
+                 tap(r'C:\temp\candidate\fixture.js', 789, '0.01')]
+        raw = self.report(*(self.observation(text) for text in texts))
+        snapshot = copy.deepcopy(raw)
+        classified = results.classify_report(raw)
+        self.assertFalse(classified['reference_unstable'])
+        self.assertTrue(classified['comparable_pass'])
+        self.assertEqual(classified['raw_report'], snapshot)
+        for row, text in zip(classified['files'][0]['observations'], texts):
+            self.assertEqual(row['tap']['subtests'][0]['id'], 1)
+            self.assertIn(row['tap']['subtests'][0]['name'], text)
+            self.assertEqual(Path(row['logs']['stdout']['path']).read_text(), text)
+        changed_label = results.classify_report(self.report(
+            self.observation(texts[0]),
+            self.observation(tap('/tmp/other/file.js', 111, '2.0', 'writes')),
+            self.observation(texts[2])))
+        self.assertTrue(changed_label['reference_unstable'])
+        # Bare assertion numbers and relative API names are semantic, not PIDs/paths.
+        self.assertNotEqual(results.semantic_label('read/write case 12'),
+                            results.semantic_label('read/write case 13'))
+        self.assertEqual(results.semantic_label('read/write case 12'), 'read/write case 12')
+        self.assertEqual(results.semantic_label('fetch https://example.test/a'),
+                         'fetch https://example.test/a')
+        self.assertEqual(results.semantic_label('elapsed_ms=12.25 PID: 98'),
+                         'elapsed_ms=<duration> PID: <pid>')
+
     def test_killed_timeout_missing_prerequisite_and_not_run(self):
         for status, code in [('crash', -9), ('timeout', -9), ('blocked-launch', 0), ('not-run', 0)]:
             with self.subTest(status=status):

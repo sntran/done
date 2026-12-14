@@ -196,10 +196,33 @@ def classify_observation(observation):
                 spec_summary=summary, raw_status=raw, logs=copy.deepcopy(observation.get('logs', {})))
 
 
+def semantic_label(text):
+    """Mask explicitly ephemeral label fields, never IDs or arbitrary numbers.
+
+    Absolute path tokens (POSIX, drive-letter or UNC), labeled PIDs and explicit
+    timing fields are observation details. Relative paths, assertion numbers and
+    other description prose remain semantic. This is a comparison-only view;
+    parsed descriptions and hash-verified logs are never rewritten.
+    """
+    if text is None:
+        return None
+    text = re.sub(r"(?<![\w/\\:])(?:[A-Za-z]:[\\/]|/|\\\\)[^\s\"'<>),;]*",
+                  '<absolute-path>', text)
+    text = re.sub(r'\b(pid\s*[:=]?\s*)\d+\b', r'\1<pid>', text, flags=re.I)
+    text = re.sub(r'\b((?:duration(?:_ms)?|elapsed(?:_ms)?)\s*[:=]\s*)'
+                  r'\d+(?:\.\d+)?(?:\s*(?:ms|s|us|ns))?\b',
+                  r'\1<duration>', text, flags=re.I)
+    return re.sub(r'\(\d+(?:\.\d+)?\s*(?:ms|s|us|ns)\)', '(<duration>)', text)
+
+
 def signature(row):
-    # Timing, diagnostics, PIDs and absolute paths in log prose are not compared.
+    def node_signature(node):
+        return (node['id'], node['status'], semantic_label(node['name']),
+                semantic_label(node['reason']), semantic_label(node.get('subtest_name')),
+                node.get('plan'), tuple(node_signature(child) for child in node['children']))
+
     return (row['status'], row['tap']['recognized'], row['tap']['valid'], row['tap']['plan'],
-            row['tap']['subtests'], row['spec_summary'])
+            tuple(node_signature(node) for node in row['tap']['subtests']), row['spec_summary'])
 
 
 def summarize(files):
