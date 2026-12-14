@@ -56,6 +56,11 @@ Paired Windows execution remains A5.
 Node pass/pass, dOne fail, and no comparable pass. Comparison-only normalization
 of ephemeral TAP paths, PIDs, and timings leaves raw output and IDs intact.
 
+**A6 checkpoint:** The frozen Linux selection has 335 paired passes, 16
+reference-pass/dOne-fail, 5 reference-pass/dOne-skip, 3 both-skip, and 1
+reference-skip/dOne-pass. The gap queue can attach verified reruns and keep
+reduced-fixture diagnostics separate. Those diagnostics do not close A6.
+
 For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` after each card. For integration cards also run the named CLI/OS checks: a passing classifier unit test cannot qualify a runtime.
 
 ## Batch B — repair observable behavior, one cause per dispatch
@@ -74,5 +79,12 @@ For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` aft
 | C4 · ABI feasibility (start after A1) | Sol: separate cards for stable Node-API and V8/C++ addons. Begin with a tiny compiled addon exporting a numeric result; then callbacks, buffers, worker teardown and prebuilt loading. Keep fixtures under tests/abi and generated modules under build/. | A real module loads, returns the expected result and survives teardown under both runtimes on each claimed platform. Report loader vs ABI failures separately. |
 | C5 · Tooling feasibility (start after A1) | Sol: separate inspector protocol, breakpoint, CPU profile, heap snapshot, coverage and VM-context probes. Start with retrieving a real paused frame and resuming the program. | Validate actual frames/profile contents and observable program completion. Document a blocker and backend decision if QuickJS cannot implement the contract; V8 is not an automatic fallback. |
 | C6 · Release audit (B/C gates) | Fresh Sol auditor: check scripts/package_runtime.py, release reports, README and docs/NODE-COMPAT.md against the reviewed source. | Rebuild clean, run both OS matrices, source-hidden and app gates, measure installed size, verify packaged SHA256SUMS and launch packaged bytes. List unresolved rows; do not award full parity while required surfaces remain unresolved. |
+
+**C1 complete:** [The shard tool](../../scripts/node_shards.py) partitions all
+5,901 and 6,583 official test entries, respectively. Independent spec and
+quality reviews passed through `8e60fbf`. Collection only imports individual
+runner evidence; omitted and unsupported entries stay not-run. Merge
+revalidates the plan, source and artifact identities, and logged observations.
+The partition is not a runnable-case count or a parity claim.
 
 **Handoff after the first batch:** publish exact counts per version/OS and a ranked list of reproduced causes, not an estimated completion percentage. Scope later fix cards from those results; a plan written before discovery cannot responsibly prescribe their patches.
