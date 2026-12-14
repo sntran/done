@@ -63,8 +63,11 @@ class NodeDifferentialTests(unittest.TestCase):
                 root_status = root / 'test/root.status'
                 root_status.write_text('[$mode==debug]\nparallel/test-sample: SLOW\n')
                 details = runner.case_details(root, inventory, row['path'])
-                self.assertIn('status rule', details['reason'])
+                self.assertIsNone(details['reason'])
                 self.assertEqual(details['status_rules'][0]['file'], 'root.status')
+                self.assertEqual(details['status_rules'][0]['condition'], '[$mode==debug]')
+                root_status.write_text('[$mode==debug]\nparallel/test-sample: SKIP\n')
+                self.assertIn('status rule', runner.case_details(root, inventory, row['path'])['reason'])
                 root_status.write_text('[true]\nparallel/test-sample: SLOW\n')
                 details = runner.case_details(root, inventory, row['path'])
                 self.assertIsNone(details['reason'])

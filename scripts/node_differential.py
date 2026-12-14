@@ -130,8 +130,9 @@ def case_details(source, inventory, case):
     result.update(flags=flags, env=variables, unsupported_metadata=unsupported, status_rules=rules)
     if DETACHED_OPTION.search(body):
         result['reason'] = 'Explicitly detached children are outside process-group cleanup'
-    elif any(rule['condition'] != '[true]' or
-             rule['rule'].split(':', 1)[1].strip() != 'SLOW' for rule in rules):
+    # The pinned driver runs SLOW cases by default, whether or not their
+    # condition matches. Keep the rule in evidence without blocking launch.
+    elif any(rule['rule'].split(':', 1)[1].strip() != 'SLOW' for rule in rules):
         result['reason'] = 'Matching upstream status rule requires suite-driver evaluation'
     elif unsupported:
         result['reason'] = 'Unsupported upstream test metadata'
