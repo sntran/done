@@ -15,6 +15,7 @@ CASES = {
     'node_fs_compat.cjs': 'NODE_FS_COMPAT_PASS\n',
     'node_callbacks.cjs': 'NODE_CALLBACKS_PASS\n',
     'node_buffer_threads.cjs': 'NODE_BUFFER_THREAD_PASS\n',
+    'node_async_ancestry.cjs': 'NODE_ASYNC_ANCESTRY_PASS\n',
     'node_async_iterator_close.cjs': 'NODE_ASYNC_ITERATOR_PASS\n',
     'node_child_process.cjs': 'NODE_CHILD_PROCESS_PASS\n',
     'node_write_validation.cjs': 'NODE_WRITE_VALIDATION_PASS\n',

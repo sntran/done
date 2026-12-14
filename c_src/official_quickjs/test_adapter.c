@@ -840,8 +840,33 @@ int main(void)
     test_boolean(ctx,
         "async function asyncFrame(){globalThis.asyncError=new Error('x')};"
         "asyncFrame();(()=>{let f=asyncError.stack.find("
-        "x=>x.getFunctionName()==='asyncFrame');return !!f&&f.isAsync()&&!f.isToplevel()})()",
-        "async frame reports function kind");
+        "x=>x.getFunctionName()==='asyncFrame');return !!f&&!f.isAsync()&&!f.isToplevel()})()",
+        "active async function is not a suspended async CallSite");
+    run(ctx,
+        "Error.prepareStackTrace=undefined;"
+        "async function stackLeaf(){await 0;return new Error('async')};"
+        "async function stackCaller(){return await stackLeaf()};"
+        "Error.stackTraceLimit=1;"
+        "stackCaller().then(e=>globalThis.boundedAsync=e)");
+    drain(rt);
+    JS_RunGC(rt);
+    test_boolean(ctx,
+        "boundedAsync.stack.includes('at stackLeaf')&&!boundedAsync.stack.includes('stackCaller')",
+        "fallback async stack observes the capture-time limit");
+    run(ctx,
+        "Error.stackTraceLimit=2;"
+        "stackCaller().then(e=>globalThis.fallbackAsync=e);"
+        "const shared=stackLeaf();"
+        "async function leftAwaiter(){return await shared};"
+        "async function rightAwaiter(){return await shared};"
+        "leftAwaiter().then(e=>globalThis.sharedAsync=e);rightAwaiter();");
+    drain(rt);
+    JS_RunGC(rt);
+    test_boolean(ctx, "fallbackAsync.stack.includes('at async stackCaller (adapter-test.js:')",
+        "fallback formats the saved awaiter and bytecode position after settlement and GC");
+    test_boolean(ctx, "!sharedAsync.stack.includes('Awaiter')",
+        "shared promise awaits are not attributed to either concurrent caller");
+    run(ctx, "Error.stackTraceLimit=10;Error.prepareStackTrace=(e,s)=>s;");
     test_boolean(ctx,
         "function evaluator(){return eval(\"new Error('eval')\")};"
         "evaluator().stack.some(x=>x.isEval())", "eval frame reports eval origin");

@@ -1,0 +1,199 @@
+Follow existing native Promise reactions to capture suspended async callers.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -331,6 +331,8 @@
+     JSValue done_promise_parent;
+     int done_promise_parent_active;
+     int done_building_stack;
++    /* Borrowed only while the native await callback is running its bytecode. */
++    struct JSAsyncFunctionState *done_resuming_async;
+     JSValue done_stack_skip;
+     int done_stack_skip_active;
+     JSValue *done_kept_objects;
+@@ -2368,6 +2370,8 @@
+     e = list_entry(rt->job_list.next, JSJobEntry, link);
+     list_del(&e->link);
+     ctx = e->realm;
++    struct JSAsyncFunctionState *done_previous_async = rt->done_resuming_async;
++    rt->done_resuming_async = NULL;
+     JSValue done_previous = rt->done_capture_job ?
+         rt->done_capture_job(ctx, rt->done_job_opaque) : JS_UNDEFINED;
+     if (rt->done_set_job)
+@@ -2392,6 +2396,7 @@
+             *pctx = NULL;
+     }
+     JS_FreeContext(ctx);
++    rt->done_resuming_async = done_previous_async;
+     return ret;
+ }
+ 
+@@ -7612,9 +7617,10 @@
+ 
+ /* if filename != NULL, an additional level is added with the filename
+    and line number information (used for parse error). */
+-static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
+-                            const char *filename, int line_num, int col_num,
+-                            int backtrace_flags)
++static void build_backtrace_with_awaiters(JSContext *ctx, JSValueConst error_obj,
++                                          const char *filename, int line_num, int col_num,
++                                          int backtrace_flags,
++                                          const DoneAwaitFrame *awaiters, int count)
+ {
+     int done_original_flags = backtrace_flags;
+     JSStackFrame *sf;
+@@ -7692,7 +7698,19 @@
+     dbuf_free(&dbuf);
+     JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
+                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+-    done_prepare_backtrace(ctx, error_obj, filename, line_num, col_num, done_original_flags);
++    done_prepare_backtrace(ctx, error_obj, filename, line_num, col_num, done_original_flags,
++                           awaiters, count);
++}
++
++static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
++                            const char *filename, int line_num, int col_num,
++                            int backtrace_flags)
++{
++    if (ctx->rt->done_resuming_async && !ctx->rt->done_building_stack)
++        done_build_async_backtrace(ctx, error_obj, filename, line_num, col_num, backtrace_flags);
++    else
++        build_backtrace_with_awaiters(ctx, error_obj, filename, line_num, col_num,
++                                      backtrace_flags, NULL, 0);
+ }
+ 
+ /* Note: it is important that no exception is returned by this function */
+@@ -21218,11 +21236,16 @@
+     return 0;
+ }
+ 
+-static void js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s)
+-{
++static void js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s, BOOL resumed)
++{
++    JSRuntime *rt = ctx->rt;
++    JSAsyncFunctionState *previous = rt->done_resuming_async;
+     JSValue func_ret, ret2;
+ 
++    if (resumed)
++        rt->done_resuming_async = s;
+     func_ret = async_func_resume(ctx, s);
++    rt->done_resuming_async = previous;
+     if (s->is_completed) {
+         if (JS_IsException(func_ret)) {
+             JSValue error;
+@@ -21295,7 +21318,7 @@
+         /* return value of await */
+         s->frame.cur_sp[-1] = JS_DupValue(ctx, arg);
+     }
+-    js_async_function_resume(ctx, s);
++    js_async_function_resume(ctx, s, TRUE);
+     return JS_UNDEFINED;
+ }
+ 
+@@ -21316,7 +21339,7 @@
+         return JS_EXCEPTION;
+     }
+ 
+-    js_async_function_resume(ctx, s);
++    js_async_function_resume(ctx, s, FALSE);
+ 
+     async_func_free(ctx->rt, s);
+ 
+@@ -53984,6 +54007,96 @@
+     JSValue done_context;
+ } JSPromiseReactionData;
+ 
++/* The result capability owns the promise, and its native reactions already
++ * own and trace their suspended awaiters. Walk that graph without invoking JS.
++ * Stop on shared awaits instead of choosing a potentially unrelated caller. */
++static JSAsyncFunctionState *done_unique_awaiter(JSAsyncFunctionState *state)
++{
++    enum { MAX_PROMISE_REACTIONS = 1024 };
++    JSPromiseFunctionData *resolve = JS_GetOpaque(state->resolving_funcs[0],
++                                                  JS_CLASS_PROMISE_RESOLVE_FUNCTION);
++    if (!resolve)
++        return NULL;
++    JSPromiseData *promise = JS_GetOpaque(resolve->promise, JS_CLASS_PROMISE);
++    if (!promise || promise->promise_state != JS_PROMISE_PENDING)
++        return NULL;
++
++    JSAsyncFunctionState *awaiter = NULL;
++    struct list_head *el;
++    int examined = 0;
++    list_for_each(el, &promise->promise_reactions[0]) {
++        if (++examined > MAX_PROMISE_REACTIONS)
++            return NULL;
++        JSPromiseReactionData *reaction = list_entry(el, JSPromiseReactionData, link);
++        JSValue handler = reaction->handler;
++        if (!JS_IsObject(handler) || JS_VALUE_GET_OBJ(handler)->class_id != JS_CLASS_ASYNC_FUNCTION_RESOLVE)
++            continue;
++        if (awaiter)
++            return NULL;
++        awaiter = JS_VALUE_GET_OBJ(handler)->u.async_function_data;
++    }
++    return awaiter;
++}
++
++enum { DONE_MAX_AWAIT_FRAMES = 64 };
++
++static int done_collect_awaiters(JSContext *ctx, DoneAwaitFrame *awaiters)
++{
++    JSAsyncFunctionState *anchor = ctx->rt->done_resuming_async;
++    BOOL anchor_visible = FALSE;
++    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
++        if (frame->js_mode & JS_MODE_BACKTRACE_BARRIER)
++            return 0;
++        anchor_visible |= frame == &anchor->frame;
++    }
++    if (!anchor_visible ||
++        JS_VALUE_GET_OBJ(anchor->frame.cur_func)->u.func.function_bytecode->realm != ctx)
++        return 0;
++
++    JSAsyncFunctionState *seen[DONE_MAX_AWAIT_FRAMES + 1];
++    seen[0] = anchor;
++    JSAsyncFunctionState *state = anchor;
++    int count = 0;
++    while (count < DONE_MAX_AWAIT_FRAMES) {
++        state = done_unique_awaiter(state);
++        if (!state || state->is_completed || !state->frame.cur_sp ||
++            (state->frame.js_mode & JS_MODE_BACKTRACE_BARRIER))
++            break;
++        int i = 0;
++        while (i <= count && seen[i] != state)
++            i++;
++        if (i <= count)
++            break;
++        JSValue function = state->frame.cur_func;
++        JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
++        if (bytecode->realm != ctx)
++            break;
++        awaiters[count++] = (DoneAwaitFrame){
++            JS_DupValue(ctx, function),
++            (state->frame.js_mode & JS_MODE_STRICT) ?
++                JS_UNDEFINED : JS_DupValue(ctx, state->this_val),
++            state->frame.cur_pc - bytecode->byte_code_buf - 1,
++        };
++        seen[count] = state;
++    }
++    return count;
++}
++
++static void done_build_async_backtrace(JSContext *ctx, JSValueConst error,
++                                       const char *filename, int line, int column, int flags)
++{
++    DoneAwaitFrame awaiters[DONE_MAX_AWAIT_FRAMES];
++    int count = done_collect_awaiters(ctx, awaiters);
++
++    /* The retained functions own the bytecode; nothing here outlives this
++     * capture. Lazy formatting receives only the copied CallSite values. */
++    build_backtrace_with_awaiters(ctx, error, filename, line, column, flags, awaiters, count);
++    for (int i = 0; i < count; i++) {
++        JS_FreeValue(ctx, awaiters[i].function);
++        JS_FreeValue(ctx, awaiters[i].receiver);
++    }
++}
++
+ JSPromiseStateEnum JS_PromiseState(JSContext *ctx, JSValue promise)
+ {
+     JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);

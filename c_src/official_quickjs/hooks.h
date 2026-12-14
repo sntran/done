@@ -16,5 +16,12 @@ static int done_initialize_import_meta(JSContext *, JSModuleDef *);
 static void done_promise_hook(JSContext *, int, JSValue, JSValue);
 static int done_keep_target(JSContext *, JSValue);
 static void done_clear_kept(JSRuntime *);
-static void done_prepare_backtrace(JSContext *, JSValue, const char *, int, int, int);
+typedef struct DoneAwaitFrame {
+    JSValue function;
+    JSValue receiver;
+    int pc_offset;
+} DoneAwaitFrame;
+static void done_build_async_backtrace(JSContext *, JSValue, const char *, int, int, int);
+static void done_prepare_backtrace(JSContext *, JSValue, const char *, int, int, int,
+                                   const DoneAwaitFrame *, int);
 #endif
