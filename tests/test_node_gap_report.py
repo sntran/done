@@ -168,3 +168,30 @@ class OfficialAttachmentTests(unittest.TestCase):
         self.assertEqual(linux['status'], 'not-run')
         self.assertEqual(linux['attempts'][0]['observations'][2]['reason'], 'Unsupported prerequisite')
         self.assertEqual(result['pending_official_runs'], 2)
+
+    def test_blocked_launch_remains_pending_for_each_required_observer(self):
+        import json
+        from node_release import release_pin
+        windows = self.report('windows')
+        raw = json.loads(windows.read_text())
+        raw['platform'] = 'win-x64'
+        raw['candidate']['loader_sha256'] = None
+        raw['reference']['archive_sha256'] = release_pin('26.15.0', 'win-x64')['sha256']
+        windows.write_text(json.dumps(raw))
+        for label in ('reference-1', 'reference-2', 'candidate'):
+            path = self.report('blocked-' + label)
+            raw = json.loads(path.read_text())
+            blocked = next(row for row in raw['observations'] if row['label'] == label)
+            blocked.update(status='blocked-launch', returncode=None, reason='Process start denied')
+            path.write_text(json.dumps(raw))
+            with self.subTest(label=label):
+                result = self.attach([path, windows])
+                platforms = result['gaps'][0]['official'][0]['platforms']
+                self.assertEqual(platforms['linux-x64']['status'], 'not-run')
+                self.assertEqual(platforms['win-x64']['status'], 'observed')
+                attempt = platforms['linux-x64']['attempts'][0]
+                preserved = next(row for row in attempt['observations'] if row['label'] == label)
+                self.assertEqual(preserved['status'], 'blocked-launch')
+                self.assertEqual(preserved['reason'], 'Process start denied')
+                self.assertEqual(result['pending_official_runs'], 1)
+                self.assertFalse(result['official_retested'])

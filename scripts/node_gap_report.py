@@ -164,7 +164,8 @@ def attach_reports(queue, inventory_paths, reports=(), diagnostics=()):
                 attempt['fixture_scope'], attempt['fixture_scope_proof'] = read_evidence(sidecar)
             target = mapping['platforms'][key[1]]
             target['diagnostics' if diagnostic else 'attempts'].append(attempt)
-            complete = all(row['status'] != 'not-run' for row in raw['observations'])
+            complete = all(row['status'] not in {'not-run', 'blocked-launch'}
+                           for row in raw['observations'])
             if not diagnostic and complete:
                 target.update(status='observed', reason=None)
     targets = [target for gap in result['gaps'] for mapping in gap['official']
