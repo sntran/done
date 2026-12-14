@@ -85,6 +85,13 @@ for unsupported `--expose-internals`; the public fs stack gap has a separate
 callback-promisifier cause. Windows policy blocked these newer bytes at
 launch; the earlier A5 result does not qualify them.
 
+**B3 worker checkpoint:** The Node `BroadcastChannel` argument and closed-state
+fix passed both independent reviews. On Linux APE `e8f3dae6…`, both pinned
+Nodes and both dOne entry points passed the focused test, including unchanged
+Web behavior and serialization exception identity. Reduced replays of the
+unmodified upstream test hit the next, separate MessageChannel serialization
+error mismatch. This does not close the worker group or the file queue.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
