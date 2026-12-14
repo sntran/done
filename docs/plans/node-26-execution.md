@@ -36,7 +36,7 @@ For each card the controller sends the following prompt **with the complete card
 - [x] **A2 · Inventory without executing** (lower; A1). Create `scripts/node_inventory.py` and `tests/test_node_inventory.py`. Inventory the release's test suites, suite configs, native and WPT drivers, fixtures and test entries; classify non-JS suites explicitly. Use the union of relative paths and byte digests to map vendored vs official: identical, changed, official-only, vendored-only. Do not use the vendored runnable filter as the official denominator. Unit fixture: four paths, one of each relation; a support fixture must not become an executable case. Command: `python3 scripts/node_inventory.py --release 26.15.0 --output build/node-parity/26.15.0/inventory.json`. Repeat for 26.5.1. Gate: two inventories, deterministic order, class totals reconcile, no test executed.
 - [x] **A3 · Linux paired runner** (Sol; A2). Create `scripts/node_differential.py` and `tests/test_node_differential.py`. Start with individual JS entry files from the inventory. Reuse the existing saved-candidate identity and child dispatch helpers. Invoke the pinned Node executable twice and the explicit Linux loader + saved image + `node` once; use three independent fixture trees, caches and working directories. Preserve upstream flags and env directives; record unsupported ones instead of dropping them. Test with a fixture that spawns bare node and one that spawns process.execPath; verify each child's executable digest. Negative: altered candidate bytes must prevent all execution. Acceptance command: `python3 scripts/node_differential.py --release 26.15.0 --candidate-record build/node-expansion/phase17 --case parallel/test-path-join.js`. Expect three measured observations of the same test body. On a fresh checkout, create a saved record from a successful build first; never substitute a host Node for missing dOne.
 - [x] **A4 · Result classification** (lower; A3). Create `scripts/node_results.py` and `tests/test_node_results.py`; integrate into A3. Keep pass, fail, skip, partial skip, timeout, crash, blocked launch and not-run distinct. Preserve nested TAP IDs/status when available; a silent exit-zero assertion file has a file result and no invented subtests. A test whose reference observations disagree is unstable, not comparable. Test nested skip with successful process exit, nonzero exit after passing subtests, different reference outcomes, killed child and missing prerequisite. Gate: per-file totals sum to selected count; subtests cannot inflate file totals.
-- [ ] **A5 · Windows paired runner** (Sol; A3–4). Add the Windows backend to `scripts/node_differential.py` and a paired job to `.github/workflows/runtime.yml`; keep the existing Windows smoke gate. Use the pinned Windows node.exe, a native Windows working directory and the exact Linux-built APE. Exercise paths with spaces, PATH dispatch, process.execPath, timeouts and process-tree cleanup. Do not assume a .cmd wrapper works for direct CreateProcess launches: prove child hashes or report unsupported dispatch. Run A3's path case and child fixtures on a Windows runner. Record policy-blocked process starts separately. Gate: same candidate digest on both OSes and real Windows reference evidence, not translated Linux results.
+- [x] **A5 · Windows paired runner** (Sol; A3–4). Add the Windows backend to `scripts/node_differential.py` and a paired job to `.github/workflows/runtime.yml`; keep the existing Windows smoke gate. Use the pinned Windows node.exe, a native Windows working directory and the exact Linux-built APE. Exercise paths with spaces, PATH dispatch, process.execPath, timeouts and process-tree cleanup. Do not assume a .cmd wrapper works for direct CreateProcess launches: prove child hashes or report unsupported dispatch. Run A3's path case and child fixtures on a Windows runner. Record policy-blocked process starts separately. Gate: same candidate digest on both OSes and real Windows reference evidence, not translated Linux results.
 - [ ] **A6 · Freeze the gap queue** (lower; A4, then append Windows after A5). Add `scripts/node_gap_report.py` and `tests/test_node_gap_report.py`. Derive work items from raw observations, keyed by release/platform/file; include both commands, logs, owner area and first divergent behavior. Against the existing phase17 extended report the historical reconciliation must be 335 paired passes, 16 ref-pass/dOne-fail, 5 ref-pass/dOne-skip, 3 both-skip and 1 ref-skip/dOne-pass. Re-run those 21 paths in the official lane on both versions; a removed or modified upstream path gets a mapping, never a fabricated comparison. Do not assume 21 failures carry forward.
 
 **A1–A3 checkpoint:** All six archives verified. The official inventories contain
@@ -49,12 +49,20 @@ not-run. Add general process-tree containment before broad unattended sharding.
 The isolated child hash checks passed, but an earlier dOne `process.execPath`
 child timed out at the same budget. Retain both results as a reliability gap.
 A3 collects process observations; A4 owns TAP classification and parity results.
-Paired Windows execution remains A5.
 
 **A4 checkpoint:** Independent spec and quality reviews passed through
 `a66c03e`. Replay of the first path comparison verifies log hashes and retains
 Node pass/pass, dOne fail, and no comparable pass. Comparison-only normalization
 of ephemeral TAP paths, PIDs, and timings leaves raw output and IDs intact.
+
+**A5 checkpoint:** Both native Windows releases passed the unchanged path test
+twice. The same APE as the Linux run (`40b3da50…`) failed the extra-global
+assertion; the test body and Job cleanup were verified. Reference children
+matched their pinned executable hashes. File-based `process.execPath`
+children matched the dOne hash on both Windows comparisons; bare `node`
+remains unsupported there. Inline quoted eval is a separate argument-handling
+failure. Independent reviews passed for the runner and evidence, not for
+Windows runtime parity.
 
 **A6 checkpoint:** The frozen Linux selection has 335 paired passes, 16
 reference-pass/dOne-fail, 5 reference-pass/dOne-skip, 3 both-skip, and 1
@@ -68,6 +76,14 @@ For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` aft
 - [x] **B1 · Async ancestry reproducer** (Sol; A3–4). Create `tests/node_async_ancestry.cjs`. Compare nested awaits, two concurrent callers, a synchronous throw, an unrelated promise and a bounded stackTraceLimit. Start from the unchanged test-assert-async.js and test-fs-access.js bodies. Record which real caller is missing or leaks; do not pin V8's whole stack string. Deliver the minimal red comparison and ownership diagram before choosing a patch. Keep a known-red diagnostic out of the passing CI gate until B2.
 - [ ] **B2 · Repair the confirmed cause** (Sol; B1). Follow the await path from promise reaction through the C adapter and stack preparation. Choose a tracked Bellard/facade patch or a Node polyfill patch according to B1's evidence. Record where ancestry is captured, bounded, traced and released. Add the now-green fixture to `scripts/node_features.py`. Build with `python3 scripts/ape.py --optimize --jobs 2`; run `make test-adapter-asan test-buffer-ownership`, the fixture in both entry points, and both unchanged files via A3. Negative: no cross-chain frames. Do not synthesize function names or change the baseline allowlist to obtain green.
 - [ ] **B3 · Drain the 21-file queue** (A6; independent of B2 except shared cause/files). Controller creates a fresh card **per root cause**, not one assignment to fix all 21. Batch by fs reads/Dirent, util/callbacks, hash stream, module resolution, workers and skip prerequisites. Each card must name the observed difference, reproducing command, tracked patch/fixture paths, one negative control and unchanged upstream retest. If a test examines private implementation details, retain an internal-compatibility row and separately test the public effect. Exit: the historical 356 reference-passing files pass on the frozen lane; unresolved rows stay open.
+
+**B2 checkpoint:** The optimized Linux APE `36f7d74c…` passes the bounded
+await fixture through both entry points, with sanitizer and buffer checks
+green. The unchanged assert test reaches the extra-global assertion instead
+of failing the missing `rejects` frame. The unchanged fs test remains not-run
+for unsupported `--expose-internals`; the public fs stack gap has a separate
+callback-promisifier cause. Windows policy blocked these newer bytes at
+launch; the earlier A5 result does not qualify them.
 
 ## Batch C — expand scope without losing the denominator
 
