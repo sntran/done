@@ -112,6 +112,20 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(results.semantic_label('elapsed_ms=12.25 PID: 98'),
                          'elapsed_ms=<duration> PID: <pid>')
 
+    def test_quoted_absolute_paths_with_spaces_are_not_semantic(self):
+        paths = ('/tmp/reference one/fixture.js', r'C:\temp\reference two\fixture.js',
+                 r'\\host\path\candidate three\fixture.js')
+        texts = [f'TAP version 13\nok 1 - reads "{path}" in order\n1..1\n' for path in paths]
+        report = self.report(*(self.observation(text) for text in texts))
+        classified = results.classify_report(report)
+        self.assertFalse(classified['reference_unstable'])
+        self.assertTrue(classified['comparable_pass'])
+        self.assertEqual(classified['raw_report'], report)
+        self.assertEqual(results.semantic_label("reads '/tmp/a b' not 'relative case'"),
+                         "reads '<absolute-path>' not 'relative case'")
+        self.assertEqual(results.semantic_label('gets "https://example.test/a b"'),
+                         'gets "https://example.test/a b"')
+
     def test_killed_timeout_missing_prerequisite_and_not_run(self):
         for status, code in [('crash', -9), ('timeout', -9), ('blocked-launch', 0), ('not-run', 0)]:
             with self.subTest(status=status):

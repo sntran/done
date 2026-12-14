@@ -206,6 +206,8 @@ def semantic_label(text):
     """
     if text is None:
         return None
+    text = re.sub(r"""(?P<quote>["'])(?:[A-Za-z]:[\\/]|/|\\\\)[^\r\n]*?(?P=quote)""",
+                  r'\g<quote><absolute-path>\g<quote>', text)
     text = re.sub(r"(?<![\w/\\:])(?:[A-Za-z]:[\\/]|/|\\\\)[^\s\"'<>),;]*",
                   '<absolute-path>', text)
     text = re.sub(r'\b(pid\s*[:=]?\s*)\d+\b', r'\1<pid>', text, flags=re.I)
