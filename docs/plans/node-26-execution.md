@@ -85,6 +85,12 @@ for unsupported `--expose-internals`; the public fs stack gap has a separate
 callback-promisifier cause. Windows policy blocked these newer bytes at
 launch; the earlier A5 result does not qualify them.
 
+The broader Linux feature gate remains open. Matching staged runs reproduced a
+Rust op-driver teardown panic after worker-collections stalled. The older
+baseline also has worker watchdog failures and timeouts, but those runs did not
+show the same panic. Keep the independent focused passes and the failed broader
+gate distinct.
+
 **B3 worker checkpoint:** The Node `BroadcastChannel` argument and closed-state
 fix passed both independent reviews. On Linux APE `e8f3dae6…`, both pinned
 Nodes and both dOne entry points passed the focused test, including unchanged
