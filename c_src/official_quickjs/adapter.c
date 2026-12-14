@@ -710,7 +710,12 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
         if (await_count)
             done_write_stack_frame(ctx, &async_baseline, JS_UNDEFINED, filename, line, column, FALSE);
     }
-    for (JSStackFrame *sf = rt->current_stack_frame; sf && index < (uint32_t)limit; sf = sf->prev_frame) {
+    /* A resumed function is the bottom of the synchronous continuation.
+     * The native Promise reaction and the host's microtask drain below it
+     * are not callers and must not consume slots needed by real awaiters. */
+    JSStackFrame *resume_boundary = await_count ? &rt->done_resuming_async->frame : NULL;
+    for (JSStackFrame *sf = rt->current_stack_frame; sf && index < (uint32_t)limit;
+         sf = sf == resume_boundary ? NULL : sf->prev_frame) {
         if (sf->js_mode & JS_MODE_BACKTRACE_BARRIER) break;
         if (skipping) {
             if (js_strict_eq(ctx, sf->cur_func, rt->done_stack_skip)) skipping = 0;
