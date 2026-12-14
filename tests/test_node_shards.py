@@ -1,5 +1,7 @@
 """Official denominator partitioning and fail-closed evidence merging."""
 import copy
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import sys
@@ -109,6 +111,8 @@ class NodeShardTests(unittest.TestCase):
                 path.write_bytes(b'')
                 logs[stream] = dict(path=str(path), bytes=0, sha256=shards.hashlib.sha256(b'').hexdigest())
             raw['observations'].append(dict(label=label, status='exit-zero', returncode=0,
+                                           file_sha256_before=case['source_sha256'],
+                                           file_sha256_after=case['source_sha256'],
                                            file_unchanged=True, logs=logs))
         return raw
 
@@ -134,6 +138,81 @@ class NodeShardTests(unittest.TestCase):
         Path(raw['observations'][0]['logs']['stdout']['path']).write_text('changed')
         with self.assertRaisesRegex(ValueError, 'log bytes'):
             shards.merge(plan, [result])
+
+    def test_measured_source_identity_and_mutation_evidence(self):
+        plan = self.plan(1)
+        case = plan['shards'][0]['cases'][1]
+        raw = self.measured(plan, case)
+        for changes in ({'file_sha256_before': 'b' * 64},
+                        {'file_sha256_after': 'b' * 64},
+                        {'file_sha256_before': None},
+                        {'file_sha256_after': 'invalid', 'file_unchanged': False},
+                        {'file_unchanged': False}):
+            altered = copy.deepcopy(raw)
+            altered['observations'][0].update(changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'source'):
+                shards.collect(plan, 0, [altered])
+        valid = shards.collect(plan, 0, [raw])
+        forged = copy.deepcopy(valid)
+        forged['rows'][1]['raw_report']['observations'][0]['file_sha256_before'] = 'b' * 64
+        with self.assertRaisesRegex(ValueError, 'source'):
+            shards.merge(plan, [forged])
+        for after in ('b' * 64, None):
+            mutated = copy.deepcopy(raw)
+            mutated['observations'][2].update(file_sha256_after=after, file_unchanged=False)
+            result = shards.merge(plan, [shards.collect(plan, 0, [mutated])])
+            self.assertEqual(result['comparable_pass_count'], 0)
+            self.assertEqual(result['files'][1]['observations'][2]['status'], 'fail')
+
+    def test_platform_loader_identity(self):
+        for platform in shards.PLATFORMS:
+            plan = shards.make_plan(self.path, platform, 1)
+            case = plan['shards'][0]['cases'][1]
+            for loader in (None, '', 'invalid', 'd' * 64):
+                raw = self.measured(plan, case)
+                raw['candidate']['loader_sha256'] = loader
+                valid = loader == 'd' * 64 if platform == 'linux-x64' else loader is None
+                with self.subTest(platform=platform, loader=loader):
+                    if valid:
+                        shards.collect(plan, 0, [raw])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'loader'):
+                            shards.collect(plan, 0, [raw])
+
+            raw = self.measured(plan, case)
+            del raw['candidate']['loader_sha256']
+            with self.assertRaisesRegex(ValueError, 'loader'):
+                shards.collect(plan, 0, [raw])
+
+    def test_reduced_fixture_evidence_cannot_count_as_production(self):
+        plan = self.plan(1)
+        case = plan['shards'][0]['cases'][1]
+        raw = self.measured(plan, case)
+        raw['qualification'] = {'qualified': False, 'reason': 'reduced-fixture preflight'}
+        with self.assertRaisesRegex(ValueError, 'qualif'):
+            shards.collect(plan, 0, [raw])
+        del raw['qualification']
+        raw['official_lane_qualified'] = False
+        with self.assertRaisesRegex(ValueError, 'qualif'):
+            shards.collect(plan, 0, [raw])
+        del raw['official_lane_qualified']
+        raw['source']['fixture_scope'] = 'reduced'
+        with self.assertRaisesRegex(ValueError, 'qualif'):
+            shards.collect(plan, 0, [raw])
+        del raw['source']['fixture_scope']
+        report_path = Path(self.temp.name) / 'result.json'
+        report_path.write_text(json.dumps(raw))
+        (report_path.parent / 'reduced-fixture-scope.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'reduced-fixture'):
+            shards.read_report(report_path)
+        plan_path = Path(self.temp.name) / 'plan.json'
+        plan_path.write_text(json.dumps(plan))
+        output_path = Path(self.temp.name) / 'shard.json'
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            shards.main(['collect', '--plan', str(plan_path), '--index', '0',
+                         '--result', str(report_path), '--output', str(output_path)])
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(output_path.exists())
 
     @unittest.skipUnless(all((ROOT / 'build/node-parity' / release / 'inventory.json').exists()
                              for release in ('26.5.1', '26.15.0')),

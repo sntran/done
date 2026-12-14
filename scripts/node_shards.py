@@ -27,6 +27,22 @@ def read(path):
     return json.loads(Path(path).read_bytes())
 
 
+def read_report(path):
+    """Import A3 evidence without silently promoting known reduced preflights.
+
+    Historical unmarked reports remain accepted. A copied raw report without its
+    sidecar cannot independently certify fixture-tree provenance.
+    """
+    path = Path(path)
+    if (path.parent / 'reduced-fixture-scope.json').exists():
+        raise ValueError('Unqualified reduced-fixture observation: ' + str(path))
+    return read(path)
+
+
+def valid_sha256(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) is not None
+
+
 def make_plan(inventory_path, platform, count):
     if platform not in PLATFORMS:
         raise ValueError('Unsupported platform')
@@ -83,6 +99,11 @@ def identity(plan):
 
 
 def validate_raw(plan, case, raw):
+    qualification = raw.get('qualification')
+    if (raw.get('official_lane_qualified') is False
+            or (isinstance(qualification, dict) and qualification.get('qualified') is False)
+            or 'fixture_scope' in raw.get('source', {})):
+        raise ValueError('Unqualified fixture-scope observation cannot count in the official lane')
     if (raw['schema_version'] != 1 or raw['release'] != plan['release']
             or raw['platform'] != plan['platform']
             or raw['source']['inventory_sha256'] != plan['inventory']['sha256']
@@ -97,6 +118,15 @@ def validate_raw(plan, case, raw):
     if any(row['status'] != 'not-run' for row in raw['observations']):
         if raw.get('reference', {}).get('archive_sha256') != release_pin(plan['release'], plan['platform'])['sha256']:
             raise ValueError('Mismatched pinned reference archive identity')
+    for row in raw['observations']:
+        if row['status'] == 'not-run':
+            continue
+        before, after = row.get('file_sha256_before'), row.get('file_sha256_after')
+        if (before != case['source_sha256'] or not valid_sha256(before)
+                or 'file_sha256_after' not in row
+                or (after is not None and not valid_sha256(after))
+                or row.get('file_unchanged') is not (before == after)):
+            raise ValueError('Inconsistent observed source identity or mutation evidence: ' + case['path'])
     classified = node_results.classify_report(raw)
     return classified['files'][0]
 
@@ -145,6 +175,11 @@ def candidate_identity(rows):
                     or value[2] != 'quickjs' or value[3] != 'official'
                     or not isinstance(value[4], str) or not re.fullmatch('[0-9a-f]{64}', value[4])):
                 raise ValueError('Missing measured candidate identity')
+            loader = value[1]
+            if ('loader_sha256' not in candidate
+                    or (raw['platform'] == 'linux-x64' and not valid_sha256(loader))
+                    or (raw['platform'] == 'win-x64' and loader is not None)):
+                raise ValueError('Invalid platform loader identity')
             identities.add(value)
     if len(identities) > 1:
         raise ValueError('Mismatched candidate identities')
@@ -205,7 +240,7 @@ def main(argv=None):
         if args.command == 'plan':
             result = make_plan(args.inventory, args.platform, args.count)
         elif args.command == 'collect':
-            result = collect(read(args.plan), args.index, [read(path) for path in args.result])
+            result = collect(read(args.plan), args.index, [read_report(path) for path in args.result])
         else:
             result = merge(read(args.plan), [read(path) for path in args.shard])
         with args.output.open('x', encoding='utf-8') as output:
