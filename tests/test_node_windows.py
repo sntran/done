@@ -1,5 +1,8 @@
 """Native Job containment, Windows dispatch boundaries and offline classifier gate."""
 import json
+import io
+import hashlib
+import tarfile
 import os
 from pathlib import Path
 import sys
@@ -11,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import node_windows
 import node_results
+import node_differential
+import node_release
 
 
 class WindowsBackendTests(unittest.TestCase):
@@ -34,6 +39,51 @@ class WindowsBackendTests(unittest.TestCase):
                 classified = node_results.classify_report(report)
             self.assertFalse(classified['comparable_pass'])
             self.assertEqual(classified['file_totals']['candidate']['pass'], 1)
+
+    def test_explicit_build_cache_is_verified_without_using_default_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / 'selected/releases/downloads/source.tar.xz'
+            cache.parent.mkdir(parents=True)
+            cache.write_bytes(b'verified pinned archive')
+            pin = dict(archive=cache.name, sha256=hashlib.sha256(cache.read_bytes()).hexdigest())
+            with patch.object(node_differential, 'release_pin', return_value=pin), \
+                 patch.object(node_differential, 'BUILD', root / 'unrelated-default'):
+                output = node_differential.stage_release_cache('26.15.0', 'source',
+                    root / 'selected', root / 'private')
+                self.assertEqual(output.read_bytes(), cache.read_bytes())
+                cache.write_bytes(b'altered')
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    node_differential.stage_release_cache('26.15.0', 'source',
+                        root / 'selected', root / 'second-private')
+                self.assertFalse((root / 'second-private').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'requires native Windows archive paths')
+    def test_native_source_tar_extended_paths_and_unsupported_members(self):
+        with node_windows.private_directory(prefix='dOne source archive ') as directory:
+            root = node_windows.extended_path(directory)
+            archive = root / 'source.tar.xz'
+            relative = 'node-vfixture/' + 'deep/' * 60 + 'source.js'
+            with tarfile.open(archive, 'w:xz') as source:
+                parent = tarfile.TarInfo('node-vfixture/deep')
+                parent.type = tarfile.DIRTYPE
+                source.addfile(parent)
+                entry = tarfile.TarInfo(relative)
+                body = b'unchanged source'
+                entry.size = len(body)
+                source.addfile(entry, io.BytesIO(body))
+            pin = dict(root='node-vfixture', sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+            extracted = node_release.extract_archive(archive, pin, root / 'extracted')
+            self.assertEqual((extracted / relative.removeprefix('node-vfixture/')).read_bytes(), body)
+            for kind in (tarfile.SYMTYPE, tarfile.FIFOTYPE):
+                with tarfile.open(archive, 'w:xz') as source:
+                    entry = tarfile.TarInfo('node-vfixture/link')
+                    entry.type, entry.linkname = kind, 'target'
+                    source.addfile(entry)
+                pin['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+                with self.assertRaisesRegex(ValueError, 'unsupported'):
+                    node_release.extract_archive(archive, pin, root / 'blocked')
+                self.assertFalse((root / 'blocked').exists())
 
     @unittest.skipUnless(os.name == 'nt', 'requires native Windows Job APIs')
     def test_native_jobs_kill_detached_descendants_on_timeout_and_root_exit(self):

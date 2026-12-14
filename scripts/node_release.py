@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -70,7 +71,26 @@ def extract_archive(archive, pin, destination):
                         target = (fresh / member.name).parent / member.linkname if member.issym() else fresh / member.linkname
                         if not target.resolve().is_relative_to(fresh / pin['root']):
                             raise ValueError('Node archive link escapes release root')
-                source.extractall(fresh, filter='data')
+                if os.name == 'nt':
+                    # Extended Windows paths reject forward separators preserved
+                    # by tarfile's deferred directory chmod. Build each native
+                    # destination from validated PurePosixPath components instead.
+                    # Do not let tarfile silently replace unsupported links with
+                    # copied targets: that changes fixture semantics.
+                    members = source.getmembers()
+                    if any(not (member.isdir() or member.isfile()) for member in members):
+                        raise ValueError('Windows Node source links/special members are unsupported')
+                    for member in members:
+                        relative = _member_path(member.name, pin['root'])
+                        output = fresh.joinpath(*relative.parts)
+                        if member.isdir():
+                            output.mkdir(parents=True, exist_ok=True)
+                        else:
+                            output.parent.mkdir(parents=True, exist_ok=True)
+                            with source.extractfile(member) as content, output.open('wb') as target:
+                                shutil.copyfileobj(content, target)
+                else:
+                    source.extractall(fresh, filter='data')
         extracted = fresh / pin['root']
         if not extracted.is_dir() or extracted.is_symlink():
             raise ValueError('Node archive missing expected root')

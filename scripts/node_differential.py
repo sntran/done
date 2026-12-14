@@ -249,6 +249,20 @@ def runner_revision():
     return head
 
 
+def stage_release_cache(release, kind, build, release_base):
+    """Seed private native preparation only from the explicitly selected cache."""
+    pin = release_pin(release, kind)
+    cached = Path(build) / 'releases/downloads' / pin['archive']
+    if not cached.is_file():
+        return None
+    if sha256(cached) != pin['sha256']:
+        raise ValueError('Cached input has the wrong SHA-256: ' + str(cached))
+    destination = Path(release_base) / 'downloads' / pin['archive']
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cached, destination)
+    return destination
+
+
 def windows_dispatch_checks(node, image, work, run, timeout):
     """Measure both direct CreateProcess child modes; never substitute host Node."""
     tree = work / 'child fixtures with spaces'
@@ -261,7 +275,7 @@ def windows_dispatch_checks(node, image, work, run, timeout):
         path = tree / (mode + '.cjs')
         path.write_text('const {spawnSync}=require("node:child_process");'
                         f'const child=spawnSync({target},["-e",{json.dumps(child)}],'
-                        '{encoding:"utf8",timeout:5000});'
+                        f'{{encoding:"utf8",timeout:{max(1, int(timeout * 800))}}});'
                         'if(child.error) throw child.error;'
                         'if(child.status!==0) throw Error(child.stderr||String(child.signal));'
                         'process.stdout.write(child.stdout);')
@@ -269,7 +283,7 @@ def windows_dispatch_checks(node, image, work, run, timeout):
             candidate = label == 'candidate'
             command = [image, 'node'] if candidate else [node]
             row = observe('dispatch-' + label + '-' + mode, command, [], {}, tree,
-                          path.name, sha256(path), run, min(timeout, 10))
+                          path.name, sha256(path), run, timeout)
             expected = sha256(image if candidate else node)
             body = Path(row['logs']['stdout']['path']).read_text().strip()
             row.update(runtime_label=label, mode=mode, expected_executable_sha256=expected,
@@ -314,14 +328,7 @@ def run_case(release, record, case, timeout, build_dir=None):
             # Keep extraction and executable working trees native, not UNC/WSL.
             release_base = node_windows.extended_path(work / 'releases')
             for kind in ('source', PLATFORM):
-                pin = release_pin(release, kind)
-                cached = BUILD / 'releases/downloads' / pin['archive']
-                if cached.is_file():
-                    if sha256(cached) != pin['sha256']:
-                        raise ValueError('Cached input has the wrong SHA-256: ' + str(cached))
-                    destination_cache = release_base / 'downloads' / pin['archive']
-                    destination_cache.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(cached, destination_cache)
+                stage_release_cache(release, kind, build, release_base)
             source = prepare_release(release, 'source', release_base)
             binary = prepare_release(release, PLATFORM, release_base)
         else:
