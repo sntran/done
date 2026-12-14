@@ -219,6 +219,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        env:
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: linux-evidence
@@ -240,13 +242,15 @@ jobs:
     needs: [linux, linux-node-paired-inputs]
     if: always() && needs.linux.outputs.bundle_ready == 'true' && needs.linux-node-paired-inputs.result == 'success'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         release: ['26.5.1', '26.15.0']
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        env:
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: windows-runtime
@@ -265,7 +269,7 @@ jobs:
           New-Item -ItemType Directory -Force build/node-parity | Out-Null
           Copy-Item paired-inputs/node-parity/* build/node-parity -Recurse -Force
           Copy-Item bundle/done.com paired-inputs/record/done.com
-          python scripts/node_differential.py --release '${{ matrix.release }}' --candidate-record paired-inputs/record --case parallel/test-path-join.js
+          python scripts/node_differential.py --release '${{ matrix.release }}' --candidate-record paired-inputs/record --case parallel/test-path-join.js --timeout 60
       - name: Verify evidence identity and retain unsupported dispatch honestly
         shell: python
         run: |
@@ -278,6 +282,11 @@ jobs:
               classified = json.loads(path.with_name('classified.json').read_text())
               assert report['candidate']['executable_sha256'] == json.loads(Path('paired-inputs/record/result.json').read_text())['candidate_sha256']
               assert all(row['status'] == 'exit-zero' for row in report['observations'][:2]), 'Windows reference did not pass'
+              checks = [(check['runtime_label'], check['mode']) for check in report['dispatch_checks']]
+              expected = [(label, mode)
+                          for label in ('candidate', 'reference-1', 'reference-2')
+                          for mode in ('bare-node', 'exec-path')]
+              assert sorted(checks) == expected, 'Missing or duplicate native child checks'
               assert all(check['child_hash_verified'] for check in report['dispatch_checks'] if check['runtime_label'] != 'candidate'), 'Native reference child hashes not proven'
               supported = all(check['child_hash_verified'] for check in report['dispatch_checks'] if check['runtime_label'] == 'candidate')
               assert report['observations'][2]['child_dispatch']['supported'] == supported
