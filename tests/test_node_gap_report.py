@@ -78,7 +78,7 @@ class OfficialAttachmentTests(unittest.TestCase):
                 body = b'AssertionError: real diagnostic\n' if stream == 'stderr' else b''
                 path.write_bytes(body)
                 logs[stream] = dict(path=str(path), bytes=len(body), sha256=hashlib.sha256(body).hexdigest())
-            observation.update(status='fail', returncode=1, command=['runtime', 'test-gap.js'],
+            observation.update(status='fail', returncode=1, argv=['runtime', 'test-gap.js'],
                 logs=logs, file_sha256_before='b' * 64, file_sha256_after='b' * 64, file_unchanged=True)
         path = folder / 'result.json'
         path.write_text(json.dumps(raw))

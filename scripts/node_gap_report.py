@@ -19,6 +19,8 @@ DIAGNOSTIC = re.compile(r'\b(?:[a-z]*error|exception|expected|skipped|panic|mism
 def observation_summary(observation):
     summary = {key: observation[key] for key in ('status', 'command', 'returncode', 'reason')
                if key in observation}
+    if 'argv' in observation:
+        summary['command'] = observation['argv']
     summary['logs'] = {stream: observation[stream + '_log'] for stream in ('stdout', 'stderr')
                        if stream + '_log' in observation}
     # Preserve the first available diagnostic, not a guess about the root cause.
