@@ -271,11 +271,15 @@ def windows_dispatch_checks(node, image, work, run, timeout):
     child = ('const {createHash}=require("node:crypto");'
              'const {readFileSync}=require("node:fs");'
              'console.log(createHash("sha256").update(readFileSync(process.execPath)).digest("hex"));')
+    (tree / 'child identity.cjs').write_text(child)
     checks = []
     for mode, target in [('bare-node', '"node"'), ('exec-path', 'process.execPath')]:
         path = tree / (mode + '.cjs')
+        # Keep the executable-identity probe independent of inline -e quoting.
+        # The script path still exercises spaces and real CreateProcess argv.
         path.write_text('const {spawnSync}=require("node:child_process");'
-                        f'const child=spawnSync({target},["-e",{json.dumps(child)}],'
+                        'const {join}=require("node:path");'
+                        f'const child=spawnSync({target},[join(__dirname,"child identity.cjs")],'
                         f'{{encoding:"utf8",timeout:{max(1, int(timeout * 800))}}});'
                         'if(child.error) throw child.error;'
                         'if(child.status!==0) throw Error(child.stderr||String(child.signal));'
