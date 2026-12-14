@@ -2,11 +2,15 @@
 """Freeze historical Node gaps and map their source bodies to official releases."""
 
 import argparse
+import copy
 from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 import re
+
+import node_results
+import node_shards
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 DIAGNOSTIC = re.compile(r'\b(?:[a-z]*error|exception|expected|skipped|panic|mismatch(?:ed)?)\b|#\s*skip', re.I)
@@ -76,16 +80,114 @@ def read_evidence(path):
     return json.loads(body), dict(path=str(path.resolve()), sha256=hashlib.sha256(body).hexdigest())
 
 
+def attach_reports(queue, inventory_paths, reports=(), diagnostics=()):
+    """Replay independent observations; retries never replace earlier measurements.
+
+    Reduced fixture reports are useful diagnostics, never official gate evidence.
+    Archive checks validate pinned provenance, not an unrecorded execution claim.
+    """
+    result = copy.deepcopy(queue)
+    plans = {}
+    mappings = {}
+    for path in inventory_paths:
+        for platform in node_shards.PLATFORMS:
+            plan = node_shards.make_plan(path, platform, 1)
+            key = (plan['release'], platform)
+            if key in plans:
+                raise ValueError('Duplicate inventory release: ' + plan['release'])
+            plans[key] = plan
+    for gap in result['gaps']:
+        for mapping in gap['official']:
+            mapping['platforms'] = {}
+            for platform in node_shards.PLATFORMS:
+                plan = plans[(mapping['release'], platform)]
+                case = next((row for row in plan['shards'][0]['cases']
+                             if row['path'] == mapping['path']), None)
+                reason = ('Official source path missing or not an executable entry' if case is None
+                          else case['reason'] or 'No full-scope official observation supplied')
+                mapping['platforms'][platform] = dict(status='not-run', reason=reason,
+                                                       attempts=[], diagnostics=[])
+                mappings[(mapping['release'], platform, mapping['path'])] = (mapping, case)
+    seen = set()
+    for diagnostic, paths in ((False, reports), (True, diagnostics)):
+        for path in paths:
+            path = Path(path)
+            report, proof = read_evidence(path)
+            if proof['path'] in seen or proof['sha256'] in seen:
+                raise ValueError('Duplicate observation report: ' + str(path))
+            seen.update((proof['path'], proof['sha256']))
+            raw = report.get('raw_report', report)
+            key = (raw['release'], raw['platform'], raw['case']['path'])
+            if key not in mappings or mappings[key][1] is None:
+                raise ValueError('Observation is not an executable mapped gap: ' + str(key))
+            mapping, case = mappings[key]
+            plan = plans[key[:2]]
+            if not diagnostic:
+                node_shards.read_report(path)  # Reject adjacent reduced-fixture sidecars.
+            validation = copy.deepcopy(raw)
+            if diagnostic:
+                # Strip only scope disqualifiers for identity/log verification. The
+                # original report and scope proof stay attached and unqualified.
+                validation.pop('qualification', None)
+                validation.pop('official_lane_qualified', None)
+                validation.get('source', {}).pop('fixture_scope', None)
+            file = node_shards.validate_raw(plan, case, validation)
+            measured = any(row['status'] != 'not-run' for row in raw['observations'])
+            if measured:
+                node_shards.candidate_identity([dict(raw_report=validation)])
+                if raw['candidate']['executable_sha256'] != result['candidate_sha256']:
+                    raise ValueError('Observation candidate differs from frozen candidate')
+            observations = []
+            for observation in raw['observations']:
+                classified = next(row for row in file['observations'] if row['label'] == observation['label'])
+                logs = node_results.verified_logs(observation)
+                summary = observation_summary(dict(observation, **logs))
+                summary.update(label=observation['label'], status=classified['status'],
+                               raw_status=observation['status'], classified_reason=classified['reason'],
+                               logs=observation.get('logs', {}))
+                observations.append(summary)
+            attempt = dict(input_report=proof, observations=observations,
+                           comparable_pass=file['comparable_pass'] if not diagnostic else False,
+                           reference_unstable=file['reference_unstable'],
+                           official_lane_qualified=not diagnostic,
+                           candidate=raw.get('candidate'), reference=raw.get('reference'),
+                           source=raw['source'], case=raw['case'])
+            reference, _, candidate = file['observations']
+            divergent = node_results.signature(reference) != node_results.signature(candidate)
+            candidate_summary = next(row for row in observations if row['label'] == 'candidate')
+            attempt['first_divergent_behavior'] = (
+                candidate_summary['diagnostic'] or candidate_summary['classified_reason']
+                or f"Reference {reference['status']}; candidate {candidate['status']}"
+                if divergent and not file['reference_unstable'] else None)
+            sidecar = path.parent / 'reduced-fixture-scope.json'
+            if sidecar.exists():
+                attempt['fixture_scope'], attempt['fixture_scope_proof'] = read_evidence(sidecar)
+            target = mapping['platforms'][key[1]]
+            target['diagnostics' if diagnostic else 'attempts'].append(attempt)
+            complete = all(row['status'] != 'not-run' for row in raw['observations'])
+            if not diagnostic and complete:
+                target.update(status='observed', reason=None)
+    targets = [target for gap in result['gaps'] for mapping in gap['official']
+               for target in mapping['platforms'].values()]
+    result['pending_official_runs'] = sum(target['status'] != 'observed' for target in targets)
+    result['official_retested'] = bool(targets) and result['pending_official_runs'] == 0
+    result['scope'] = 'Frozen historical Linux selection; replayed official observations and separate diagnostics'
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--historical', required=True, type=Path)
     parser.add_argument('--inventory', required=True, type=Path, action='append')
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--official-report', type=Path, action='append', default=[])
+    parser.add_argument('--diagnostic-report', type=Path, action='append', default=[])
     args = parser.parse_args(argv)
     try:
         historical, historical_proof = read_evidence(args.historical)
         inventories, inventory_proofs = zip(*(read_evidence(path) for path in args.inventory))
         result = build_queue(historical, inventories)
+        result = attach_reports(result, args.inventory, args.official_report, args.diagnostic_report)
         result['inputs'] = dict(historical=historical_proof, inventories=list(inventory_proofs))
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open('x', encoding='utf-8') as target:
