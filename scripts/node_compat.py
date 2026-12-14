@@ -179,7 +179,7 @@ def child_node_path(directory, command):
                 wrapper_sha256=sha256(directory / 'node'))
 
 
-def runtime_identity(candidate=False, record=None):
+def runtime_identity(candidate=False, record=None, require_loader=True):
     if candidate or record is not None:
         work = Path(record).resolve() if record is not None else ROOT / 'build/ape-quickjs'
         result = json.loads((work / 'result.json').read_text())
@@ -205,6 +205,8 @@ def runtime_identity(candidate=False, record=None):
         magic = program.read(6)
     if magic != b'MZqFpD':
         raise ValueError('Runtime is not a Cosmopolitan APE artifact')
+    if not require_loader:
+        return artifact, manifest, None
     pin = (manifest['cosmocc'] if record is not None else
            json.loads((ROOT / 'upstream.json').read_text())['cosmocc'])
     loader = ROOT / 'build/toolchains' / ('cosmocc-' + pin['version']) / 'bin/ape-x86_64.elf'

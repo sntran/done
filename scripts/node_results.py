@@ -245,7 +245,9 @@ def classify_report(report):
             for label in LABELS]
     unstable = signature(rows[0]) != signature(rows[1])
     unchanged = all(row.get('file_unchanged') is True for row in observations)
-    comparable = (not unstable and unchanged and all(row['status'] == 'pass' for row in rows)
+    dispatch_supported = all(row.get('child_dispatch', {}).get('supported', True) is True
+                             for row in observations)
+    comparable = (not unstable and unchanged and dispatch_supported and all(row['status'] == 'pass' for row in rows)
                   and signature(rows[0]) == signature(rows[2]))
     file = dict(path=raw['case']['path'], observations=rows,
                 reference_unstable=unstable, comparable_pass=comparable)

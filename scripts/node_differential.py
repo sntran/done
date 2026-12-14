@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Observe one unchanged, pinned Node test on Linux x64 (two Node runs, one dOne run)."""
+"""Observe one unchanged, pinned Node test on Linux or native Windows x64 (two Node runs, one dOne run)."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -18,11 +18,14 @@ import time
 from bootstrap import ROOT, sha256
 import node_compat
 import node_results
+import node_windows
 from node_inventory import official_source
 from node_release import load_releases, prepare_release, release_pin
 
 BUILD = ROOT / 'build/node-parity'
-PLATFORM = 'linux-x64'
+PLATFORM = 'win-x64' if os.name == 'nt' else 'linux-x64'
+RUNNER_SHA256 = sha256(Path(__file__))
+BACKEND_SHA256 = sha256(Path(node_windows.__file__))
 LABELS = ('reference-1', 'reference-2', 'candidate')
 # Both pinned releases have this same, option-free ParallelTestConfiguration.
 PARALLEL_CONFIG_SHA256 = '9b96860e5710c0dfa1d8f2603a364d4687af9b7a592025a38f7d7d34e0082660'
@@ -34,7 +37,8 @@ DIRECTIVES = re.compile(r'//\s+(Flags|Env|RLIMIT_AS):([^\n]*)')
 DETACHED_OPTION = re.compile(r"""(?:\bdetached|'detached'|"detached")\s*:\s*true\b""")
 SCOPED_ENV = {'PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'DENO_DIR', 'NODE_TEST_DIR',
               'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
-              'TEST_SERIAL_ID', 'TEST_THREAD_ID', 'TEST_PARALLEL', 'GITHUB_STEP_SUMMARY'}
+              'TEST_SERIAL_ID', 'TEST_THREAD_ID', 'TEST_PARALLEL', 'GITHUB_STEP_SUMMARY',
+              'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH'}
 
 
 def source_metadata(source):
@@ -57,7 +61,8 @@ def source_metadata(source):
                     unsupported.append('unsupported Env assignment: ' + assignment)
                     continue
                 variables[name] = val
-                if name in SCOPED_ENV:
+                protected = SCOPED_ENV | ({'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT'} if os.name == 'nt' else set())
+                if (name.upper() if os.name == 'nt' else name) in protected:
                     unsupported.append('Env conflicts with isolated runner: ' + name)
     return flags, variables, unsupported
 
@@ -136,7 +141,16 @@ def environment(work, dispatch, variables):
     home, temp, cache = [work / name for name in ('home', 'tmp', 'cache')]
     for path in (home, temp, cache):
         path.mkdir()
-    return dict(PATH=dispatch['directory'] + os.pathsep + os.defpath,
+    system = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT')
+              if os.name == 'nt' and key in os.environ}
+    if os.name == 'nt':
+        roaming, local = home / 'AppData/Roaming', cache / 'Local'
+        roaming.mkdir(parents=True)
+        local.mkdir(parents=True)
+        system.update(USERPROFILE=str(home), APPDATA=str(roaming), LOCALAPPDATA=str(local),
+                      HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):])
+    search = str(Path(system['SystemRoot']) / 'System32') if system.get('SystemRoot') else os.defpath
+    return dict(**system, PATH=dispatch['directory'] + os.pathsep + search,
                 HOME=str(home), TMPDIR=str(temp), TMP=str(temp), TEMP=str(temp),
                 DENO_DIR=str(cache / 'deno'), XDG_CACHE_HOME=str(cache / 'xdg'),
                 XDG_CONFIG_HOME=str(home / '.config'), XDG_DATA_HOME=str(home / '.local/share'),
@@ -159,6 +173,8 @@ def kill_process_group(child):
 
 
 def execute(argv, env, cwd, timeout, output):
+    if os.name == 'nt':
+        return node_windows.execute(argv, env, cwd, timeout, output)
     started = time.monotonic()
     code, reason = None, None
     out, err = [output / (stream + '.log') for stream in ('stdout', 'stderr')]
@@ -191,15 +207,20 @@ def execute(argv, env, cwd, timeout, output):
 def observe(label, command, flags, variables, source, relative, digest, run, timeout):
     output = run / label
     output.mkdir()
-    with tempfile.TemporaryDirectory(prefix='isolated-', dir=output) as temporary:
+    private = node_windows.private_directory if os.name == 'nt' else tempfile.TemporaryDirectory
+    with private(prefix='dOne parity isolated ', **({} if os.name == 'nt' else {'dir': output})) as temporary:
         work = Path(temporary)
         cwd = work / 'source'
-        shutil.copytree(source, cwd, symlinks=True)
+        if os.name == 'nt':
+            shutil.copytree(node_windows.extended_path(source), node_windows.extended_path(cwd), symlinks=True)
+        else:
+            shutil.copytree(source, cwd, symlinks=True)
         case = cwd / relative
         before = sha256(case)
         if before != digest:
             raise ValueError('Isolated test copy has unexpected SHA-256: ' + str(case))
-        dispatch = node_compat.child_node_path(work / 'bin', command)
+        dispatch_helper = node_windows.child_node_path if os.name == 'nt' else node_compat.child_node_path
+        dispatch = dispatch_helper(work / 'bin', command)
         # Only runner literals and verified upstream directives enter the environment.
         env = environment(work, dispatch, variables)
         argv = [*map(str, command), *flags, './' + relative]
@@ -211,60 +232,130 @@ def observe(label, command, flags, variables, source, relative, digest, run, tim
                 **result)
 
 
-def run_case(release, record, case, timeout):
-    if platform.system() != 'Linux' or platform.machine() != 'x86_64':
-        raise ValueError('This runner only supports Linux x64')
+def runner_revision():
+    """Read checkout identity without requiring a host Git on native Windows."""
+    git = ROOT / '.git'
+    head = (git / 'HEAD').read_text().strip()
+    if head.startswith('ref: '):
+        ref = head[5:]
+        direct = git / ref
+        if direct.is_file():
+            head = direct.read_text().strip()
+        else:
+            entries = (git / 'packed-refs').read_text().splitlines()
+            head = next(line.split()[0] for line in entries if line.endswith(' ' + ref))
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', head):
+        raise ValueError('Invalid checkout revision')
+    return head
+
+
+def windows_dispatch_checks(node, image, work, run, timeout):
+    """Measure both direct CreateProcess child modes; never substitute host Node."""
+    tree = work / 'child fixtures with spaces'
+    tree.mkdir()
+    child = ('const {createHash}=require("node:crypto");'
+             'const {readFileSync}=require("node:fs");'
+             'console.log(createHash("sha256").update(readFileSync(process.execPath)).digest("hex"));')
+    checks = []
+    for mode, target in [('bare-node', '"node"'), ('exec-path', 'process.execPath')]:
+        path = tree / (mode + '.cjs')
+        path.write_text('const {spawnSync}=require("node:child_process");'
+                        f'const child=spawnSync({target},["-e",{json.dumps(child)}],'
+                        '{encoding:"utf8",timeout:5000});'
+                        'if(child.error) throw child.error;'
+                        'if(child.status!==0) throw Error(child.stderr||String(child.signal));'
+                        'process.stdout.write(child.stdout);')
+        for label in LABELS:
+            candidate = label == 'candidate'
+            command = [image, 'node'] if candidate else [node]
+            row = observe('dispatch-' + label + '-' + mode, command, [], {}, tree,
+                          path.name, sha256(path), run, min(timeout, 10))
+            expected = sha256(image if candidate else node)
+            body = Path(row['logs']['stdout']['path']).read_text().strip()
+            row.update(runtime_label=label, mode=mode, expected_executable_sha256=expected,
+                       child_hash_verified=row['status'] == 'exit-zero' and body == expected)
+            checks.append(row)
+    return checks
+
+
+def run_case(release, record, case, timeout, build_dir=None):
+    build = Path(build_dir) if build_dir is not None else BUILD
+    if (platform.system(), platform.machine().lower()) not in {('Linux', 'x86_64'), ('Windows', 'amd64'), ('Windows', 'x86_64')}:
+        raise ValueError('This runner only supports Linux or native Windows x64')
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError('Timeout must be a finite positive number of seconds')
+    if os.name == 'nt' and timeout > 0xfffffffe / 1000:
+        raise ValueError('Windows timeout must fit a finite DWORD millisecond budget')
 
     # Validate and snapshot the saved bytes before invoking either reference.
-    artifact, manifest, loader = node_compat.runtime_identity(record=record)
+    artifact, manifest, loader = node_compat.runtime_identity(record=record, require_loader=os.name != 'nt')
     source_pin = release_pin(release, 'source')
-    inventory_path = BUILD / release / 'inventory.json'
+    inventory_path = build / release / 'inventory.json'
     inventory_bytes = inventory_path.read_bytes()
     inventory = json.loads(inventory_bytes)
     if (inventory['release'] != release or inventory['schema_version'] != 1
             or inventory['inputs']['official']['archive_sha256'] != source_pin['sha256']):
         raise ValueError('Inventory does not match the pinned official source release')
-    destination = BUILD / release / PLATFORM / manifest['sha256']
+    destination = build / release / PLATFORM / manifest['sha256']
     destination.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='run-', dir=destination))
 
     with ExitStack() as cleanup:
-        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix='inputs-', dir=run)))
+        private = node_windows.private_directory if os.name == 'nt' else tempfile.TemporaryDirectory
+        work = Path(cleanup.enter_context(private(prefix='dOne parity inputs ', **({} if os.name == 'nt' else {'dir': run}))))
         image = Path(shutil.copy2(artifact, work / artifact.name))
-        ape = Path(shutil.copy2(loader, work / loader.name))
-        image_digest, loader_digest = sha256(image), sha256(ape)
-        if image_digest != manifest['sha256'] or loader_digest != sha256(loader):
+        ape = Path(shutil.copy2(loader, work / loader.name)) if loader else None
+        image_digest, loader_digest = sha256(image), sha256(ape) if ape else None
+        if image_digest != manifest['sha256'] or (loader and loader_digest != sha256(loader)):
             raise ValueError('Candidate or loader changed while preparing the run')
-        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        revision = runner_revision()
 
-        source = cleanup.enter_context(official_source(release))
-        binary = prepare_release(release, PLATFORM)
+        if os.name == 'nt':
+            # Keep extraction and executable working trees native, not UNC/WSL.
+            release_base = node_windows.extended_path(work / 'releases')
+            for kind in ('source', PLATFORM):
+                pin = release_pin(release, kind)
+                cached = BUILD / 'releases/downloads' / pin['archive']
+                if cached.is_file():
+                    if sha256(cached) != pin['sha256']:
+                        raise ValueError('Cached input has the wrong SHA-256: ' + str(cached))
+                    destination_cache = release_base / 'downloads' / pin['archive']
+                    destination_cache.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(cached, destination_cache)
+            source = prepare_release(release, 'source', release_base)
+            binary = prepare_release(release, PLATFORM, release_base)
+        else:
+            source = cleanup.enter_context(official_source(release))
+            binary = prepare_release(release, PLATFORM)
         binary_root = Path(binary['root'])
         cleanup.callback(shutil.rmtree, binary_root.parent)
-        node = binary_root / 'bin/node'
+        node = binary_root / ('node.exe' if os.name == 'nt' else 'bin/node')
         node_digest = sha256(node)
 
         tree = Path(source['root'])
         details = case_details(tree, inventory, case)
         report = dict(schema_version=1, release=release, platform=PLATFORM, run_id=run.name,
-                      runner_revision=revision, runner_sha256=sha256(Path(__file__)),
+                      runner_revision=revision, runner_sha256=RUNNER_SHA256,
+                      backend_sha256=BACKEND_SHA256 if os.name == 'nt' else None,
                       source=dict(archive=source['archive'], archive_sha256=source['archive_sha256'],
                                   inventory_sha256=hashlib.sha256(inventory_bytes).hexdigest()),
                       reference=dict(archive=binary['archive'], archive_sha256=binary['archive_sha256'],
                                      executable=str(node), executable_sha256=node_digest),
                       candidate=dict(record=str(Path(record).resolve()), artifact=str(artifact),
                                      executable=str(image), executable_sha256=image_digest,
-                                     loader=str(ape), saved_loader=str(loader), loader_sha256=loader_digest,
+                                     loader=str(ape) if ape else None, saved_loader=str(loader) if loader else None, loader_sha256=loader_digest,
                                      engine=manifest['engine'], engine_distribution=manifest['engine_distribution']),
                       case=details, timeout_seconds=timeout,
                       workspace_retained=False,
                       status_scope='Preliminary process status; exit-zero is not a parity result.',
                       observations=[])
+        checks = windows_dispatch_checks(node, image, work, run, timeout) if os.name == 'nt' else []
+        report['dispatch_checks'] = checks
         unsupported = [flag for flag in details['flags'] if flag not in CANDIDATE_FLAGS]
-        if details['env'].get('NODE_OPTIONS'):
-            unsupported.append('Env: NODE_OPTIONS=' + details['env']['NODE_OPTIONS'])
+        options = next((value for name, value in details['env'].items()
+                        if (name.upper() if os.name == 'nt' else name) == 'NODE_OPTIONS'), None)
+        if options:
+            unsupported.append('Env: NODE_OPTIONS=' + options)
         for label in LABELS:
             candidate = label == 'candidate'
             if details['reason']:
@@ -272,9 +363,13 @@ def run_case(release, record, case, timeout):
             elif candidate and unsupported:
                 row = not_run(label, timeout, 'Unsupported candidate flags', unsupported)
             else:
-                command = [ape, '-', image, 'node'] if candidate else [node]
+                command = ([image, 'node'] if os.name == 'nt' else [ape, '-', image, 'node']) if candidate else [node]
                 row = observe(label, command, details['flags'], details['env'], tree,
                               'test/' + case, details['source_sha256'], run, timeout)
+            if os.name == 'nt' and row.get('child_dispatch'):
+                supported = all(check['child_hash_verified'] for check in checks if check['runtime_label'] == label)
+                row['child_dispatch']['supported'] = supported
+                row['child_dispatch']['reason'] = None if supported else 'Native child executable hash/Node-mode dispatch not verified; no host Node fallback'
             report['observations'].append(row)
 
     output = run / 'result.json'
@@ -290,10 +385,11 @@ def main(argv=None):
     parser.add_argument('--release', required=True, choices=tuple(load_releases()))
     parser.add_argument('--candidate-record', required=True, type=Path)
     parser.add_argument('--case', required=True, help='exact inventory path relative to test/')
+    parser.add_argument('--build-dir', type=Path, help='native build/node-parity directory; inventory must be present')
     parser.add_argument('--timeout', type=float, default=30, help='per-process timeout in seconds')
     args = parser.parse_args(argv)
     try:
-        output, report = run_case(args.release, args.candidate_record, args.case, args.timeout)
+        output, report = run_case(args.release, args.candidate_record, args.case, args.timeout, args.build_dir)
     except (ValueError, KeyError, OSError) as error:
         parser.error(str(error))
     print(json.dumps(dict(output=str(output), observations={

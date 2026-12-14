@@ -137,6 +137,7 @@ jobs:
           name: linux-evidence
           path: |
             build/ape-quickjs/result.json
+            build/ape-quickjs/inputs.json
             build/ape-quickjs/build.log
             build/ape-quickjs/smoke.log
             build/ape-quickjs/inputs.json
@@ -210,3 +211,82 @@ jobs:
           path: package/
           if-no-files-found: error
           retention-days: 30
+
+  linux-node-paired-inputs:
+    needs: linux
+    if: always() && needs.linux.outputs.bundle_ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: linux-evidence
+          path: linux-evidence
+      - name: Prepare inventories and Linux identity without duplicating the image
+        run: |
+          mkdir -p build/node-paired-inputs/record build/node-parity
+          cp linux-evidence/ape-quickjs/result.json build/node-paired-inputs/record/result.json
+          cp linux-evidence/ape-quickjs/inputs.json build/node-paired-inputs/record/inputs.json
+          for release in 26.5.1 26.15.0; do
+            python3 scripts/node_inventory.py --release "$release" --output "build/node-paired-inputs/node-parity/$release/inventory.json" > "build/node-parity/inventory-$release.log"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: node-paired-inputs
+          path: build/node-paired-inputs/
+          retention-days: 7
+  windows-node-paired:
+    needs: [linux, linux-node-paired-inputs]
+    if: always() && needs.linux.outputs.bundle_ready == 'true' && needs.linux-node-paired-inputs.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['26.5.1', '26.15.0']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: windows-runtime
+          path: bundle
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: node-paired-inputs
+          path: paired-inputs
+      - name: Check native Windows containment and classifier
+        run: |
+          python -m unittest discover -s tests -p test_node_windows.py
+          python -m unittest discover -s tests -p test_node_results.py
+      - name: Measure identical APE against two native pinned Node observations
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/node-parity | Out-Null
+          Copy-Item paired-inputs/node-parity/* build/node-parity -Recurse -Force
+          Copy-Item bundle/done.com paired-inputs/record/done.com
+          python scripts/node_differential.py --release '${{ matrix.release }}' --candidate-record paired-inputs/record --case parallel/test-path-join.js
+      - name: Verify evidence identity and retain unsupported dispatch honestly
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          reports = list(Path('build/node-parity/${{ matrix.release }}/win-x64').glob('*/run-*/result.json'))
+          assert reports, 'No native paired evidence'
+          for path in reports:
+              report = json.loads(path.read_text())
+              classified = json.loads(path.with_name('classified.json').read_text())
+              assert report['candidate']['executable_sha256'] == json.loads(Path('paired-inputs/record/result.json').read_text())['candidate_sha256']
+              assert all(row['status'] == 'exit-zero' for row in report['observations'][:2]), 'Windows reference did not pass'
+              assert all(check['child_hash_verified'] for check in report['dispatch_checks'] if check['runtime_label'] != 'candidate'), 'Native reference child hashes not proven'
+              supported = all(check['child_hash_verified'] for check in report['dispatch_checks'] if check['runtime_label'] == 'candidate')
+              assert report['observations'][2]['child_dispatch']['supported'] == supported
+              if not supported:
+                  assert not classified['comparable_pass'], 'Unsupported dispatch counted as a comparable pass'
+                  print('Candidate child dispatch unsupported for this exact hash; see raw evidence')
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windows-node-paired-${{ matrix.release }}
+          path: build/node-parity/${{ matrix.release }}/win-x64/
+          retention-days: 7
