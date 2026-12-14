@@ -1,0 +1,66 @@
+--- a/ext/web/01_broadcast_channel.js
++++ b/ext/web/01_broadcast_channel.js
+@@ -224,5 +224,12 @@
+ defineEventHandler(BroadcastChannel.prototype, "messageerror");
+ const BroadcastChannelPrototype = BroadcastChannel.prototype;
+ 
+-return { BroadcastChannel, refBroadcastChannel };
++// Internal Node compatibility hook: preserve the WebIDL receiver check and
++// keep the closed-state symbol private to this module.
++function isBroadcastChannelClosed(channel) {
++  webidl.assertBranded(channel, BroadcastChannelPrototype);
++  return channel[_closed];
++}
++
++return { BroadcastChannel, isBroadcastChannelClosed, refBroadcastChannel };
+ })();
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -40,6 +40,9 @@
+   setUntransferableChecker,
+   unrefParentPort,
+ } = core.loadExtScript("ext:deno_web/13_message_port.js");
++const { DOMException } = core.loadExtScript(
++  "ext:deno_web/01_dom_exception.js",
++);
+ const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
+ const { notImplemented } = core.loadExtScript("ext:deno_node/_utils.ts");
+ const {
+@@ -48,6 +51,7 @@
+   ERR_INVALID_ARG_TYPE,
+   ERR_INVALID_ARG_VALUE,
+   ERR_INVALID_URL_SCHEME,
++  ERR_MISSING_ARGS,
+   ERR_OUT_OF_RANGE,
+   ERR_WORKER_INVALID_EXEC_ARGV,
+   ERR_WORKER_MESSAGING_ERRORED,
+@@ -70,6 +74,7 @@
+ const lazyStream = core.createLazyLoader("node:stream");
+ const {
+   BroadcastChannel: WebBroadcastChannel,
++  isBroadcastChannelClosed,
+   refBroadcastChannel,
+ } = core.loadExtScript("ext:deno_web/01_broadcast_channel.js");
+ const { markUntransferable, isUntransferable } = core.loadExtScript(
+@@ -2195,6 +2200,21 @@
+ }
+ 
+ class BroadcastChannel extends WebBroadcastChannel {
++  constructor(name: unknown) {
++    if (arguments.length === 0) throw new ERR_MISSING_ARGS("name");
++    super(name);
++  }
++
++  postMessage(message: unknown) {
++    const closed = isBroadcastChannelClosed(this);
++    if (arguments.length === 0) throw new ERR_MISSING_ARGS("message");
++    if (closed) {
++      throw new DOMException("BroadcastChannel is closed.", "InvalidStateError");
++    }
++    // Do not translate serialization failures, including user-thrown errors.
++    return super.postMessage(message);
++  }
++
+   ref() {
+     this[refBroadcastChannel](true);
+     return this;
