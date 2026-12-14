@@ -17,6 +17,7 @@ import time
 
 from bootstrap import ROOT, sha256
 import node_compat
+import node_results
 from node_inventory import official_source
 from node_release import load_releases, prepare_release, release_pin
 
@@ -278,6 +279,9 @@ def run_case(release, record, case, timeout):
 
     output = run / 'result.json'
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+    # Keep A3 evidence byte-for-byte; A4 produces a separate replayable envelope.
+    classified = node_results.reclassify(output)
+    (run / 'classified.json').write_text(json.dumps(classified, indent=2, sort_keys=True) + '\n')
     return output, report
 
 
