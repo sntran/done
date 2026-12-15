@@ -30,6 +30,8 @@ CASES = {
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
     'node_broadcastchannel_errors.cjs': 'BroadcastChannel argument and closed-state errors: pass\n',
     'node_bootstrap_global.cjs': 'NODE_BOOTSTRAP_GLOBAL_PASS\n',
+    'node_replaceable_globals.cjs': 'NODE_REPLACEABLE_GLOBALS_PASS\n',
+    'node_import_resolution.mjs': 'NODE_IMPORT_RESOLUTION_PASS\n',
     'node_worker_tla.cjs': 'NODE_WORKER_TLA_PASS\n',
     'node_array_from_async.cjs': 'NODE_ARRAY_FROM_ASYNC_PASS\n',
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
@@ -85,9 +87,11 @@ def main():
                                if k in {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
                 environment.update(DENO_DIR=str(work / 'cache' / label / mode / name), NO_COLOR='1', DENO_NO_UPDATE_CHECK='1')
                 environment['PATH'] = dispatch[label]['directory'] + os.pathsep + environment.get('PATH', '')
+                # The fixture creates its own node_modules instead of using a registry.
+                run_options = ['--node-modules-dir=manual'] if name == 'node_import_resolution.mjs' else []
                 command = ([str(node), str(path)] if label == 'node' else
                            [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
-                           [str(loader), str(artifact), 'run', '-A', '--quiet', str(path)])
+                           [str(loader), str(artifact), 'run', '-A', '--quiet', *run_options, str(path)])
                 result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name)
                 result.update(runtime=label, mode=mode, fixture=name)
                 result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected

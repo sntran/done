@@ -1,0 +1,60 @@
+--- a/cli/module_loader.rs
++++ b/cli/module_loader.rs
+@@ -1293,6 +1293,26 @@
+         } else {
+           match err.into_kind() {
+             ResolveWithGraphErrorKind::Resolution(err) => {
++              // Graph-cached imports wrap resolver errors in a range. Keep
++              // the Node code alongside that range rather than flattening it.
++              if let deno_graph::ResolutionError::ResolverError { error, .. } = &err
++                && let Some((_, deno_error::PropertyValue::String(code))) = error
++                  .get_additional_properties()
++                  .find(|(key, _)| key == "code")
++              {
++                #[derive(Debug, thiserror::Error, deno_error::JsError)]
++                #[class(generic)]
++                #[error("{message}")]
++                #[property("code" = self.code.clone())]
++                struct CodedResolutionError {
++                  message: String,
++                  code: String,
++                }
++                return Err(JsErrorBox::from_err(CodedResolutionError {
++                  message: err.to_string_with_range(),
++                  code: code.into_owned(),
++                }));
++              }
+               // todo(dsherret): why do we have a newline here? Document it.
+               return Err(JsErrorBox::type_error(format!(
+                 "{}\n",
+--- a/libs/core/error.rs
++++ b/libs/core/error.rs
+@@ -215,6 +215,12 @@
+ 
+ impl CoreErrorKind {
+   pub fn to_v8_error(&self, scope: &mut v8::PinScope) -> v8::Global<v8::Value> {
++    if let Self::JsBox(error) = self
++      && error.get_additional_properties().any(|(key, _)| key == "code")
++    {
++      let exception = build_js_error_class_exception(scope, error);
++      return v8::Global::new(scope, exception);
++    }
+     let err_string = self.get_message().to_string();
+     let mut error_chain = vec![];
+     let mut intermediary_error: Option<&dyn Error> = Some(&self);
+--- a/libs/core/runtime/bindings.rs
++++ b/libs/core/runtime/bindings.rs
+@@ -1636,6 +1636,13 @@
+     if !has_call_site(scope, arg) {
+       let msg = v8::Exception::create_message(scope, arg);
+       let arg: v8::Local<v8::Object> = arg.try_into().unwrap();
++      // Coded loader errors already carry the resolver's more specific
++      // diagnosis. Do not rebuild them as generic missing-module errors.
++      let code_key = CODE.v8_string(scope).unwrap();
++      if arg.has_own_property(scope, code_key.into()) == Some(true) {
++        scope.throw_exception(arg.into());
++        return;
++      }
+       let message_key = MESSAGE.v8_string(scope).unwrap();
+       let message = arg.get(scope, message_key.into()).unwrap();
+       let mut message: v8::Local<v8::String> = message.try_into().unwrap();

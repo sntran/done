@@ -1,0 +1,62 @@
+--- a/runtime/js/98_global_scope_shared.js
++++ b/runtime/js/98_global_scope_shared.js
+@@ -83,14 +83,13 @@
+ const abortSignal = core.loadExtScript("ext:deno_web/03_abort_signal.js");
+ const loadLocks = core.createLazyLoader("ext:deno_web/locks.js");
+ // node:process is loaded lazily so its closure isn't pulled into the snapshot
+-// build; the `process` global is installed via `propWritableLazyLoaded` below.
++// build; its global accessor loads the module on first use.
+ const lazyProcessMod = core.createLazyLoader("node:process");
+ // node:buffer and node:timers are loaded lazily so their closures (the node
+ // internal foundation: internal/errors, internal/buffer, primordials,
+ // internal_binding/*, internal/util/*, async_hooks, ~22 modules / ~700 SFIs)
+-// are NOT pulled into the eager startup snapshot. The Buffer and node-timer
+-// globals below are installed via propWritableLazyLoaded, so a plain `deno run`
+-// that never touches them skips the deserialization entirely.
++// are NOT pulled into the eager startup snapshot. A plain `deno run`
++// that never touches these globals skips the deserialization entirely.
+ const lazyBufferMod = core.createLazyLoader("node:buffer");
+ const lazyTimersMod = core.createLazyLoader("node:timers");
+ const { loadWebGPU } = core.loadExtScript("ext:deno_webgpu/00_init.js");
+@@ -116,6 +115,23 @@
+   "ext:deno_web/webtransport.js",
+ );
+ 
++// Node exposes process and Buffer as non-enumerable accessors whose setters
++// replace the value without replacing the descriptor, even on a derived receiver.
++function nodeGlobalAccessor(load) {
++  let read = load;
++  return {
++    __proto__: null,
++    get() {
++      return read();
++    },
++    set(value) {
++      read = () => value;
++    },
++    configurable: true,
++    enumerable: false,
++  };
++}
++
+ // https://developer.mozilla.org/en-US/docs/Web/API/WindowOrWorkerGlobalScope
+ const windowOrWorkerGlobalScope = {
+   AbortController: core.propNonEnumerable(abortSignal.AbortController),
+@@ -332,7 +348,7 @@
+     lazyEventSource,
+   ),
+   performance: core.propWritable(performance.performance),
+-  process: core.propWritableLazyLoaded((m) => m.default, lazyProcessMod),
++  process: nodeGlobalAccessor(() => lazyProcessMod().default),
+   setImmediate: core.propWritableLazyLoaded(
+     (m) => m.setImmediate,
+     lazyTimersMod,
+@@ -341,7 +357,7 @@
+     (m) => m.clearImmediate,
+     lazyTimersMod,
+   ),
+-  Buffer: core.propWritableLazyLoaded((m) => m.Buffer, lazyBufferMod),
++  Buffer: nodeGlobalAccessor(() => lazyBufferMod().Buffer),
+   global: core.propWritable(globalThis),
+   reportError: core.propWritable(event.reportError),
+   setInterval: core.propWritableLazyLoaded((m) => m.setInterval, lazyTimersMod),
