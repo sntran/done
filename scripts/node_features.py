@@ -29,6 +29,7 @@ CASES = {
     'node_decipher_final.cjs': 'NODE_DECIPHER_FINAL_PASS\n',
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
     'node_broadcastchannel_errors.cjs': 'BroadcastChannel argument and closed-state errors: pass\n',
+    'node_bootstrap_global.cjs': 'NODE_BOOTSTRAP_GLOBAL_PASS\n',
     'node_worker_tla.cjs': 'NODE_WORKER_TLA_PASS\n',
     'node_array_from_async.cjs': 'NODE_ARRAY_FROM_ASYNC_PASS\n',
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
