@@ -66,8 +66,15 @@ Windows runtime parity.
 
 **A6 checkpoint:** The frozen Linux selection has 335 paired passes, 16
 reference-pass/dOne-fail, 5 reference-pass/dOne-skip, 3 both-skip, and 1
-reference-skip/dOne-pass. The gap queue can attach verified reruns and keep
-reduced-fixture diagnostics separate. Those diagnostics do not close A6.
+reference-skip/dOne-pass. Full-source Linux replay of the 21 queued files on
+each release used the frozen APE `40b3da50…`, not the newer fixes. All pinned
+reference executions passed. On 26.5.1, dOne had 13 failures and one timeout;
+on 26.15.0 it had 14 failures. On each release seven further files remained
+not-run because their candidate flags were unsupported. No queued file
+qualified as a paired pass. Unexpected globals masked other behavior in
+several cases; stack ancestry, fs stat results, module error semantics and
+worker behavior also diverged. The native Windows replay is incomplete.
+Reduced-fixture diagnostics are separate and do not close A6.
 
 For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` after each card. For integration cards also run the named CLI/OS checks: a passing classifier unit test cannot qualify a runtime.
 
@@ -115,5 +122,11 @@ quality reviews passed through `8e60fbf`. Collection only imports individual
 runner evidence; omitted and unsupported entries stay not-run. Merge
 revalidates the plan, source and artifact identities, and logged observations.
 The partition is not a runnable-case count or a parity claim.
+
+**C2 private-bootstrap checkpoint:** Both pinned Linux Nodes and both entry
+points of APE `63eb0941…` passed the focused
+[bootstrap regression](../../tests/node_bootstrap_global.cjs), including
+worker and forked IPC startup. The unchanged Node 26.15.0 path test no
+longer reports `nodeBootstrap`, but still fails on other unexpected globals.
 
 **Handoff after the first batch:** publish exact counts per version/OS and a ranked list of reproduced causes, not an estimated completion percentage. Scope later fix cards from those results; a plan written before discovery cannot responsibly prescribe their patches.
