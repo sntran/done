@@ -1,0 +1,15 @@
+{
+  "name": "done-c3-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "dependencies": {
+    "@done-c3/math": "1.0.0"
+  },
+  "imports": {
+    "#local": "./local helper.mjs"
+  }
+}

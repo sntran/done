@@ -177,6 +177,7 @@ make node-npm                   # offline npm install, clean npm ci and package 
 python3 scripts/node_compat.py --candidate --check-baseline  # before replacing the export
 python3 scripts/node_compat.py --candidate-record build/node-expansion/saved --extended
 python3 scripts/node_apps.py --candidate
+python3 scripts/node_workspace.py --candidate  # offline ESM workspace, child identity and HTTP bytes
 python3 scripts/node_compat.py --discover
 python3 scripts/node_compat.py --extended  # 360 files; all gaps remain failures/skips
 python3 scripts/node_compat.py --filter test-next-tick

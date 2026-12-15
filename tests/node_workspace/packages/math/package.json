@@ -1,0 +1,11 @@
+{
+  "name": "@done-c3/math",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./index.mjs"
+    },
+    "./extra": "./extra.mjs"
+  }
+}
