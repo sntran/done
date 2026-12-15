@@ -293,6 +293,18 @@ jobs:
               if not supported:
                   assert not classified['comparable_pass'], 'Unsupported dispatch counted as a comparable pass'
                   print('Candidate child dispatch unsupported for this exact hash; see raw evidence')
+      - name: Exercise the offline workspace against both Node releases
+        if: matrix.release == '26.15.0'
+        run: python scripts/node_workspace.py --record paired-inputs/record
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && matrix.release == '26.15.0'
+        with:
+          name: windows-node-workspace
+          path: |
+            build/node-workspace/*/results.json
+            build/node-workspace/*/*/app/*.log
+            build/node-workspace/*/*/install/*.log
+          retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
