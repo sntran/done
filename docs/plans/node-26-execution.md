@@ -105,6 +105,25 @@ baseline also has worker watchdog failures and timeouts, but those runs did not
 show the same panic. Keep the independent focused passes and the failed broader
 gate distinct.
 
+**B2/B3 Linux replay (December 16):** On
+`d9a784c1150755133764463deec6e55e05c59a68a7954c291f689021c4aef6b9`,
+the official runner classified unchanged `parallel/test-assert-async.js`
+as a comparable pass on both releases (two references and one candidate per
+release). Both CLI entry points passed the bounded ancestry case. The
+[adapter](../../c_src/official_quickjs/adapter.c) qualifies a callable owner
+only when an own data property points at that function. It retains strings,
+not a strict receiver, and releases them with the bounded await-frame array.
+The 117 observations in that image's Linux feature run passed. This is not
+a rerun of the frozen selection.
+
+Direct checks on the same image reached the real UV binding via
+`--expose-internals`. The [official runner](../../scripts/node_differential.py)
+now probes both disabled and enabled CommonJS behavior for each image before
+admitting that flag. This does not establish ESM internal imports, all private
+bindings, or `NODE_OPTIONS` parity. The unchanged fs-access case still required
+an async object-method frame; fs-promises passed the callable-owner check
+and then rejected the behavior of `FileHandle.read(0, …)`.
+
 **B3 worker checkpoint:** The Node `BroadcastChannel` argument and closed-state
 fix passed both independent reviews. On Linux APE `e8f3dae6…`, both pinned
 Nodes and both dOne entry points passed the focused test, including unchanged
@@ -143,6 +162,15 @@ identity and arguments, and 32,788 bytes over three HTTP writes. The
 failed both workspace comparisons at the ten-second child timeout. The
 separate paired dispatch check did verify a child hash after about 31 seconds
 on 26.15.0. Local Application Control refusals are separate from these runs.
+
+The [December 16 hosted comparison](https://github.com/sntran/done/actions/runs/49797139780)
+passed both Windows workspace pairs on APE `1030ce05…`, including exact
+child identity and payload. The separate ten-second latency check **failed**:
+the two dOne children took 30,318 and 30,357 ms, vs 133 and 124 ms for Node.
+Bare `node` returned ENOENT in the paired dispatch probe. A local native
+Windows run of `d9a784c1…` reproduced the PATH problem with executable files
+that launched by absolute path. It also measured 31,745 ms for a child
+sharing the parent cache vs 5,200 ms with a separate cache.
 
 **C4/C5 Linux x64 feasibility:** Run
 `python3 scripts/node_backend.py --record <saved-record>` with GCC and G++.
