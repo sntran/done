@@ -1,0 +1,26 @@
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -1018,11 +1018,12 @@
+     // require in worker_threads - this should be rewritten to use proper
+     // CJS/ESM loading
+     if (moduleSpecifier) {
+-      globalThis.require = lazyModule().createRequire(
++      const workerRequire = lazyModule().createRequire(
+         StringPrototypeStartsWith(moduleSpecifier, "data:")
+           ? `${Deno.cwd()}/[worker eval]`
+           : moduleSpecifier,
+       );
++      ObjectDefineProperty(globalThis, "require", core.propNonEnumerable(workerRequire));
+     }
+ 
+     // Per-event-name listener map so the same listener reference
+@@ -1132,8 +1133,8 @@
+             nativeAddEventListener("message", onmessageForwarder);
+           }
+         },
++        // Preserve the global scope's existing enumerability.
+         configurable: true,
+-        enumerable: true,
+       });
+     }
+ 

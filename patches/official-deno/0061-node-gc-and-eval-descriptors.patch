@@ -1,0 +1,151 @@
+--- a/cli/factory.rs
++++ b/cli/factory.rs
+@@ -1360,6 +1360,8 @@
+       argv: cli_options.argv().clone(),
+       node_cli_mode: cli_options.node_cli_mode(),
+       node_expose_internals: cli_options.node_expose_internals(),
++      node_expose_gc: cli_options.node_cli_mode() && cli_options.v8_flags().iter()
++        .any(|flag| matches!(flag.as_str(), "--expose-gc" | "--expose_gc")),
+       // This optimization is only available for "run" subcommand
+       // because we need to register new ops for testing and jupyter
+       // integration.
+--- a/cli/lib/worker.rs
++++ b/cli/lib/worker.rs
+@@ -281,6 +281,7 @@
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
+   pub node_expose_internals: bool,
++  pub node_expose_gc: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -495,6 +496,7 @@
+           node_cli_mode: shared.options.node_cli_mode,
+           // Node workers receive their own flag selection in worker metadata.
+           node_expose_internals: false,
++          node_expose_gc: shared.options.node_expose_gc,
+           argv0: shared.options.argv0.clone(),
+           node_debug: shared.options.node_debug.clone(),
+           node_cluster_unique_id: shared.options.node_cluster_unique_id.clone(),
+@@ -733,6 +735,7 @@
+         args: shared.options.argv.clone(),
+         node_cli_mode: shared.options.node_cli_mode,
+         node_expose_internals: shared.options.node_expose_internals,
++        node_expose_gc: shared.options.node_expose_gc,
+         cpu_count: std::thread::available_parallelism()
+           .map(|p| p.get())
+           .unwrap_or(1),
+--- a/cli/rt/run.rs
++++ b/cli/rt/run.rs
+@@ -1794,6 +1794,7 @@
+     argv: metadata.argv,
+     node_cli_mode: false,
+     node_expose_internals: false,
++    node_expose_gc: false,
+     log_level: WorkerLogLevel::Info,
+     enable_testing_features: false,
+     has_node_modules_dir,
+--- a/runtime/worker_bootstrap.rs
++++ b/runtime/worker_bootstrap.rs
+@@ -110,6 +110,7 @@
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
+   pub node_expose_internals: bool,
++  pub node_expose_gc: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -155,6 +156,7 @@
+       argv0: None,
+       node_cli_mode: false,
+       node_expose_internals: false,
++      node_expose_gc: false,
+       node_debug: None,
+       node_cluster_unique_id: None,
+       node_cluster_sched_policy: None,
+@@ -224,6 +226,8 @@
+   // node CLI mode
+   bool,
+   // node --expose-internals
++  bool,
++  // node --expose-gc
+   bool,
+ );
+ 
+@@ -263,6 +267,7 @@
+       self.disable_offscreen_canvas,
+       self.node_cli_mode,
+       self.node_expose_internals,
++      self.node_expose_gc,
+     );
+ 
+     bootstrap.serialize(ser).unwrap()
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -684,12 +684,19 @@
+   }
+ }
+ 
+-function configureNodeGlobalScope(prototype) {
++function configureNodeGlobalScope(prototype, exposeGc) {
++  internals.__nodeExposeGc = exposeGc;
++  if (exposeGc && ObjectHasOwn(globalThis, "gc")) {
++    ObjectDefineProperty(globalThis, "gc", {
++      __proto__: null, enumerable: true, configurable: false,
++    });
++  } else {
++    delete globalThis.gc;
++  }
+   hideNodeGlobals([
+     "Intl",
+     "WebAssembly",
+     "ShadowRealm",
+-    "gc",
+     "Deno",
+     "createImageBitmap",
+     "caches",
+@@ -1252,7 +1259,7 @@
+     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
+ 
+     if (nodeCliMode) {
+-      configureNodeGlobalScope(Window.prototype);
++      configureNodeGlobalScope(Window.prototype, runtimeOptions[22]);
+       hideNodeGlobals([
+         "self",
+         "alert",
+@@ -1438,7 +1445,7 @@
+     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
+ 
+     if (nodeCliMode && workerType === "node") {
+-      configureNodeGlobalScope(DedicatedWorkerGlobalScope.prototype);
++      configureNodeGlobalScope(DedicatedWorkerGlobalScope.prototype, runtimeOptions[22]);
+       hideNodeGlobals([
+         "location",
+         "name",
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -1038,7 +1038,11 @@
+           ? `${Deno.cwd()}/[worker eval]`
+           : moduleSpecifier,
+       );
+-      ObjectDefineProperty(globalThis, "require", core.propNonEnumerable(workerRequire));
++      if (internals.__nodeCliMode && !maybeWorkerMetadata?.[0]?.isEval) {
++        ObjectDefineProperty(globalThis, "require", core.propNonEnumerable(workerRequire));
++      } else {
++        globalThis.require = workerRequire;
++      }
+     }
+ 
+     // Per-event-name listener map so the same listener reference
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1845,6 +1845,9 @@
+       return;
+     }
+     internals.__nodeProcessBootstrapped = true;
++    if (runningOnMainThread && internals.__nodeExposeGc) {
++      ArrayPrototypePush(execArgv, "--expose-gc");
++    }
+     if (runningOnMainThread && internals.__nodeExposeInternals) {
+       ArrayPrototypePush(execArgv, "--expose-internals");
+     }

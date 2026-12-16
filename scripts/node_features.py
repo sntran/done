@@ -13,6 +13,7 @@ from node_compat import child_node_path, execute, extract, runtime_identity
 CASES = {
     'node_structured_clone.mjs': 'STRUCTURED_CLONE_PASS\n',
     'node_fs_compat.cjs': 'NODE_FS_COMPAT_PASS\n',
+    'node_fs_access_ancestry.cjs': 'NODE_FS_ACCESS_ANCESTRY_PASS\n',
     'node_callbacks.cjs': 'NODE_CALLBACKS_PASS\n',
     'node_buffer_threads.cjs': 'NODE_BUFFER_THREAD_PASS\n',
     'node_async_ancestry.cjs': 'NODE_ASYNC_ANCESTRY_PASS\n',
@@ -30,6 +31,7 @@ CASES = {
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
     'node_broadcastchannel_errors.cjs': 'BroadcastChannel argument and closed-state errors: pass\n',
     'node_bootstrap_global.cjs': 'NODE_BOOTSTRAP_GLOBAL_PASS\n',
+    'node_global_surface.cjs': 'NODE_GLOBAL_SURFACE_PASS\n',
     'node_replaceable_globals.cjs': 'NODE_REPLACEABLE_GLOBALS_PASS\n',
     'node_import_resolution.mjs': 'NODE_IMPORT_RESOLUTION_PASS\n',
     'node_worker_tla.cjs': 'NODE_WORKER_TLA_PASS\n',
@@ -92,6 +94,8 @@ def main():
                 command = ([str(node), str(path)] if label == 'node' else
                            [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
                            [str(loader), str(artifact), 'run', '-A', '--quiet', *run_options, str(path)])
+                if name == 'node_global_surface.cjs' and label == 'done':
+                    command.append('--web' if mode == 'run' else '--done')
                 result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name)
                 result.update(runtime=label, mode=mode, fixture=name)
                 result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected

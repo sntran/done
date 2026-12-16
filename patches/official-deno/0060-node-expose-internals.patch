@@ -1,0 +1,447 @@
+--- a/cli/args/mod.rs
++++ b/cli/args/mod.rs
+@@ -1103,6 +1103,10 @@
+ 
+   pub fn node_cli_mode(&self) -> bool {
+     self.flags.internal.node_cli_mode
++  }
++
++  pub fn node_expose_internals(&self) -> bool {
++    self.flags.internal.node_expose_internals
+   }
+ 
+   pub fn ca_data(&self) -> &Option<CaData> {
+--- a/cli/factory.rs
++++ b/cli/factory.rs
+@@ -1359,6 +1359,7 @@
+     Ok(LibMainWorkerOptions {
+       argv: cli_options.argv().clone(),
+       node_cli_mode: cli_options.node_cli_mode(),
++      node_expose_internals: cli_options.node_expose_internals(),
+       // This optimization is only available for "run" subcommand
+       // because we need to register new ops for testing and jupyter
+       // integration.
+--- a/cli/lib/worker.rs
++++ b/cli/lib/worker.rs
+@@ -280,6 +280,7 @@
+   pub location: Option<Url>,
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
++  pub node_expose_internals: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -492,6 +493,8 @@
+           auto_serve: shared.options.auto_serve,
+           has_node_modules_dir: shared.options.has_node_modules_dir,
+           node_cli_mode: shared.options.node_cli_mode,
++          // Node workers receive their own flag selection in worker metadata.
++          node_expose_internals: false,
+           argv0: shared.options.argv0.clone(),
+           node_debug: shared.options.node_debug.clone(),
+           node_cluster_unique_id: shared.options.node_cluster_unique_id.clone(),
+@@ -729,6 +732,7 @@
+         deno_version: crate::version::DENO_VERSION_INFO.deno.to_string(),
+         args: shared.options.argv.clone(),
+         node_cli_mode: shared.options.node_cli_mode,
++        node_expose_internals: shared.options.node_expose_internals,
+         cpu_count: std::thread::available_parallelism()
+           .map(|p| p.get())
+           .unwrap_or(1),
+--- a/cli/lib.rs
++++ b/cli/lib.rs
+@@ -921,7 +921,8 @@
+   // If we were invoked through a `node` shim (a symlink/hardlink named `node`
+   // pointing at this binary), translate the Node.js CLI args to Deno args.
+   // Done here, before any threads are spawned, because it may set env vars.
+-  let (args, node_cli_mode) = node_compat_shim::maybe_rewrite_node_arg0(args);
++  let (args, node_cli_mode, node_expose_internals) =
++    node_compat_shim::maybe_rewrite_node_arg0(args);
+   let future = async move {
+     let roots = LibWorkerFactoryRoots::default();
+ 
+@@ -968,6 +969,7 @@
+       Err(err) => return (Err(err), initial_cwd),
+     };
+     flags.internal.node_cli_mode = node_cli_mode;
++    flags.internal.node_expose_internals = node_expose_internals;
+ 
+     if waited_unconfigured_runtime.is_none() {
+       init_v8(&flags);
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -80,13 +80,16 @@
+ }
+ 
+ /// If the process was invoked as `node`, translate the Node.js CLI args into
+-/// Deno args. Return argv and whether Node CLI dispatch was selected.
++/// Deno args. Return argv, whether Node CLI dispatch was selected, and
++/// whether that invocation requested access to Node internals.
+ ///
+ /// Must be called before any threads are spawned, as it may mutate process
+ /// environment variables (`NODE_OPTIONS`, `DENO_TLS_CA_STORE`, ...).
+-pub fn maybe_rewrite_node_arg0(args: Vec<OsString>) -> (Vec<OsString>, bool) {
++pub fn maybe_rewrite_node_arg0(
++  args: Vec<OsString>,
++) -> (Vec<OsString>, bool, bool) {
+   let Some(arg0) = args.first() else {
+-    return (args, false);
++    return (args, false, false);
+   };
+   let invoked_as_node = is_node_arg0(arg0);
+   let explicit_node = !invoked_as_node
+@@ -100,12 +103,12 @@
+         Path::new(arg).extension().is_some_and(|value| value == *ext))
+   });
+   if !invoked_as_node && !explicit_node && !implicit_node {
+-    return (args, false);
++    return (args, false, false);
+   }
+   // Respect the opt-out: a stale `node` shim left on PATH from a previous run
+   // should pass through unchanged when the feature is disabled.
+   if !explicit_node && env_disabled() {
+-    return (args, false);
++    return (args, false, false);
+   }
+ 
+   // node_shim operates on Strings. Node never passes non-UTF8 flags, and any
+@@ -141,6 +144,9 @@
+     deno_runtime::exit(0);
+   }
+ 
++  // Unlike the usual Node options, this one is not allowed in NODE_OPTIONS.
++  // Keep it on the invocation and pass it to the main worker privately.
++  let expose_internals = parsed.options.per_isolate.per_env.expose_internals;
+   let options = node_shim::TranslateOptions::for_node_cli();
+   let result = node_shim::translate_to_deno_args(parsed, &options);
+ 
+@@ -160,7 +166,11 @@
+   // `deno_args[0]` is the program-name slot ("node") that deno's flag parser
+   // skips; `deno_args[1..]` carry the real subcommand. Returning `deno_args`
+   // verbatim is exactly what the standalone shim feeds to deno.
+-  (deno_args.into_iter().map(OsString::from).collect(), true)
++  (
++    deno_args.into_iter().map(OsString::from).collect(),
++    true,
++    expose_internals,
++  )
+ }
+ 
+ fn apply_env_side_effects(result: &node_shim::TranslatedArgs) {
+@@ -358,7 +368,7 @@
+       OsString::from("main.ts"),
+     ];
+     let result = maybe_rewrite_node_arg0(args.clone());
+-    assert_eq!(result, (args, false));
++    assert_eq!(result, (args, false, false));
+   }
+ 
+   #[test]
+--- a/cli/rt/run.rs
++++ b/cli/rt/run.rs
+@@ -1793,6 +1793,7 @@
+   let lib_main_worker_options = LibMainWorkerOptions {
+     argv: metadata.argv,
+     node_cli_mode: false,
++    node_expose_internals: false,
+     log_level: WorkerLogLevel::Info,
+     enable_testing_features: false,
+     has_node_modules_dir,
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -233,6 +233,15 @@
+ 
+ const nativeModuleExports = ObjectCreate(null);
+ const builtinModules = [];
++let internalsListed = false;
++
++function listExposedInternalModules() {
++  if (!internals.__nodeExposeInternals || internalsListed) return;
++  internalsListed = true;
++  for (const name of new SafeArrayIterator(ObjectKeys(nativeModuleExports))) {
++    if (isInternalModule(name)) ArrayPrototypePush(builtinModules, name);
++  }
++}
+ 
+ // Modules installed as lazy getters on `nativeModuleExports`. Each value is
+ // a `() => exports` thunk that's only invoked the first time the require name
+@@ -310,8 +319,10 @@
+     core.loadExtScript("ext:deno_node/internal/streams/state.js").default,
+   "internal/socketaddress": () =>
+     core.loadExtScript("ext:deno_node/internal/socketaddress.js"),
+-  "internal/test/binding": () =>
+-    core.loadExtScript("ext:deno_node/internal/test/binding.ts"),
++  "internal/test/binding": () => {
++    const binding = core.loadExtScript("ext:deno_node/internal/test/binding.ts");
++    return internals.__nodeExposeInternals ? binding.default : binding;
++  },
+   "internal/timers": () =>
+     core.loadExtScript("ext:deno_node/internal/timers.mjs"),
+   "internal/url": () => core.loadExtScript("ext:deno_node/internal/url.ts"),
+@@ -472,9 +483,7 @@
+   function registerName(name) {
+     // `internal/*` modules are only exposed under --expose-internals, so
+     // they aren't part of the public builtinModules list.
+-    if (StringPrototypeStartsWith(name, "internal/")) {
+-      return;
+-    }
++    if (isInternalModule(name)) return;
+     if (SetPrototypeHas(schemelessBlockList, name)) {
+       ArrayPrototypePush(builtinModules, `node:${name}`);
+     } else {
+@@ -491,6 +500,7 @@
+   }
+ }
+ setupBuiltinModules();
++listExposedInternalModules();
+ 
+ // Loading node:module has to bootstrap node:process. `_next_tick.ts`'s
+ // `nextTick()` returns without queueing anything until `enableNextTick()` runs,
+@@ -1381,7 +1391,7 @@
+     : request;
+   if (
+     isBuiltin(request) ||
+-    normalizedRequest in nativeModuleExports
++    nativeModuleCanBeRequiredByUsers(normalizedRequest)
+   ) {
+     return null;
+   }
+@@ -1430,11 +1440,7 @@
+     StringPrototypeStartsWith(request, "node:") &&
+     !(hookEntries.length > 0 && !insideResolveHook)
+   ) {
+-    const id = StringPrototypeSlice(request, 5);
+-    if (
+-      !(id in nativeModuleExports) ||
+-      StringPrototypeStartsWith(id, "internal/")
+-    ) {
++    if (!isBuiltin(request)) {
+       throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(request);
+     }
+   }
+@@ -1580,7 +1586,10 @@
+ 
+   // A resolve hook that redirected `require('zlib')` to a file path must
+   // not silently fall back to the native module via the original request.
+-  if (!SetPrototypeHas(cjsHookResolvedFilenames, filename)) {
++  if (
++    !SetPrototypeHas(cjsHookResolvedFilenames, filename) &&
++    nativeModuleCanBeRequiredByUsers(request)
++  ) {
+     maybeEmitNativeModuleDeprecation(filename);
+     const mod = loadNativeModule(filename, request);
+     if (mod) {
+@@ -1733,7 +1742,7 @@
+ 
+   if (StringPrototypeStartsWith(request, "node:")) {
+     const id = StringPrototypeSlice(request, 5);
+-    if (id in nativeModuleExports) {
++    if (nativeModuleCanBeRequiredByUsers(id)) {
+       return request;
+     }
+     if (hookEntries.length > 0 && !insideResolveHook) {
+@@ -2433,7 +2442,7 @@
+   }
+ 
+   return moduleName in nativeModuleExports &&
+-    !StringPrototypeStartsWith(moduleName, "internal/");
++    (!isInternalModule(moduleName) || internals.__nodeExposeInternals);
+ }
+ 
+ function getBuiltinModule(id) {
+@@ -2700,10 +2709,16 @@
+   return undefined;
+ }
+ 
++function isInternalModule(request) {
++  return StringPrototypeStartsWith(request, "internal/");
++}
++
+ function nativeModuleCanBeRequiredByUsers(request) {
+-  // `in` rather than bracket access avoids triggering the lazy getters
+-  // installed by `defineLazyNativeModule`.
+-  return request in nativeModuleExports;
++  // Ordinary Deno retains the existing bare internal module access. The Node
++  // CLI only exposes registered internals when explicitly requested.
++  return request in nativeModuleExports &&
++    (!isInternalModule(request) || !internals.__nodeCliMode ||
++      internals.__nodeExposeInternals);
+ }
+ 
+ /** @param specifier {string} */
+@@ -3352,6 +3367,7 @@
+       throw new Error("Node runtime already initialized");
+     }
+     initialized = true;
++    listExposedInternalModules();
+     if (usesLocalNodeModulesDirArg) {
+       usesLocalNodeModulesDir = true;
+     }
+--- a/ext/node/polyfills/internal/test/binding.ts
++++ b/ext/node/polyfills/internal/test/binding.ts
+@@ -1,7 +1,11 @@
+ // Copyright 2018-2026 the Deno authors. MIT license.
+ // Copyright Joyent, Inc. and Node.js contributors. All rights reserved. MIT license.
+ (function () {
+-const { core } = __bootstrap;
++const { core, internals, primordials: corePrimordials } = __bootstrap;
++const {
++  Error,
++  ObjectKeys,
++} = corePrimordials;
+ const lazyBindingMod = core.createLazyLoader(
+   "ext:deno_node/internal_binding/mod.ts",
+ );
+@@ -24,11 +28,25 @@
+ 
+ function internalBinding(name) {
+   emitBindingWarning();
+-  return lazyBindingMod().getBinding(name);
++  if (!internals.__nodeExposeInternals) {
++    return lazyBindingMod().getBinding(name);
++  }
++
++  let binding;
++  try {
++    binding = lazyBindingMod().getBinding(name);
++  } catch (err) {
++    if (err.message !== `No such module: ${name}`) throw err;
++  }
++  if (binding && typeof binding === "object" && ObjectKeys(binding).length > 0) {
++    return binding;
++  }
++  const error = new Error(`No such binding: ${name}`);
++  error.code = "ERR_INVALID_MODULE";
++  throw error;
+ }
+ 
+-// TODO(kt3k): export actual primordials
+-const primordials = {};
++const primordials = internals.__nodeExposeInternals ? corePrimordials : {};
+ 
+ return {
+   internalBinding,
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1845,6 +1845,9 @@
+       return;
+     }
+     internals.__nodeProcessBootstrapped = true;
++    if (runningOnMainThread && internals.__nodeExposeInternals) {
++      ArrayPrototypePush(execArgv, "--expose-internals");
++    }
+     // Register the stream-wrap GothamState (used by net/tcp/pipe handles and
+     // process._getActiveHandles). Previously this ran in 01_require.js's
+     // `initialize`; under node-defer that no longer auto-runs, and the op
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -317,8 +317,11 @@
+     // no-op here.
+     setupCrossThreadMessaging();
+ 
++    const inheritedExposeInternals = internals.__nodeExposeInternals === true;
++    let exposeInternals = inheritedExposeInternals;
+     if (options?.execArgv) {
+       validateArray(options.execArgv, "options.execArgv");
++      exposeInternals = false;
+       if (options.execArgv.length > 0) {
+         const invalidFlags = [];
+         for (let i = 0; i < options.execArgv.length; i++) {
+@@ -332,6 +335,16 @@
+           const flagName = eqIdx === -1
+             ? flag
+             : StringPrototypeSlice(flag, 0, eqIdx);
++          if (internals.__nodeCliMode) {
++            if (flag === "--expose-internals" || flag === "--expose_internals") {
++              exposeInternals = true;
++              continue;
++            }
++            if (flag === "--no-expose-internals" || flag === "--no-expose_internals") {
++              exposeInternals = false;
++              continue;
++            }
++          }
+           if (workerSilentlyIgnoredFlags.has(flagName)) {
+             continue;
+           }
+@@ -494,7 +507,9 @@
+       environmentData: environmentData,
+       env: env_,
+       argv: argv_,
+-      execArgv: options?.execArgv ?? [],
++      execArgv: options?.execArgv ??
++        (inheritedExposeInternals ? ["--expose-internals"] : []),
++      exposeInternals,
+       name: this.#name,
+       isEval: !!options?.eval,
+       isWorkerThread: true,
+--- a/libs/cli_parser/src/flags.rs
++++ b/libs/cli_parser/src/flags.rs
+@@ -905,6 +905,8 @@
+ pub struct InternalFlags {
+   /// The process entered through the Node CLI compatibility shim.
+   pub node_cli_mode: bool,
++  /// The Node CLI was invoked with --expose-internals.
++  pub node_expose_internals: bool,
+   /// Used when the language server is configured with an
+   /// explicit cache option.
+   pub cache_path: Option<PathBuf>,
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -1050,8 +1050,11 @@
+       18: nodeClusterSchedPolicy,
+       19: disableOffscreenCanvas,
+       20: nodeCliMode,
++      21: nodeExposeInternals,
+     } = runtimeOptions;
+ 
++    internals.__nodeCliMode = nodeCliMode;
++    internals.__nodeExposeInternals = nodeExposeInternals;
+     denoNs.build.standalone = standalone;
+ 
+     let serveIsMain_ = serveIsMain;
+@@ -1451,6 +1454,9 @@
+     const workerMetadata = maybeWorkerMetadata
+       ? messagePort.deserializeJsMessageData(maybeWorkerMetadata)
+       : undefined;
++    internals.__nodeCliMode = nodeCliMode && workerType === "node";
++    internals.__nodeExposeInternals =
++      internals.__nodeCliMode && workerMetadata?.[0]?.exposeInternals === true;
+ 
+     const nodeBootstrapArgs = {
+       usesLocalNodeModulesDir: hasNodeModulesDir,
+--- a/runtime/worker_bootstrap.rs
++++ b/runtime/worker_bootstrap.rs
+@@ -109,6 +109,7 @@
+   pub has_node_modules_dir: bool,
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
++  pub node_expose_internals: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -153,6 +154,7 @@
+       has_node_modules_dir: false,
+       argv0: None,
+       node_cli_mode: false,
++      node_expose_internals: false,
+       node_debug: None,
+       node_cluster_unique_id: None,
+       node_cluster_sched_policy: None,
+@@ -220,6 +222,8 @@
+   // disable offscreen canvas
+   bool,
+   // node CLI mode
++  bool,
++  // node --expose-internals
+   bool,
+ );
+ 
+@@ -258,6 +262,7 @@
+       self.node_cluster_sched_policy.as_deref(),
+       self.disable_offscreen_canvas,
+       self.node_cli_mode,
++      self.node_expose_internals,
+     );
+ 
+     bootstrap.serialize(ser).unwrap()

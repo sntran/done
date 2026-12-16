@@ -1,0 +1,397 @@
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -80,13 +80,13 @@
+ }
+ 
+ /// If the process was invoked as `node`, translate the Node.js CLI args into
+-/// Deno args and return the rewritten argv. Otherwise returns `args` unchanged.
++/// Deno args. Return argv and whether Node CLI dispatch was selected.
+ ///
+ /// Must be called before any threads are spawned, as it may mutate process
+ /// environment variables (`NODE_OPTIONS`, `DENO_TLS_CA_STORE`, ...).
+-pub fn maybe_rewrite_node_arg0(args: Vec<OsString>) -> Vec<OsString> {
++pub fn maybe_rewrite_node_arg0(args: Vec<OsString>) -> (Vec<OsString>, bool) {
+   let Some(arg0) = args.first() else {
+-    return args;
++    return (args, false);
+   };
+   let invoked_as_node = is_node_arg0(arg0);
+   let explicit_node = !invoked_as_node
+@@ -100,12 +100,12 @@
+         Path::new(arg).extension().is_some_and(|value| value == *ext))
+   });
+   if !invoked_as_node && !explicit_node && !implicit_node {
+-    return args;
++    return (args, false);
+   }
+   // Respect the opt-out: a stale `node` shim left on PATH from a previous run
+   // should pass through unchanged when the feature is disabled.
+   if !explicit_node && env_disabled() {
+-    return args;
++    return (args, false);
+   }
+ 
+   // node_shim operates on Strings. Node never passes non-UTF8 flags, and any
+@@ -160,7 +160,7 @@
+   // `deno_args[0]` is the program-name slot ("node") that deno's flag parser
+   // skips; `deno_args[1..]` carry the real subcommand. Returning `deno_args`
+   // verbatim is exactly what the standalone shim feeds to deno.
+-  deno_args.into_iter().map(OsString::from).collect()
++  (deno_args.into_iter().map(OsString::from).collect(), true)
+ }
+ 
+ fn apply_env_side_effects(result: &node_shim::TranslatedArgs) {
+@@ -358,7 +358,7 @@
+       OsString::from("main.ts"),
+     ];
+     let result = maybe_rewrite_node_arg0(args.clone());
+-    assert_eq!(result, args);
++    assert_eq!(result, (args, false));
+   }
+ 
+   #[test]
+--- a/cli/lib.rs
++++ b/cli/lib.rs
+@@ -921,7 +921,7 @@
+   // If we were invoked through a `node` shim (a symlink/hardlink named `node`
+   // pointing at this binary), translate the Node.js CLI args to Deno args.
+   // Done here, before any threads are spawned, because it may set env vars.
+-  let args = node_compat_shim::maybe_rewrite_node_arg0(args);
++  let (args, node_cli_mode) = node_compat_shim::maybe_rewrite_node_arg0(args);
+   let future = async move {
+     let roots = LibWorkerFactoryRoots::default();
+ 
+@@ -963,10 +963,11 @@
+     // NOTE(lucacasonato): due to new PKU feature introduced in V8 11.6 we need to
+     // initialize the V8 platform on a parent thread of all threads that will spawn
+     // V8 isolates.
+-    let flags = match resolve_flags_and_init(args, initial_cwd.clone()).await {
++    let mut flags = match resolve_flags_and_init(args, initial_cwd.clone()).await {
+       Ok(flags) => flags,
+       Err(err) => return (Err(err), initial_cwd),
+     };
++    flags.internal.node_cli_mode = node_cli_mode;
+ 
+     if waited_unconfigured_runtime.is_none() {
+       init_v8(&flags);
+--- a/libs/cli_parser/src/flags.rs
++++ b/libs/cli_parser/src/flags.rs
+@@ -903,6 +903,8 @@
+ 
+ #[derive(Clone, Debug, Eq, PartialEq, Default)]
+ pub struct InternalFlags {
++  /// The process entered through the Node CLI compatibility shim.
++  pub node_cli_mode: bool,
+   /// Used when the language server is configured with an
+   /// explicit cache option.
+   pub cache_path: Option<PathBuf>,
+--- a/cli/args/mod.rs
++++ b/cli/args/mod.rs
+@@ -1099,6 +1099,10 @@
+   /// Vector of user script CLI arguments.
+   pub fn argv(&self) -> &Vec<String> {
+     &self.flags.argv
++  }
++
++  pub fn node_cli_mode(&self) -> bool {
++    self.flags.internal.node_cli_mode
+   }
+ 
+   pub fn ca_data(&self) -> &Option<CaData> {
+--- a/cli/factory.rs
++++ b/cli/factory.rs
+@@ -1358,6 +1358,7 @@
+     let workspace_factory = self.workspace_factory()?;
+     Ok(LibMainWorkerOptions {
+       argv: cli_options.argv().clone(),
++      node_cli_mode: cli_options.node_cli_mode(),
+       // This optimization is only available for "run" subcommand
+       // because we need to register new ops for testing and jupyter
+       // integration.
+--- a/cli/rt/run.rs
++++ b/cli/rt/run.rs
+@@ -1792,6 +1792,7 @@
+   };
+   let lib_main_worker_options = LibMainWorkerOptions {
+     argv: metadata.argv,
++    node_cli_mode: false,
+     log_level: WorkerLogLevel::Info,
+     enable_testing_features: false,
+     has_node_modules_dir,
+--- a/cli/lib/worker.rs
++++ b/cli/lib/worker.rs
+@@ -279,6 +279,7 @@
+   pub auto_serve: bool,
+   pub location: Option<Url>,
+   pub argv0: Option<String>,
++  pub node_cli_mode: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -490,6 +491,7 @@
+           is_standalone: shared.options.is_standalone,
+           auto_serve: shared.options.auto_serve,
+           has_node_modules_dir: shared.options.has_node_modules_dir,
++          node_cli_mode: shared.options.node_cli_mode,
+           argv0: shared.options.argv0.clone(),
+           node_debug: shared.options.node_debug.clone(),
+           node_cluster_unique_id: shared.options.node_cluster_unique_id.clone(),
+@@ -726,6 +728,7 @@
+       bootstrap: BootstrapOptions {
+         deno_version: crate::version::DENO_VERSION_INFO.deno.to_string(),
+         args: shared.options.argv.clone(),
++        node_cli_mode: shared.options.node_cli_mode,
+         cpu_count: std::thread::available_parallelism()
+           .map(|p| p.get())
+           .unwrap_or(1),
+--- a/runtime/worker_bootstrap.rs
++++ b/runtime/worker_bootstrap.rs
+@@ -108,6 +108,7 @@
+   pub is_standalone: bool,
+   pub has_node_modules_dir: bool,
+   pub argv0: Option<String>,
++  pub node_cli_mode: bool,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -151,6 +152,7 @@
+       auto_serve: false,
+       has_node_modules_dir: false,
+       argv0: None,
++      node_cli_mode: false,
+       node_debug: None,
+       node_cluster_unique_id: None,
+       node_cluster_sched_policy: None,
+@@ -216,6 +218,8 @@
+   // node cluster scheduling policy (NODE_CLUSTER_SCHED_POLICY)
+   Option<&'a str>,
+   // disable offscreen canvas
++  bool,
++  // node CLI mode
+   bool,
+ );
+ 
+@@ -253,6 +257,7 @@
+       self.node_cluster_unique_id.as_deref(),
+       self.node_cluster_sched_policy.as_deref(),
+       self.disable_offscreen_canvas,
++      self.node_cli_mode,
+     );
+ 
+     bootstrap.serialize(ser).unwrap()
+--- a/libs/core/01_core.js
++++ b/libs/core/01_core.js
+@@ -876,29 +876,7 @@
+   // receivers - see denoland/deno#34403.
+   const lazyNameSym = Symbol("lazyName");
+ 
+-  function propWritableLazyLoaded(getter, loadFn) {
+-    const desc = {
+-      __proto__: null,
+-      get() {
+-        return getter(loadFn());
+-      },
+-      set(v) {
+-        ObjectDefineProperty(this, desc[lazyNameSym], {
+-          __proto__: null,
+-          value: v,
+-          writable: true,
+-          enumerable: true,
+-          configurable: true,
+-        });
+-      },
+-      enumerable: true,
+-      configurable: true,
+-      [lazyNameSym]: undefined,
+-    };
+-    return desc;
+-  }
+-
+-  function propNonEnumerableLazyLoaded(getter, loadFn) {
++  function propWritableLazyLoaded(getter, loadFn, enumerable = true) {
+     const desc = {
+       __proto__: null,
+       get() {
+@@ -906,33 +884,25 @@
+       },
+       set(v) {
+         const name = desc[lazyNameSym];
+-        // Match OrdinarySetWithOwnDescriptor semantics for an inherited
+-        // writable data property: a direct set on the holder updates the
+-        // value in place (preserving enumerable: false), while an inherited
+-        // set creates a new enumerable own data property on the receiver.
+-        if (ObjectHasOwn(this, name)) {
+-          ObjectDefineProperty(this, name, {
+-            __proto__: null,
+-            value: v,
+-            writable: true,
+-            enumerable: false,
+-            configurable: true,
+-          });
+-        } else {
+-          ObjectDefineProperty(this, name, {
+-            __proto__: null,
+-            value: v,
+-            writable: true,
+-            enumerable: true,
+-            configurable: true,
+-          });
+-        }
++        ObjectDefineProperty(this, name, {
++          __proto__: null,
++          value: v,
++          writable: true,
++          // Assignment to an inherited writable property creates an
++          // enumerable own property on its receiver.
++          enumerable: desc.enumerable || !ObjectHasOwn(this, name),
++          configurable: true,
++        });
+       },
+-      enumerable: false,
++      enumerable,
+       configurable: true,
+       [lazyNameSym]: undefined,
+     };
+     return desc;
++  }
++
++  function propNonEnumerableLazyLoaded(getter, loadFn) {
++    return propWritableLazyLoaded(getter, loadFn, false);
+   }
+ 
+   // Like `Object.defineProperties`, but also stamps the property name into any
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -44,6 +44,7 @@
+   ObjectDefineProperties,
+   ObjectDefineProperty,
+   ObjectFreeze,
++  ObjectGetOwnPropertyDescriptor,
+   ObjectGetOwnPropertyDescriptors,
+   ObjectHasOwn,
+   ObjectIsExtensible,
+@@ -664,6 +665,62 @@
+ // Set up global properties shared by main and worker runtime.
+ core.defineGlobalProperties(globalThis, windowOrWorkerGlobalScope);
+ 
++// Keep the runtime's Web/Deno extensions usable, but do not enumerate
++// them in the Node global scope. Changing a descriptor does not load its
++// getter. Update the source descriptor too, so assignment through a lazy
++// setter preserves non-enumerability on the holder.
++function hideNodeGlobals(names, descriptors) {
++  for (let i = 0; i < names.length; i++) {
++    const name = names[i];
++    if (descriptors && ObjectHasOwn(descriptors, name)) {
++      descriptors[name].enumerable = false;
++    }
++    if (ObjectHasOwn(globalThis, name)) {
++      ObjectDefineProperty(globalThis, name, {
++        __proto__: null,
++        enumerable: false,
++      });
++    }
++  }
++}
++
++function configureNodeGlobalScope(prototype) {
++  hideNodeGlobals([
++    "Intl",
++    "WebAssembly",
++    "ShadowRealm",
++    "gc",
++    "Deno",
++    "createImageBitmap",
++    "caches",
++    "EventSource",
++    "reportError",
++    "onunhandledrejection",
++  ], windowOrWorkerGlobalScope);
++
++  // Keep the EventTarget prototype and branding intact. The global's own
++  // scope prototype supplies non-enumerable versions of its inherited
++  // methods without changing EventTarget instances.
++  const methods = [
++    "addEventListener",
++    "removeEventListener",
++    "dispatchEvent",
++    "getParent",
++  ];
++  for (let i = 0; i < methods.length; i++) {
++    const name = methods[i];
++    const descriptor = ObjectGetOwnPropertyDescriptor(
++      event.EventTarget.prototype,
++      name,
++    );
++    ObjectDefineProperty(prototype, name, {
++      __proto__: null,
++      ...descriptor,
++      enumerable: false,
++    });
++  }
++}
++
+ // Set up global properties shared by main and worker runtime that are exposed
+ // by unstable features if those are enabled.
+ function exposeUnstableFeaturesForWindowOrWorkerGlobalScope(unstableFeatures) {
+@@ -992,6 +1049,7 @@
+       17: nodeClusterUniqueId,
+       18: nodeClusterSchedPolicy,
+       19: disableOffscreenCanvas,
++      20: nodeCliMode,
+     } = runtimeOptions;
+ 
+     denoNs.build.standalone = standalone;
+@@ -1189,6 +1247,24 @@
+     // Setup `Deno` global - we're actually overriding already existing global
+     // `Deno` with `Deno` namespace from "./deno.ts".
+     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
++
++    if (nodeCliMode) {
++      configureNodeGlobalScope(Window.prototype);
++      hideNodeGlobals([
++        "self",
++        "alert",
++        "confirm",
++        "prompt",
++        "localStorage",
++        "name",
++        "close",
++        "closed",
++        "onerror",
++        "onload",
++        "onbeforeunload",
++        "onunload",
++      ], mainRuntimeGlobalProperties);
++    }
+ 
+     // Evaluation has no script pathname in Node's argv. Record the actual
+     // execution mode rather than guessing from a synthetic module filename.
+@@ -1263,6 +1339,7 @@
+       17: nodeClusterUniqueId,
+       18: nodeClusterSchedPolicy,
+       19: disableOffscreenCanvas,
++      20: nodeCliMode,
+     } = runtimeOptions;
+ 
+     denoNs.build.standalone = standalone;
+@@ -1356,6 +1433,20 @@
+     // Setup `Deno` global - we're actually overriding already existing global
+     // `Deno` with `Deno` namespace from "./deno.ts".
+     ObjectDefineProperty(globalThis, "Deno", core.propReadOnly(finalDenoNs));
++
++    if (nodeCliMode && workerType === "node") {
++      configureNodeGlobalScope(DedicatedWorkerGlobalScope.prototype);
++      hideNodeGlobals([
++        "location",
++        "name",
++        "close",
++        "postMessage",
++        "onmessage",
++        "onerror",
++        "pollForMessages",
++        "hasMessageEventListener",
++      ]);
++    }
+ 
+     const workerMetadata = maybeWorkerMetadata
+       ? messagePort.deserializeJsMessageData(maybeWorkerMetadata)
