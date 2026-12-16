@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const webBroadcastChannel = globalThis.BroadcastChannel;
-const { BroadcastChannel } = require('node:worker_threads');
+const { BroadcastChannel, MessageChannel } = require('node:worker_threads');
 assert.equal(globalThis.BroadcastChannel, webBroadcastChannel,
   'loading worker_threads must not replace the global constructor');
 
@@ -19,7 +19,22 @@ try {
   assert.throws(() => channel.postMessage(), missing('message'));
   channel.postMessage(undefined);
   assert.throws(() => channel.postMessage(Symbol('message')),
-    { name: 'DataCloneError', code: 25 });
+    { name: 'DataCloneError', code: 25, message: 'Symbol(message) could not be cloned.' });
+  const pair = new MessageChannel();
+  try {
+    for (const value of [pair, { nested: pair.port1 }]) {
+      assert.throws(() => channel.postMessage(value), {
+        name: 'DataCloneError', code: 25,
+        message: 'Object that needs transfer was found in message but not listed in transferList',
+      });
+    }
+  } finally {
+    pair.port1.close();
+    pair.port2.close();
+  }
+  const fake = new Error('Unsupported object type');
+  assert.throws(() => channel.postMessage({ get field() { throw fake; } }),
+    error => error === fake);
   assert.throws(() => BroadcastChannel.prototype.postMessage.call({}, null), TypeError);
   assert.throws(() => BroadcastChannel.prototype.postMessage.call({}), TypeError);
 
