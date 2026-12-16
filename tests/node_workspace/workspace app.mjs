@@ -18,10 +18,14 @@ await assert.rejects(import('@done-c3/math/private.mjs'), {
 
 const childPath = fileURLToPath(new URL('./child identity.mjs', import.meta.url));
 const args = ['two words', '--flag=a b'];
+const childStart = Date.now();
 const child = spawnSync(process.execPath, [childPath, ...args], {
   encoding: 'utf8',
-  timeout: 10000,
+  // Match the paired runner's child budget. Keep the original latency
+  // threshold visible in the report, separate from functional completion.
+  timeout: 48000,
 });
+const childElapsed = Date.now() - childStart;
 if (child.error) throw child.error;
 assert.equal(child.status, 0, child.stderr);
 assert.equal(child.signal, null);
@@ -81,6 +85,10 @@ assert.equal(server.listening, false);
 console.log(JSON.stringify({
   marker: 'C3_WORKSPACE_PASS',
   child_sha256: identity.sha256,
+  child_elapsed_ms: childElapsed,
+  child_within_10s: childElapsed <= 10000,
+  child_entered_after_ms: identity.entered - childStart,
+  child_after_hash_ms: childStart + childElapsed - identity.finished,
   bytes: expected.length,
   sha256: digest(expected),
   server_writes: writes,

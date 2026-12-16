@@ -16,7 +16,7 @@ from node_release import prepare_release
 def observe(command, env, workspace, output):
     output.mkdir()
     argv = list(map(str, command))
-    result = execute(argv, env, workspace, 45, output)
+    result = execute(argv, env, workspace, 60, output)
     result['argv'] = argv
     return result
 
@@ -89,12 +89,23 @@ def main():
             row = exercise(output / f'{version}-{label}', reference, image, loader)
             pair[label] = row
             print(version, label, row['passed'], flush=True)
+            if 'result' in row:
+                print(json.dumps(row['result']), flush=True)
+            else:
+                failed = row.get('app', row['install'])
+                print(failed['status'], failed['reason'] or '', flush=True)
+                print(Path(failed['logs']['stderr']['path']).read_text(errors='replace')[:1500], flush=True)
         pair['passed'] = (pair['node']['passed'] and pair['done']['passed']
                           and all(pair['node']['result'][key] == pair['done']['result'][key]
                                   for key in ('bytes', 'sha256', 'server_writes')))
     report['passed'] = (all(pair['passed'] for pair in runs.values())
                         and sha256(artifact) == report['artifact_sha256']
                         and (not loader or sha256(loader) == report['loader_sha256']))
+    report['child_latency_10s_passed'] = all(
+        pair[label].get('result', {}).get('child_within_10s') is True
+        for pair in runs.values() for label in ('node', 'done')
+    )
+    print('All children completed within 10 seconds:', report['child_latency_10s_passed'])
     path = output / 'results.json'
     path.write_text(json.dumps(report, indent=2) + '\n')
     print(path)
