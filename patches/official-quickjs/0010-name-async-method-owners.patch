@@ -1,0 +1,32 @@
+Snapshot async method names without retaining strict receivers.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -54071,12 +54071,14 @@
+         JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
+         if (bytecode->realm != ctx)
+             break;
+-        awaiters[count++] = (DoneAwaitFrame){
+-            JS_DupValue(ctx, function),
+-            (state->frame.js_mode & JS_MODE_STRICT) ?
++        awaiters[count] = (DoneAwaitFrame){
++            .function = JS_DupValue(ctx, function),
++            .receiver = (state->frame.js_mode & JS_MODE_STRICT) ?
+                 JS_UNDEFINED : JS_DupValue(ctx, state->this_val),
+-            state->frame.cur_pc - bytecode->byte_code_buf - 1,
++            .pc_offset = state->frame.cur_pc - bytecode->byte_code_buf - 1,
+         };
++        done_await_frame_names(ctx, &awaiters[count], state->this_val, bytecode->func_name);
++        count++;
+         seen[count] = state;
+     }
+     return count;
+@@ -54094,6 +54096,8 @@
+     for (int i = 0; i < count; i++) {
+         JS_FreeValue(ctx, awaiters[i].function);
+         JS_FreeValue(ctx, awaiters[i].receiver);
++        JS_FreeValue(ctx, awaiters[i].function_name);
++        JS_FreeValue(ctx, awaiters[i].owner_name);
+     }
+ }
+ 

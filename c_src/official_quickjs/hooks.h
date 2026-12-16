@@ -19,8 +19,11 @@ static void done_clear_kept(JSRuntime *);
 typedef struct DoneAwaitFrame {
     JSValue function;
     JSValue receiver;
+    JSValue function_name;
+    JSValue owner_name;
     int pc_offset;
 } DoneAwaitFrame;
+static void done_await_frame_names(JSContext *, DoneAwaitFrame *, JSValueConst, JSAtom);
 static void done_build_async_backtrace(JSContext *, JSValue, const char *, int, int, int);
 static void done_prepare_backtrace(JSContext *, JSValue, const char *, int, int, int,
                                    const DoneAwaitFrame *, int);

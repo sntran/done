@@ -1,0 +1,27 @@
+--- a/ext/node/polyfills/internal/fs/promises.ts
++++ b/ext/node/polyfills/internal/fs/promises.ts
+@@ -105,10 +105,22 @@
+ 
+ // -- access --
+ 
+-const accessPromise = lazyPromisifyFs("access", 2) as (
++const accessCallback = lazyPromisifyFs("access", 2);
++const accessPromise = async function access(
+   path: string | Buffer | URL,
+   mode?: number,
+-) => Promise<void>;
++): Promise<void> {
++  try {
++    await accessCallback(path, mode);
++  } catch (error) {
++    // The callback runs outside the caller's await chain. Recapture only
++    // system errors here, retaining the original error and its metadata.
++    if ((error as NodeJS.ErrnoException)?.syscall === "access") {
++      primordials.ErrorCaptureStackTrace(error as Error);
++    }
++    throw error;
++  }
++};
+ 
+ // -- appendFile --
+ 

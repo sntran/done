@@ -866,6 +866,42 @@ int main(void)
         "fallback formats the saved awaiter and bytecode position after settlement and GC");
     test_boolean(ctx, "!sharedAsync.stack.includes('Awaiter')",
         "shared promise awaits are not attributed to either concurrent caller");
+    run(ctx,
+        "Error.stackTraceLimit=10;"
+        "function Toolkit(){};async function retrieve(){'use strict';return await stackLeaf()};"
+        "Toolkit.retrieve=retrieve;"
+        "Toolkit.retrieve().then(e=>globalThis.ownedAsync=e);"
+        "retrieve().then(e=>globalThis.detachedAsync=e);");
+    drain(rt);
+    run(ctx, "delete Toolkit.retrieve;Object.defineProperty(Toolkit,'name',{value:'Changed'});");
+    JS_RunGC(rt);
+    test_boolean(ctx,
+        "ownedAsync.stack.includes('at async Toolkit.retrieve (adapter-test.js:')"
+        "&&!ownedAsync.stack.includes('Changed')"
+        "&&detachedAsync.stack.includes('at async retrieve (adapter-test.js:')",
+        "async method owner is qualified by its actual receiver at capture time");
+    run(ctx,
+        "Error.prepareStackTrace=(e,s)=>s;"
+        "function Owner(){};Owner.retrieve=retrieve;"
+        "globalThis.stackPropertyReads=0;"
+        "Object.defineProperty(retrieve,'name',{get(){stackPropertyReads++;return 'spoofed'}});"
+        "function Accessor(){};Object.defineProperty(Accessor,'retrieve',"
+        "{get(){stackPropertyReads++;return retrieve}});"
+        "function Other(){};Other.retrieve=()=>{};"
+        "const proxyOwner=new Proxy(Owner,{get(){stackPropertyReads++;throw 1},"
+        "getOwnPropertyDescriptor(){stackPropertyReads++;throw 1},"
+        "getPrototypeOf(){stackPropertyReads++;throw 1}});"
+        "Promise.all([Owner.retrieve(),retrieve.call(Accessor),retrieve.call(Other),"
+        "retrieve.call(proxyOwner)]).then(errors=>globalThis.ownerChecks=errors);");
+    drain(rt);
+    test_boolean(ctx,
+        "(()=>{const [owned,...unowned]=ownerChecks.map(e=>e.stack.find(s=>s.isAsync()));"
+        "return owned.getFunctionName()==='retrieve'&&owned.getTypeName()==='Owner'"
+        "&&owned.getMethodName()==='retrieve'&&owned.getThis()===undefined"
+        "&&owned.getFunction()===undefined&&unowned.every(s=>s.getTypeName()===null"
+        "&&s.getMethodName()===null&&s.getFunctionName()==='retrieve')"
+        "&&stackPropertyReads===0})()",
+        "async owner metadata observes strict privacy without getters, proxies or false matches");
     run(ctx, "Error.stackTraceLimit=10;Error.prepareStackTrace=(e,s)=>s;");
     test_boolean(ctx,
         "function evaluator(){return eval(\"new Error('eval')\")};"

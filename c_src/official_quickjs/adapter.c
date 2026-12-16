@@ -526,6 +526,41 @@ static void done_site_method(JSContext *ctx, JSValue site, const char *name, JSV
     JS_SetPropertyStr(ctx, site, name, fn);
     JS_FreeValue(ctx, value);
 }
+static JSValueConst done_own_data_property(JSObject *object, JSAtom atom)
+{
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, atom);
+    return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ?
+        property->u.value : JS_UNDEFINED;
+}
+static void done_await_frame_names(JSContext *ctx, DoneAwaitFrame *frame,
+                                   JSValueConst receiver, JSAtom name)
+{
+    JSValueConst function_name = done_own_data_property(JS_VALUE_GET_OBJ(frame->function),
+                                                          JS_ATOM_name);
+    frame->function_name = JS_IsString(function_name) ? JS_DupValue(ctx, function_name) : JS_NULL;
+    frame->owner_name = JS_NULL;
+    if (name == JS_ATOM_NULL || name == JS_ATOM_empty_string || __JS_AtomIsTaggedInt(name))
+        return;
+    JSValue declared_name = JS_AtomToString(ctx, name);
+    if (!JS_IsString(function_name))
+        frame->function_name = JS_DupValue(ctx, declared_name);
+
+    /* A real callable receiver can own the currently executing named method.
+     * Use only direct data properties; do not run getters or inspect proxies.
+     * In strict mode the receiver itself must not survive into the CallSite. */
+    if (JS_IsObject(receiver)) {
+        JSObject *owner = JS_VALUE_GET_OBJ(receiver);
+        if (!owner->is_exotic && JS_IsFunction(ctx, receiver) &&
+            js_strict_eq(ctx, done_own_data_property(owner, name), frame->function) &&
+            js_strict_eq(ctx, frame->function_name, declared_name)) {
+            JSValueConst owner_name = done_own_data_property(owner, JS_ATOM_name);
+            if (JS_IsString(owner_name) && !JS_IsEmptyString(owner_name))
+                frame->owner_name = JS_DupValue(ctx, owner_name);
+        }
+    }
+    JS_FreeValue(ctx, declared_name);
+}
 static JSValue done_call_site(JSContext *ctx, JSValue function,
                              const char *filename, int line, int column,
                              JSStackFrame *frame, const DoneAwaitFrame *awaiter)
@@ -538,15 +573,17 @@ static JSValue done_call_site(JSContext *ctx, JSValue function,
     done_site_method(ctx, site, "getScriptNameOrSourceURL", filename ? JS_NewString(ctx, filename) : JS_NULL);
     done_site_method(ctx, site, "getLineNumber", line > 0 ? JS_NewInt32(ctx, line) : JS_NULL);
     done_site_method(ctx, site, "getColumnNumber", column > 0 ? JS_NewInt32(ctx, column) : JS_NULL);
-    done_site_method(ctx, site, "getFunctionName", JS_IsObject(function) ? JS_GetPropertyStr(ctx, function, "name") : JS_NULL);
+    done_site_method(ctx, site, "getFunctionName", awaiter ? JS_DupValue(ctx, awaiter->function_name) :
+                     JS_IsObject(function) ? JS_GetPropertyStr(ctx, function, "name") : JS_NULL);
     done_site_method(ctx, site, "getFunction",
                      awaiter && (bytecode->js_mode & JS_MODE_STRICT) ?
                      JS_UNDEFINED : JS_DupValue(ctx, function));
     JSValue receiver = awaiter ? awaiter->receiver :
         frame && !(frame->js_mode & JS_MODE_STRICT) ? frame->done_this_val : JS_UNDEFINED;
     done_site_method(ctx, site, "getThis", JS_DupValue(ctx, receiver));
-    done_site_method(ctx, site, "getTypeName", JS_NULL);
-    done_site_method(ctx, site, "getMethodName", JS_NULL);
+    done_site_method(ctx, site, "getTypeName", awaiter ? JS_DupValue(ctx, awaiter->owner_name) : JS_NULL);
+    done_site_method(ctx, site, "getMethodName", awaiter && JS_IsString(awaiter->owner_name) ?
+                     JS_DupValue(ctx, awaiter->function_name) : JS_NULL);
     done_site_method(ctx, site, "getEvalOrigin", JS_UNDEFINED);
     done_site_method(ctx, site, "isToplevel", JS_NewBool(ctx, !bytecode || bytecode->func_name == JS_ATOM__eval_));
     done_site_method(ctx, site, "isConstructor", JS_NewBool(ctx, frame && frame->done_constructor_frame));
@@ -659,16 +696,27 @@ int done_qjs_JS_GetCapturedSourceColumn(JSContext *ctx, JSValue error)
 /* Use the same selected frames for the plain stack and custom CallSites when
  * async ancestry is available. Other captures keep the original Bellard text. */
 static void done_write_stack_frame(JSContext *ctx, DynBuf *stack, JSValue function,
-                                   const char *file, int line, int column, BOOL is_awaiter)
+                                   const char *file, int line, int column, const DoneAwaitFrame *awaiter)
 {
     if (!JS_IsObject(function)) {
         dbuf_printf(stack, "    at %s", file);
         if (line != -1)
             dbuf_printf(stack, ":%d:%d", line, column);
     } else {
-        const char *name = get_prop_string(ctx, function, JS_ATOM_name);
-        dbuf_printf(stack, "    at %s%s", is_awaiter ? "async " : "",
-                    name && name[0] ? name : "<anonymous>");
+        const char *name = awaiter ?
+            (JS_IsString(awaiter->function_name) ? JS_ToCString(ctx, awaiter->function_name) : NULL) :
+            get_prop_string(ctx, function, JS_ATOM_name);
+        dbuf_putstr(stack, "    at ");
+        if (awaiter) {
+            dbuf_putstr(stack, "async ");
+            if (JS_IsString(awaiter->owner_name)) {
+                const char *owner = JS_ToCString(ctx, awaiter->owner_name);
+                if (owner)
+                    dbuf_printf(stack, "%s.", owner);
+                JS_FreeCString(ctx, owner);
+            }
+        }
+        dbuf_putstr(stack, name && name[0] ? name : "<anonymous>");
         JS_FreeCString(ctx, name);
         if (file) {
             dbuf_printf(stack, " (%s", file);
@@ -708,7 +756,7 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
         JS_SetPropertyUint32(ctx, sites, index++,
                             done_call_site(ctx, JS_UNDEFINED, filename, line, column, NULL, NULL));
         if (await_count)
-            done_write_stack_frame(ctx, &async_baseline, JS_UNDEFINED, filename, line, column, FALSE);
+            done_write_stack_frame(ctx, &async_baseline, JS_UNDEFINED, filename, line, column, NULL);
     }
     /* A resumed function is the bottom of the synchronous continuation.
      * The native Promise reaction and the host's microtask drain below it
@@ -742,7 +790,7 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
         }
         if (await_count)
             done_write_stack_frame(ctx, &async_baseline, sf->cur_func, file,
-                                   frame_line, frame_column, FALSE);
+                                   frame_line, frame_column, NULL);
         JS_SetPropertyUint32(ctx, sites, index++,
                             done_call_site(ctx, sf->cur_func, file, frame_line, frame_column, sf, NULL));
         JS_FreeCString(ctx, file);
@@ -756,7 +804,7 @@ static void done_prepare_backtrace(JSContext *ctx, JSValue error,
             file = JS_AtomToCString(ctx, bytecode->debug.filename);
             frame_line = find_line_num(ctx, bytecode, awaiters[i].pc_offset, &frame_column);
         }
-        done_write_stack_frame(ctx, &async_baseline, function, file, frame_line, frame_column, TRUE);
+        done_write_stack_frame(ctx, &async_baseline, function, file, frame_line, frame_column, &awaiters[i]);
         JS_SetPropertyUint32(ctx, sites, index++,
                             done_call_site(ctx, function, file, frame_line, frame_column, NULL, &awaiters[i]));
         JS_FreeCString(ctx, file);
