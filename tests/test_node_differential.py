@@ -22,6 +22,27 @@ console.log(createHash('sha256').update(readFileSync(process.execPath)).digest('
 
 
 class NodeDifferentialTests(unittest.TestCase):
+    def test_expose_internals_requires_both_real_modes(self):
+        for failure in (None, 'hidden', 'exposed', 'changed', 'crash'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                def execute(argv, env, cwd, timeout, output):
+                    mode = argv[-1]
+                    self.assertEqual('--expose-internals' in argv, mode == 'exposed')
+                    if failure == 'changed':
+                        (cwd / argv[-2]).write_text('')
+                    log = output / 'stdout.log'
+                    log.write_text('wrong' if failure == mode else 'node-expose-internals:' + mode)
+                    return dict(status='crash' if failure == 'crash' else 'exit-zero',
+                                logs={'stdout': {'path': str(log)}})
+                with patch.object(runner, 'execute', execute), \
+                     patch.object(runner.node_compat, 'child_node_path', return_value={}), \
+                     patch.object(runner.node_windows, 'child_node_path', return_value={}), \
+                     patch.object(runner, 'environment', return_value={}):
+                    probe = runner.probe_candidate_expose_internals(['done', 'node'], base, base, 10)
+                self.assertEqual(probe['supported'], failure is None)
+                self.assertEqual(set(probe['observations']), {'hidden', 'exposed'})
+
     def test_upstream_directives_follow_driver_tokenization(self):
         source = '//  Flags: --no-warnings --expose-gc\n//\tEnv: VALUE=real UV_THREADPOOL_SIZE=2\n'
         flags, variables, issues = runner.source_metadata(source)

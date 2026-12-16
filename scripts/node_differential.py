@@ -298,6 +298,40 @@ def windows_dispatch_checks(node, image, work, run, timeout):
     return checks
 
 
+def probe_candidate_expose_internals(command, work, run, timeout):
+    """Do not replay old artifacts that accepted and discarded this option."""
+    source = ROOT / 'tests/node_expose_internals.cjs'
+    source_digest = sha256(source)
+    results = {}
+    for mode, flags in [('hidden', []), ('exposed', ['--expose-internals'])]:
+        probe_work = work / ('expose-internals-' + mode)
+        probe_work.mkdir()
+        output = run / ('probe-expose-internals-' + mode)
+        output.mkdir()
+        fixture = Path(shutil.copy2(source, probe_work / source.name))
+        if sha256(fixture) != source_digest:
+            raise ValueError('Flag probe changed while preparing run')
+        dispatch_helper = node_windows.child_node_path if os.name == 'nt' else node_compat.child_node_path
+        dispatch = dispatch_helper(probe_work / 'bin', command)
+        env = environment(probe_work, dispatch, {})
+        argv = [*map(str, command), *flags, './' + fixture.name, mode]
+        result = execute(argv, env, probe_work, timeout, output)
+        body = Path(result['logs']['stdout']['path']).read_bytes().strip()
+        unchanged = fixture.is_file() and sha256(fixture) == source_digest
+        results[mode] = dict(
+            argv=argv,
+            file_unchanged=unchanged,
+            supported=(unchanged and result['status'] == 'exit-zero'
+                       and body == ('node-expose-internals:' + mode).encode()),
+            **result,
+        )
+    return dict(
+        supported=all(result['supported'] for result in results.values()),
+        fixture_sha256=source_digest,
+        observations=results,
+    )
+
+
 def run_case(release, record, case, timeout, build_dir=None):
     build = Path(build_dir) if build_dir is not None else BUILD
     if (platform.system(), platform.machine().lower()) not in {('Linux', 'x86_64'), ('Windows', 'amd64'), ('Windows', 'x86_64')}:
@@ -364,7 +398,14 @@ def run_case(release, record, case, timeout, build_dir=None):
                       observations=[])
         checks = windows_dispatch_checks(node, image, work, run, timeout) if os.name == 'nt' else []
         report['dispatch_checks'] = checks
-        unsupported = [flag for flag in details['flags'] if flag not in CANDIDATE_FLAGS]
+        candidate_command = [image, 'node'] if os.name == 'nt' else [ape, '-', image, 'node']
+        supported_flags = CANDIDATE_FLAGS
+        if '--expose-internals' in details['flags'] and not details['reason']:
+            probe = probe_candidate_expose_internals(candidate_command, work, run, timeout)
+            report['candidate_flag_probes'] = {'--expose-internals': probe}
+            if probe['supported']:
+                supported_flags = CANDIDATE_FLAGS | {'--expose-internals'}
+        unsupported = [flag for flag in details['flags'] if flag not in supported_flags]
         options = next((value for name, value in details['env'].items()
                         if (name.upper() if os.name == 'nt' else name) == 'NODE_OPTIONS'), None)
         if options:
@@ -376,7 +417,7 @@ def run_case(release, record, case, timeout, build_dir=None):
             elif candidate and unsupported:
                 row = not_run(label, timeout, 'Unsupported candidate flags', unsupported)
             else:
-                command = ([image, 'node'] if os.name == 'nt' else [ape, '-', image, 'node']) if candidate else [node]
+                command = candidate_command if candidate else [node]
                 row = observe(label, command, details['flags'], details['env'], tree,
                               'test/' + case, details['source_sha256'], run, timeout)
             if os.name == 'nt' and row.get('child_dispatch'):
