@@ -72,9 +72,16 @@ reference executions passed. On 26.5.1, dOne had 13 failures and one timeout;
 on 26.15.0 it had 14 failures. On each release seven further files remained
 not-run because their candidate flags were unsupported. No queued file
 qualified as a paired pass. Unexpected globals masked other behavior in
-several cases; stack ancestry, fs stat results, module error semantics and
-worker behavior also diverged. The native Windows replay is incomplete.
-Reduced-fixture diagnostics are separate and do not close A6.
+several cases; stack ancestry, fs error stacks, module error semantics and
+worker behavior also diverged.
+
+Native Windows replay of the same frozen APE now covers all 21 paths per
+release. Per version, 13 files had passing references and a failing candidate;
+both references and dOne failed the remaining launched file, fs-promises
+(the references could not create a symlink: EPERM). Seven were not run on
+dOne per version. All 28 outstanding release/platform observations require
+`--expose-internals`. Neither reduced fixtures nor unsupported launches count
+as passes. The frozen queue is not a measurement of later runtime fixes.
 
 For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` after each card. For integration cards also run the named CLI/OS checks: a passing classifier unit test cannot qualify a runtime.
 
@@ -128,5 +135,37 @@ points of APE `63eb0941…` passed the focused
 [bootstrap regression](../../tests/node_bootstrap_global.cjs), including
 worker and forked IPC startup. The unchanged Node 26.15.0 path test no
 longer reports `nodeBootstrap`, but still fails on other unexpected globals.
+
+**C3 workspace:** On Linux, both pinned references and APE `f4b08ec0…`
+passed the offline workspace, including package export errors, exact child
+identity and arguments, and 32,788 bytes over three HTTP writes. The
+[hosted Windows run](https://github.com/sntran/done/actions/runs/49675689907)
+failed both workspace comparisons at the ten-second child timeout. The
+separate paired dispatch check did verify a child hash after about 31 seconds
+on 26.15.0. Local Application Control refusals are separate from these runs.
+
+**C4/C5 Linux x64 feasibility:** Run
+`python3 scripts/node_backend.py --record <saved-record>` with GCC and G++.
+The [runner](../../scripts/node_backend.py) uses pinned headers and executables,
+two reference runs per case, and the saved image with its loader. On APE
+`f4b08ec079d87bd52b07ded15297a06939eeb61c3dc3110ea18dcaf2bbde6fd2`,
+the observations against 26.5.1 and 26.15.0 agreed. All 36 reference
+observations passed. The first divergences were:
+
+| Surface | Linux result on this image | Backend decision |
+| --- | --- | --- |
+| [Node-API](../../tests/abi/node/roundtrip.c) | The numeric export and callback/buffer cases stopped at the portable loader. The identical Node-API binaries worked on both references, including worker teardown. | Keep the native loader and symbol-provider work separate from the subsequent real environment, callback and lifetime tests. No dOne ABI pass. |
+| [V8 C++](../../tests/abi/node/addon.cc) | Both version-specific binaries also stopped before registration. | A loader alone cannot supply the V8 C++ ABI. Do not select a replacement engine implicitly. |
+| [Pause](../../tests/node_tooling/inspector-pause.cjs) and [breakpoint](../../tests/node_tooling/inspector-breakpoint.cjs) | Empty startup frames; no breakpoint ID. | Require real suspended frames, locals, source locations and verified resume, not protocol acknowledgements. |
+| [CPU profile](../../tests/node_tooling/cpu-profile.cjs) | Both comparisons passed, including samples mapped to the actual workload. | Retain Bellard's sampled profile path. No CLI profiling claim. |
+| [Heap](../../tests/node_tooling/heap-snapshot.cjs) and [coverage](../../tests/node_tooling/coverage.cjs) | Heap enumeration unavailable; precise coverage aborted this build. | Live object edges and interpreter range counters are required. A handled unsupported error is not a profile. |
+| [VM contexts](../../tests/node_tooling/vm-context.cjs) | Distinct realm prototypes and correct internal values, but stale host-visible writes. | Repair the sandbox write path independently of debugger support. |
+
+On Linux APE `ad46c418…`, the [unsupported coverage check](../../tests/node_tooling/coverage-unavailable.cjs)
+verified that all three precise coverage commands rejected and the same session
+still evaluated JavaScript. The actual coverage comparison failed without
+aborting. CPU sampling remained inconsistent: one paired measurement missed
+the workload, although a focused rerun captured it. The 26.5.1 C++ compile
+timeout and Node-API callback timeout are not ABI verdicts.
 
 **Handoff after the first batch:** publish exact counts per version/OS and a ranked list of reproduced causes, not an estimated completion percentage. Scope later fix cards from those results; a plan written before discovery cannot responsibly prescribe their patches.

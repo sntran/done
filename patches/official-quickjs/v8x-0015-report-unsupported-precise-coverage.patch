@@ -1,0 +1,31 @@
+--- a/src/quickjs/inspector.rs
++++ b/src/quickjs/inspector.rs
+@@ -3370,16 +3370,21 @@
+         handle_debugger_set_script_source(sess, ctx, params, id)
+       },
+       "Profiler.enable" => unsafe { ack(sess, ctx, id) },
+-      "Profiler.disable" | "Profiler.stopPreciseCoverage" => unsafe {
++      "Profiler.disable" => unsafe {
+         super::stop_precise_coverage(ctx);
+         ack(sess, ctx, id)
+       },
+-      "Profiler.startPreciseCoverage" => unsafe {
+-        handle_start_precise_coverage(sess, ctx, id)
+-      },
+-      "Profiler.takePreciseCoverage" => unsafe {
+-        handle_take_precise_coverage(sess, ctx, id)
+-      },
++      // Bellard QuickJS has no precise coverage instrumentation. Report a
++      // CDP server error instead of invoking an unsupported engine operation
++      // or returning an empty profile as a successful measurement.
++      "Profiler.startPreciseCoverage"
++      | "Profiler.takePreciseCoverage"
++      | "Profiler.stopPreciseCoverage" => {
++        let response = format!(
++          r#"{{"id":{id},"error":{{"code":-32000,"message":"Precise coverage is unavailable on official QuickJS"}}}}"#
++        );
++        send(sess.channel, &response, Some(id));
++      }
+       "Profiler.setSamplingInterval" => unsafe {
+         handle_profiler_set_sampling_interval(sess, ctx, params, id)
+       },
