@@ -147,6 +147,27 @@ Web behavior and serialization exception identity. Reduced replays of the
 unmodified upstream test hit the next, separate MessageChannel serialization
 error mismatch. This does not close the worker group or the file queue.
 
+**B3 diagnostic replay (December 17):** On Linux x64 APE
+`7bf16dc221277bd761bc7121ebe554ec8b651e0c07673fbc9ffcbe5b9e9f565c`,
+the 21 unchanged, inventory-hash-checked files were run once per runtime
+per release in the extracted trees. These are direct diagnostics, **not**
+A3 isolated comparisons, and do not replace the frozen records.
+
+| Release | Reference exit zero | dOne zero, no skip marker | dOne zero with skips | dOne nonzero |
+| --- | ---: | ---: | ---: | ---: |
+| 26.5.1 | 21 | 6 | 5 | 10 |
+| 26.15.0 | 21 | 6 | 4 | 11 |
+
+The six clean exits on each release were assert-async, fs-access,
+fs-promises, module-loading-error, require-package-map and
+worker-broadcastchannel. The last two filesystem repairs cover timestamp
+changes on a renamed open descriptor and invalid FileHandle receivers.
+Malformed-addon errors do not establish working native addons. Remaining
+skips include crypto algorithms and IPv6. Failures include private fs,
+worker and js_stream bindings, util formatting and tick stack names,
+a hash stream error, worker data URLs and worker cwd source inspection.
+The newer cipher test also expects an exception for SM4-XTS.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |

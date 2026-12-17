@@ -20,6 +20,9 @@ CASES = {
     'node_async_iterator_close.cjs': 'NODE_ASYNC_ITERATOR_PASS\n',
     'node_child_process.cjs': 'NODE_CHILD_PROCESS_PASS\n',
     'node_write_validation.cjs': 'NODE_WRITE_VALIDATION_PASS\n',
+    'node_filehandle_read_edges.cjs': 'NODE_FILEHANDLE_READ_EDGES_PASS\n',
+    'node_file_times.cjs': 'NODE_FILE_TIMES_PASS\n',
+    'abi/node/invalid-library.cjs': 'NODE_NATIVE_ADDON_BAD_HEADER_PASS\n',
     'node_directory.cjs': 'NODE_DIRECTORY_PASS\n',
     'node_type_brands.cjs': 'NODE_TYPE_BRANDS_PASS\n',
     'node_util_edges.cjs': 'NODE_UTIL_EDGES_PASS\n',
@@ -29,6 +32,8 @@ CASES = {
     'node_number_format.cjs': 'NODE_NUMBER_FORMAT_PASS\n',
     'node_decipher_final.cjs': 'NODE_DECIPHER_FINAL_PASS\n',
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
+    'node_broadcastchannel_reopen.cjs': 'NODE_BROADCAST_REOPEN_PASS\n',
+    'node_broadcastchannel_getter.cjs': 'NODE_BROADCAST_GETTER_PASS\n',
     'node_broadcastchannel_receive.cjs': 'BroadcastChannel receive queue passed\n',
     'node_broadcastchannel_errors.cjs': 'BroadcastChannel argument and closed-state errors: pass\n',
     'node_bootstrap_global.cjs': 'NODE_BOOTSTRAP_GLOBAL_PASS\n',
@@ -54,19 +59,25 @@ CASES = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidate', action='store_true')
+    identity_source = parser.add_mutually_exclusive_group()
+    identity_source.add_argument('--candidate', action='store_true')
+    identity_source.add_argument('--candidate-record', type=Path,
+                                 help='verify a saved image independently of an ongoing build')
     parser.add_argument('--include-node-cli', action='store_true',
                         help='also qualify the explicit Node command entry point')
     parser.add_argument('--output', type=Path)
     options = parser.parse_args()
-    output = options.output or ROOT / 'build/node-features' / ('candidate-results.json' if options.candidate else 'results.json')
+    artifact, identity, loader = runtime_identity(options.candidate, record=options.candidate_record)
+    filename = ('saved-' + identity['sha256'] + '.json' if options.candidate_record else
+                'candidate-results.json' if options.candidate else 'results.json')
+    output = options.output or ROOT / 'build/node-features' / filename
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     logs = output.parent / (output.stem + '-logs')
     logs.mkdir(exist_ok=True)
-    artifact, identity, loader = runtime_identity(options.candidate)
     pin = json.loads((ROOT / 'tests/node_compat.json').read_text())['node']
-    report = dict(artifact_sha256=identity['sha256'], artifact_source='candidate' if options.candidate else 'export',
+    report = dict(artifact_sha256=identity['sha256'], artifact_source=('record' if options.candidate_record else
+                            'candidate' if options.candidate else 'export'),
                   node_reference_pin=pin, node_cli=options.include_node_cli, fixtures={}, runs=[], passed=False,
                   runner_sha256=sha256(Path(__file__)), loader_sha256=sha256(loader))
     with tempfile.TemporaryDirectory(prefix='run-', dir=output.parent) as temporary:
@@ -80,6 +91,7 @@ def main():
         for name, expected in CASES.items():
             source = ROOT / 'tests' / name
             path = work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(source.read_bytes())
             report['fixtures'][name] = sha256(path)
             modes = [('node', 'node'), ('done', 'run')]
@@ -95,9 +107,11 @@ def main():
                 command = ([str(node), str(path)] if label == 'node' else
                            [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
                            [str(loader), str(artifact), 'run', '-A', '--quiet', *run_options, str(path)])
+                if name == 'node_filehandle_read_edges.cjs' and label == 'done':
+                    command.append('--check-intrinsic-bounds')
                 if name == 'node_global_surface.cjs' and label == 'done':
                     command.append('--web' if mode == 'run' else '--done')
-                result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name)
+                result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name.replace('/', '-'))
                 result.update(runtime=label, mode=mode, fixture=name)
                 result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected
                                     and sha256(path) == sha256(source) == report['fixtures'][name])
