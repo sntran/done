@@ -28,6 +28,21 @@ async function main() {
     const dir = await fs.promises.opendir(directory);
     try { assert.ok(await dir.read() instanceof fs.Dirent); }
     finally { await dir.close(); }
+    const reader = await fs.promises.open(file, 'r');
+    try {
+      for (const bad of [0, false, '', [], () => {}, { buffer: null, length: 0 }, { buffer: 1 }]) {
+        // Validation must reject the returned promise, not throw to the caller.
+        await assert.rejects(reader.read(bad, 0, 0, 0), { code: 'ERR_INVALID_ARG_TYPE' });
+      }
+      assert.equal((await reader.read(null)).buffer.length, 16384);
+      for (const view of [new DataView(new ArrayBuffer(4)), new Uint16Array(2)]) {
+        const result = await reader.read(view, { position: 1, length: 3 });
+        assert.equal(result.buffer, view);
+        assert.equal(result.bytesRead, 3);
+        assert.equal(Buffer.from(view.buffer, 0, 3).toString(), 'ixt');
+      }
+    } finally { await reader.close(); }
+    await assert.rejects(reader.read(0), { code: "EBADF" });
     const fd = fs.openSync(file, 'r');
     try {
       assert.equal(fs.readFileSync(fd, 'utf8'), 'fixture');

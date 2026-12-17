@@ -1,0 +1,172 @@
+--- a/ext/node/polyfills/internal/fs/handle.ts
++++ b/ext/node/polyfills/internal/fs/handle.ts
+@@ -50,9 +50,10 @@
+ );
+ const {
+   validateBoolean,
++  validateBuffer,
+   validateObject,
+ } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
+-const { isDataView } = core.loadExtScript(
++const { isArrayBufferView, isDataView } = core.loadExtScript(
+   "ext:deno_node/internal/util/types.ts",
+ );
+ const lazyProcess = core.createLazyLoader("node:process");
+@@ -178,48 +179,7 @@
+     length?: number,
+     position?: number | null,
+   ): Promise<ReadResult> {
+-    // Normalize arguments to mirror Node's lib/internal/fs/promises.js
+-    // FileHandle.read: when length/position are nullish in any of the three
+-    // overload shapes, fall back to buffer-relative defaults rather than
+-    // letting them reach fs.read() as `undefined`/`null` and get coerced
+-    // to 0.
+-    let buf: ArrayBufferView;
+-    let offset: number;
+-    if (ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, bufferOrOpt)) {
+-      buf = bufferOrOpt as ArrayBufferView;
+-      if (offsetOrOpt == null || typeof offsetOrOpt === "object") {
+-        // fileHandle.read(buffer, options)
+-        const opts = (offsetOrOpt ?? {}) as {
+-          offset?: number;
+-          length?: number;
+-          position?: number | null;
+-        };
+-        offset = opts.offset ?? 0;
+-        length = opts.length ?? getByteLength(buf) - offset;
+-        position = opts.position ?? null;
+-      } else {
+-        // fileHandle.read(buffer, offset, length, position)
+-        offset = offsetOrOpt as number;
+-        if (length == null) length = getByteLength(buf) - offset;
+-        if (position == null) position = null;
+-      }
+-    } else {
+-      // fileHandle.read(options)
+-      const opts = (bufferOrOpt ?? {}) as {
+-        buffer?: ArrayBufferView;
+-        offset?: number;
+-        length?: number;
+-        position?: number | null;
+-      };
+-      // `opts` is a plain options object; `.buffer` is a normal property,
+-      // not the TypedArray `.buffer` getter.
+-      // deno-lint-ignore deno-internal/prefer-primordials
+-      buf = opts.buffer ?? lazyBuffer().Buffer.alloc(16384);
+-      offset = opts.offset ?? 0;
+-      length = opts.length ?? getByteLength(buf) - offset;
+-      position = opts.position ?? null;
+-    }
+-    return fsCall(readPromise, "read", this, buf, offset, length, position);
++    return fsCall(readPromise, "read", this, bufferOrOpt, offsetOrOpt, length, position);
+   }
+ 
+   truncate(len?: number): Promise<void> {
+@@ -483,74 +443,43 @@
+   }
+ }
+ 
+-function readPromise(
++async function readPromise(
+   rid: number,
+-  buffer: ArrayBufferView,
+-  offset?: number,
+-  length?: number,
+-  position?: number | null,
+-): Promise<ReadResult>;
+-function readPromise(
+-  rid: number,
+-  buffer: ArrayBufferView,
+-  options?: any,
+-): Promise<ReadResult>;
+-function readPromise(
+-  rid: number,
+-  options?: any,
+-): Promise<ReadResult>;
+-function readPromise(
+-  rid: number,
+-  bufferOrOpt?: ArrayBufferView | any,
+-  offsetOrOpt?: number | any,
++  input?: ArrayBufferView | any,
++  offset?: number | any,
+   length?: number,
+   position?: number | null,
+ ): Promise<ReadResult> {
+-  if (ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, bufferOrOpt)) {
+-    if (
+-      typeof offsetOrOpt !== "number" && typeof length !== "number" &&
+-      typeof position !== "number"
+-    ) {
+-      // fileHandle.read(buffer) or fileHandle.read(buffer, options)
+-      const opts = (offsetOrOpt ?? {}) as any;
+-      return new Promise((resolve, reject) => {
+-        lazyFs().read(
+-          rid,
+-          bufferOrOpt,
+-          opts,
+-          (err: Error, bytesRead: number, buffer: Buffer) => {
+-            if (err) reject(err);
+-            else resolve({ buffer, bytesRead });
+-          },
+-        );
+-      });
+-    }
+-
+-    return new Promise((resolve, reject) => {
+-      lazyFs().read(
+-        rid,
+-        bufferOrOpt,
+-        offsetOrOpt,
+-        length,
+-        position,
+-        (err: Error, bytesRead: number, buffer: Buffer) => {
+-          if (err) reject(err);
+-          else resolve({ buffer, bytesRead });
+-        },
+-      );
+-    });
+-  } else {
+-    return new Promise((resolve, reject) => {
+-      lazyFs().read(
+-        rid,
+-        bufferOrOpt,
+-        (err: Error, bytesRead: number, buffer: Buffer) => {
+-          if (err) reject(err);
+-          else resolve({ buffer, bytesRead });
+-        },
+-      );
+-    });
+-  }
++  // fsCall acquires the handle before any user options getters can run.
++  let buffer = input;
++  if (!isArrayBufferView(input)) {
++    if (input != null) validateObject(input, "options");
++    ({
++      buffer = lazyBuffer().Buffer.alloc(16384),
++      offset = 0,
++      length = buffer.byteLength - offset,
++      position = null,
++    } = input ?? kEmptyObject);
++    validateBuffer(buffer);
++  }
++  if (offset !== null && typeof offset === "object") {
++    ({
++      offset = 0,
++      length = getByteLength(buffer) - offset,
++      position = null,
++    } = offset);
++  }
++  offset ??= 0;
++  length ??= getByteLength(buffer) - offset;
++  return new Promise((resolve, reject) => {
++    lazyFs().read(
++      rid, buffer, offset, length, position ?? null,
++      (err: Error | null, bytesRead: number, result: ArrayBufferView) => {
++        if (err) reject(err);
++        else resolve({ buffer: result, bytesRead });
++      },
++    );
++  });
+ }
+ 
+ function writePromise(

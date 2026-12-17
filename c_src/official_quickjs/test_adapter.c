@@ -870,13 +870,17 @@ int main(void)
         "Error.stackTraceLimit=10;"
         "function Toolkit(){};async function retrieve(){'use strict';return await stackLeaf()};"
         "Toolkit.retrieve=retrieve;"
+        "({retrieve}).retrieve().then(e=>globalThis.objectAsync=e);"
+        "({__proto__:null,retrieve}).retrieve().then(e=>globalThis.nullAsync=e);"
         "Toolkit.retrieve().then(e=>globalThis.ownedAsync=e);"
         "retrieve().then(e=>globalThis.detachedAsync=e);");
     drain(rt);
     run(ctx, "delete Toolkit.retrieve;Object.defineProperty(Toolkit,'name',{value:'Changed'});");
     JS_RunGC(rt);
     test_boolean(ctx,
-        "ownedAsync.stack.includes('at async Toolkit.retrieve (adapter-test.js:')"
+        "objectAsync.stack.includes('at async Object.retrieve (adapter-test.js:')"
+        "&&nullAsync.stack.includes('Object.retrieve')"
+        "&&ownedAsync.stack.includes('at async Toolkit.retrieve (adapter-test.js:')"
         "&&!ownedAsync.stack.includes('Changed')"
         "&&detachedAsync.stack.includes('at async retrieve (adapter-test.js:')",
         "async method owner is qualified by its actual receiver at capture time");

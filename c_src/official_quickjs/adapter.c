@@ -546,17 +546,22 @@ static void done_await_frame_names(JSContext *ctx, DoneAwaitFrame *frame,
     if (!JS_IsString(function_name))
         frame->function_name = JS_DupValue(ctx, declared_name);
 
-    /* A real callable receiver can own the currently executing named method.
+    /* A real receiver can own the currently executing named method.
      * Use only direct data properties; do not run getters or inspect proxies.
      * In strict mode the receiver itself must not survive into the CallSite. */
     if (JS_IsObject(receiver)) {
         JSObject *owner = JS_VALUE_GET_OBJ(receiver);
-        if (!owner->is_exotic && JS_IsFunction(ctx, receiver) &&
+        if (!owner->is_exotic &&
             js_strict_eq(ctx, done_own_data_property(owner, name), frame->function) &&
             js_strict_eq(ctx, frame->function_name, declared_name)) {
-            JSValueConst owner_name = done_own_data_property(owner, JS_ATOM_name);
-            if (JS_IsString(owner_name) && !JS_IsEmptyString(owner_name))
-                frame->owner_name = JS_DupValue(ctx, owner_name);
+            if (JS_IsFunction(ctx, receiver)) {
+                JSValueConst owner_name = done_own_data_property(owner, JS_ATOM_name);
+                if (JS_IsString(owner_name) && !JS_IsEmptyString(owner_name))
+                    frame->owner_name = JS_DupValue(ctx, owner_name);
+            } else if (owner->class_id == JS_CLASS_OBJECT &&
+                       (!owner->shape->proto || owner->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))) {
+                frame->owner_name = JS_AtomToString(ctx, JS_ATOM_Object);
+            }
         }
     }
     JS_FreeValue(ctx, declared_name);

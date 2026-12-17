@@ -9,6 +9,7 @@ async function missingAccess(filename) {
     assert.equal(error.code, 'ENOENT');
     assert.equal(error.path, filename);
     assert.equal(error.syscall, 'access');
+    assert.match(error.stack, /at async Object\.access\b/);
     assert.match(error.stack, /at async (?:[\w.]+\.)?rejects\b/);
     assert.match(error.stack, /at async missingAccess\b/);
     assert.doesNotMatch(error.stack, /unrelatedAccess/);
@@ -24,6 +25,16 @@ async function main() {
   const absent = path.join(__dirname, 'missing-access-target');
   await Promise.all([missingAccess(absent), unrelatedAccess()]);
   await assert.rejects(fs.access(__filename, 8), { code: 'ERR_OUT_OF_RANGE' });
+  await assert.rejects(fs.access(__filename, () => {}), { code: 'ERR_INVALID_ARG_TYPE' });
+  if (typeof Deno !== 'undefined') {
+    // The adapter converts Buffer paths to strings. A user conversion error
+    // must not be inspected or replaced during system-error stack capture.
+    const original = new Error('conversion');
+    Object.defineProperty(original, 'syscall', { get() { throw new Error('unexpected getter'); } });
+    const file = Buffer.from(__filename);
+    file.toString = () => { throw original; };
+    await assert.rejects(fs.access(file), error => error === original);
+  }
   console.log('NODE_FS_ACCESS_ANCESTRY_PASS');
 }
 

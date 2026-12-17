@@ -1,0 +1,52 @@
+--- a/ext/node/polyfills/internal/fs/promises.ts
++++ b/ext/node/polyfills/internal/fs/promises.ts
+@@ -14,7 +14,7 @@
+ const { lstatPromise } = core.loadExtScript("ext:deno_node/_fs/_fs_lstat.ts");
+ const lazyFs = core.createLazyLoader("node:fs");
+ import { globPromise } from "ext:deno_node/_fs/_fs_glob.ts";
+-import { getOptions, getValidatedPathToString, validateStringAfterArrayBufferView } from "ext:deno_node/internal/fs/utils.mjs";
++import { getOptions, getValidMode, getValidatedPathToString, validateStringAfterArrayBufferView } from "ext:deno_node/internal/fs/utils.mjs";
+ const { isIterable } = core.loadExtScript("ext:deno_node/internal/streams/utils.js");
+ import type { Buffer } from "node:buffer";
+ import Dir from "ext:deno_node/_fs/_fs_dir.ts";
+@@ -105,22 +105,29 @@
+ 
+ // -- access --
+ 
+-const accessCallback = lazyPromisifyFs("access", 2);
+ const accessPromise = async function access(
+   path: string | Buffer | URL,
+   mode?: number,
+ ): Promise<void> {
+-  try {
+-    await accessCallback(path, mode);
+-  } catch (error) {
+-    // The callback runs outside the caller's await chain. Recapture only
+-    // system errors here, retaining the original error and its metadata.
+-    if ((error as NodeJS.ErrnoException)?.syscall === "access") {
+-      primordials.ErrorCaptureStackTrace(error as Error);
+-    }
+-    throw error;
+-  }
++  await checkAccess(path, mode);
+ };
++
++async function checkAccess(
++  path: string | Buffer | URL,
++  mode?: number,
++): Promise<void> {
++  // A synchronous validation exception rejects the promise unchanged. Only
++  // errors delivered through the callback need the suspended caller stack.
++  const result = await new Promise<{ error: Error | null }>((resolve) => {
++    // Do not let the callback overload consume a function-valued mode.
++    if (typeof mode === "function") getValidMode(mode, "access");
++    lazyFs().access(path, mode, (error) => resolve({ __proto__: null, error }));
++  });
++  if (result.error) {
++    primordials.ErrorCaptureStackTrace(result.error);
++    throw result.error;
++  }
++}
+ 
+ // -- appendFile --
+ 
