@@ -88,7 +88,7 @@ For A1–A6, run `python3 -m unittest discover -s tests -p 'test_node_*.py'` aft
 ## Batch B — repair observable behavior, one cause per dispatch
 
 - [x] **B1 · Async ancestry reproducer** (Sol; A3–4). Create `tests/node_async_ancestry.cjs`. Compare nested awaits, two concurrent callers, a synchronous throw, an unrelated promise and a bounded stackTraceLimit. Start from the unchanged test-assert-async.js and test-fs-access.js bodies. Record which real caller is missing or leaks; do not pin V8's whole stack string. Deliver the minimal red comparison and ownership diagram before choosing a patch. Keep a known-red diagnostic out of the passing CI gate until B2.
-- [ ] **B2 · Repair the confirmed cause** (Sol; B1). Follow the await path from promise reaction through the C adapter and stack preparation. Choose a tracked Bellard/facade patch or a Node polyfill patch according to B1's evidence. Record where ancestry is captured, bounded, traced and released. Add the now-green fixture to `scripts/node_features.py`. Build with `python3 scripts/ape.py --optimize --jobs 2`; run `make test-adapter-asan test-buffer-ownership`, the fixture in both entry points, and both unchanged files via A3. Negative: no cross-chain frames. Do not synthesize function names or change the baseline allowlist to obtain green.
+- [x] **B2 · Repair the confirmed cause** (Sol; B1). Follow the await path from promise reaction through the C adapter and stack preparation. Choose a tracked Bellard/facade patch or a Node polyfill patch according to B1's evidence. Record where ancestry is captured, bounded, traced and released. Add the now-green fixture to `scripts/node_features.py`. Build with `python3 scripts/ape.py --optimize --jobs 2`; run `make test-adapter-asan test-buffer-ownership`, the fixture in both entry points, and both unchanged files via A3. Negative: no cross-chain frames. Do not synthesize function names or change the baseline allowlist to obtain green.
 - [ ] **B3 · Drain the 21-file queue** (A6; independent of B2 except shared cause/files). Controller creates a fresh card **per root cause**, not one assignment to fix all 21. Batch by fs reads/Dirent, util/callbacks, hash stream, module resolution, workers and skip prerequisites. Each card must name the observed difference, reproducing command, tracked patch/fixture paths, one negative control and unchanged upstream retest. If a test examines private implementation details, retain an internal-compatibility row and separately test the public effect. Exit: the historical 356 reference-passing files pass on the frozen lane; unresolved rows stay open.
 
 **B2 checkpoint:** The optimized Linux APE `36f7d74c…` passes the bounded
@@ -123,6 +123,22 @@ admitting that flag. This does not establish ESM internal imports, all private
 bindings, or `NODE_OPTIONS` parity. The unchanged fs-access case still required
 an async object-method frame; fs-promises passed the callable-owner check
 and then rejected the behavior of `FileHandle.read(0, …)`.
+
+**B2 complete on Linux (December 17):** Optimized APE
+`65a01f94e80ccf620bd01b5de69f972331d264cc36e7bcf71d4902dd79829bf1` passed
+the [ancestry fixture](../../tests/node_async_ancestry.cjs) through both
+entry points, including concurrent, unrelated and bounded stacks. On these
+same bytes, the official runner classified both unchanged
+`parallel/test-assert-async.js` and `parallel/test-fs-access.js` as comparable
+passes on 26.5.1 and 26.15.0 (two reference runs per comparison).
+The [engine patch](../../patches/official-quickjs/0009-restore-async-await-stack-ancestry.patch)
+follows unique promise reactions from the active async frame at capture time,
+stopping at ambiguity, cycles, realm or backtrace boundaries, or 64 frames.
+The promise graph retains suspended frames; temporary duplicated JS values
+are released after capture. The adapter ASan and buffer ownership checks
+passed (128 and 8 checks). This closes the ancestry card, not the wider
+feature suite: a separate run passed 128/130 observations with a structured
+clone timeout and a worker-collections teardown panic.
 
 **B3 worker checkpoint:** The Node `BroadcastChannel` argument and closed-state
 fix passed both independent reviews. On Linux APE `e8f3dae6…`, both pinned
