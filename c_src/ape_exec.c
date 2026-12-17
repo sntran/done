@@ -11,6 +11,10 @@
 #include <unistd.h>
 #include "libc/runtime/stack.h"
 
+/* The Rust target triple is Linux even when the APE is running on Windows. */
+int done_host_is_windows(void) { return !!IsWindows(); }
+int done_host_is_linux(void) { return !!IsLinux(); }
+
 static int starts_with(const char *path, const char *magic, size_t count) {
   char bytes[6];
   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);

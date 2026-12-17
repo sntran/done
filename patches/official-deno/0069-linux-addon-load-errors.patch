@@ -1,0 +1,95 @@
+diff --git a/ext/napi/lib.rs b/ext/napi/lib.rs
+--- a/ext/napi/lib.rs
++++ b/ext/napi/lib.rs
+@@ -81,6 +81,54 @@
+   }
+ }
+ 
++#[cfg(target_os = "linux")]
++const APE_BUILD: bool = option_env!("DONE_COM_LINK_CONFIG").is_some();
++
++#[cfg(target_os = "linux")]
++fn ape_host_is_linux() -> bool {
++  unsafe extern "C" {
++    fn done_host_is_linux() -> libc::c_int;
++  }
++  // SAFETY: this argument-free host query is linked by the APE build.
++  APE_BUILD && unsafe { done_host_is_linux() != 0 }
++}
++
++// A loader that cannot open dynamic libraries may not have inspected the file.
++// Diagnose only definite format errors; a recognizable header says nothing
++// about whether an addon can be linked or initialized.
++#[cfg(target_os = "linux")]
++#[allow(
++  clippy::disallowed_methods,
++  reason = "inspect the real addon path after the FFI permission check"
++)]
++fn malformed_linux_library_header(path: &Path) -> Option<&'static str> {
++  use std::io::{ErrorKind, Read};
++  use std::os::unix::fs::OpenOptionsExt;
++
++  if !std::fs::metadata(path).ok()?.is_file() {
++    return None;
++  }
++  // Do not block on a FIFO or acquire a controlling terminal if the path
++  // changes between metadata and open. Check the opened file as well.
++  let mut file = std::fs::OpenOptions::new()
++    .read(true)
++    .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
++    .open(path)
++    .ok()?;
++  if !file.metadata().ok()?.is_file() {
++    return None;
++  }
++
++  let mut header = [0; if cfg!(target_pointer_width = "64") { 64 } else { 52 }];
++  match file.read_exact(&mut header) {
++    Err(error) if error.kind() == ErrorKind::UnexpectedEof => {
++      Some("file too short")
++    }
++    Ok(()) if !header.starts_with(b"\x7fELF") => Some("invalid ELF header"),
++    _ => None,
++  }
++}
++
+ #[derive(Debug, thiserror::Error, deno_error::JsError)]
+ pub enum NApiError {
+   #[class(type)]
+@@ -89,7 +137,16 @@
+   #[class(type)]
+   #[error(transparent)]
+   DenoRtLoad(#[from] denort_helper::LoadError),
+-  #[class(type)]
++  #[cfg(target_os = "linux")]
++  #[class(generic)]
++  #[property("code" = "ERR_DLOPEN_FAILED")]
++  #[error("{}: {reason}", path.display())]
++  MalformedLibraryHeader {
++    path: PathBuf,
++    reason: &'static str,
++  },
++  #[class(generic)]
++  #[property("code" = "ERR_DLOPEN_FAILED")]
+   // libloading's `Display` for a failed load is opaque (e.g. just
+   // `LoadLibraryExW failed` on Windows). Surface the underlying OS error via
+   // `source` and the resolved path so the failure is actionable. See
+@@ -1055,6 +1112,18 @@
+   {
+     Ok(library) => library,
+     Err(err) => {
++      #[cfg(target_os = "linux")]
++      if APE_BUILD
++        && err.to_string().starts_with("dlopen() isn't supported")
++        && ape_host_is_linux()
++        && let Some(reason) = malformed_linux_library_header(&real_path)
++      {
++        return Err(NApiError::MalformedLibraryHeader {
++          path: real_path.into_owned(),
++          reason,
++        });
++      }
++
+       return Err(NApiError::LibraryLoad {
+         source: err,
+         path: real_path.to_path_buf(),
