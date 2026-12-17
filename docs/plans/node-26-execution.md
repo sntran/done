@@ -188,6 +188,24 @@ Windows run of `d9a784c1…` reproduced the PATH problem with executable files
 that launched by absolute path. It also measured 31,745 ms for a child
 sharing the parent cache vs 5,200 ms with a separate cache.
 
+**C3 same-image workspace (December 17):** The [offline workspace](../../scripts/node_workspace.py)
+passed against both pinned releases on Linux and native Windows with APE
+`121c5e47f1d4a3b7b5dc6905608d45cd3b20c595751024669cbd6bd5ddd01f1c`.
+The child SHA-256 matched the parent and the HTTP payload matched across
+all pairs (32,788 bytes, three server writes, server closed). Child times:
+
+| dOne platform | 26.5.1 comparison | 26.15.0 comparison |
+| --- | ---: | ---: |
+| Linux x64 | 1,001 ms | 1,194 ms |
+| Windows x64 | 1,188 ms | 1,226 ms |
+
+A separate native Windows 26.15.0 dispatch replay verified all six child
+hashes, including bare `node` and `process.execPath`. The first workspace
+attempt was policy-blocked (4551) and the first dispatch run timed out under
+build load. These are successful local reruns, not hosted qualification or
+a guarantee of Application Control acceptance. The CLI now uses TRUNCATE
+for its own Windows APE caches; application SQLite databases are unaffected.
+
 **C4/C5 Linux x64 feasibility:** Run
 `python3 scripts/node_backend.py --record <saved-record>` with GCC and G++.
 The [runner](../../scripts/node_backend.py) uses pinned headers and executables,
