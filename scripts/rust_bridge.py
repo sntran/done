@@ -25,7 +25,7 @@ SYMBOLS = (
     'syscall', 'getrandom', '__libc_current_sigrtmax', 'epoll_create1', 'epoll_ctl', 'epoll_wait',
     'eventfd', 'if_nametoindex', 'inotify_add_watch', 'inotify_init1', 'inotify_rm_watch',
     'lsetxattr', 'recvmmsg', 'setxattr', 'waitid',
-    'readlink', 'readlinkat',
+    'readlink', 'readlinkat', 'utimensat',
     'execve', 'execvp', 'execvpe', 'posix_spawn', 'posix_spawnp',
 )
 

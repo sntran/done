@@ -50,6 +50,15 @@ ssize_t done_rs_getrandom(void *buffer, size_t length, unsigned flags) {
   return getrandom(buffer, length, flags & (GRND_NONBLOCK | GRND_RANDOM));
 }
 
+/* The musl filetime implementation uses Linux's null-path extension
+ * for an open descriptor. Cosmopolitan's public utimensat rejects NULL;
+ * use its descriptor API without resolving a potentially renamed path. */
+int done_rs_utimensat(int fd, const char *path, const struct timespec times[2],
+                      int flags) {
+  if (!path && !flags) return futimens(fd, times);
+  return utimensat(fd, path, times, flags);
+}
+
 long done_rs_syscall(long number, long a, long b, long c, long d, long e, long f) {
   if (number == 318) return done_rs_getrandom((void *)a, b, c);
   /* Rust's Linux mutexes, condition variables and thread parking use private
