@@ -1,0 +1,87 @@
+--- a/ext/process/lib.rs
++++ b/ext/process/lib.rs
+@@ -1355,6 +1355,12 @@
+ 
+ impl EnvVarKey {
+   pub fn new(value: OsString) -> Self {
++    // The APE target is musl even on a case-insensitive Windows host.
++    let value = if is_windows_ape() && value.eq_ignore_ascii_case("PATH") {
++      OsString::from("PATH")
++    } else {
++      value
++    };
+     Self {
+       #[cfg(windows)]
+       normalized: value.to_ascii_uppercase(),
+@@ -1431,6 +1437,13 @@
+   let current_dir = std::env::current_dir();
+   let (cwd, set_cwd_on_command) = match arg_cwd {
+     Some(cwd_arg) => {
++      let normalized;
++      let cwd_arg = if is_windows_ape() {
++        normalized = windows_ape_path(cwd_arg);
++        &normalized
++      } else {
++        cwd_arg
++      };
+       let arg_path = Path::new(cwd_arg);
+       if arg_path.is_absolute() {
+         (
+@@ -1480,6 +1493,16 @@
+   APE_BUILD && unsafe { done_host_is_windows() != 0 }
+ }
+ 
++fn windows_ape_path(value: &str) -> String {
++  let path = value.replace('\\', "/");
++  let bytes = path.as_bytes();
++  if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
++    format!("/{}{}", bytes[0] as char, &path[2..])
++  } else {
++    path
++  }
++}
++
+ #[allow(
+   clippy::disallowed_methods,
+   reason = "resolve the actual executable before checking run permission"
+@@ -1488,12 +1511,14 @@
+   // Cosmopolitan translates native PATH on entry to colon-separated /C/...
+   // paths. Search the *child* environment, in order, without implicitly
+   // searching the parent cwd or falling back to a host installation.
+-  let path = env.envs.get(&EnvVarKey::from_str("PATH")).or_else(|| {
+-    env.envs.iter().find(|(k, _)| k.inner.eq_ignore_ascii_case("PATH"))
+-      .map(|(_, v)| v)
+-  });
+-  if let Some(path) = path {
+-    for dir in std::env::split_paths(path) {
++  if let Some(path) = env.envs.get(&EnvVarKey::from_str("PATH")) {
++    let path = path.to_string_lossy();
++    let first = path.trim_start_matches('"');
++    let native = path.contains(';') || first.as_bytes().get(1) == Some(&b':')
++      && first.starts_with(|c: char| c.is_ascii_alphabetic())
++      && matches!(first.as_bytes().get(2), Some(b'/' | b'\\'));
++    for entry in path.split(if native { ';' } else { ':' }) {
++      let dir = PathBuf::from(windows_ape_path(entry.trim_matches('"')));
+       if dir.as_os_str().is_empty() || (!dir.is_absolute() && !env.set_cwd_on_command) {
+         continue;
+       }
+@@ -1514,9 +1539,16 @@
+ }
+ 
+ fn resolve_cmd(cmd: &str, env: &RunEnv) -> Result<PathBuf, ProcessError> {
+-  if is_windows_ape() && !cmd.is_empty() && !cmd.contains(['/', '\\', ':']) {
+-    return resolve_windows_ape_cmd(cmd, env);
+-  }
++  let normalized;
++  let cmd = if is_windows_ape() {
++    if !cmd.is_empty() && !cmd.contains(['/', '\\', ':']) {
++      return resolve_windows_ape_cmd(cmd, env);
++    }
++    normalized = windows_ape_path(cmd);
++    normalized.as_str()
++  } else {
++    cmd
++  };
+   let is_path = cmd.contains('/');
+   #[cfg(windows)]
+   let is_path = is_path || cmd.contains('\\') || Path::new(&cmd).is_absolute();
