@@ -1,0 +1,69 @@
+--- a/ext/process/lib.rs
++++ b/ext/process/lib.rs
+@@ -1469,7 +1469,54 @@
+   })
+ }
+ 
++/// APE Rust code targets musl on every host; ask the linked Cosmopolitan
++/// runtime rather than using cfg!(windows) for host-specific resolution.
++pub fn is_windows_ape() -> bool {
++  const APE_BUILD: bool = option_env!("DONE_COM_LINK_CONFIG").is_some();
++  unsafe extern "C" {
++    fn done_host_is_windows() -> std::ffi::c_int;
++  }
++  // SAFETY: this linked helper only reads Cosmopolitan's OS discriminator.
++  APE_BUILD && unsafe { done_host_is_windows() != 0 }
++}
++
++#[allow(
++  clippy::disallowed_methods,
++  reason = "resolve the actual executable before checking run permission"
++)]
++fn resolve_windows_ape_cmd(cmd: &str, env: &RunEnv) -> Result<PathBuf, ProcessError> {
++  // Cosmopolitan translates native PATH on entry to colon-separated /C/...
++  // paths. Search the *child* environment, in order, without implicitly
++  // searching the parent cwd or falling back to a host installation.
++  let path = env.envs.get(&EnvVarKey::from_str("PATH")).or_else(|| {
++    env.envs.iter().find(|(k, _)| k.inner.eq_ignore_ascii_case("PATH"))
++      .map(|(_, v)| v)
++  });
++  if let Some(path) = path {
++    for dir in std::env::split_paths(path) {
++      if dir.as_os_str().is_empty() || (!dir.is_absolute() && !env.set_cwd_on_command) {
++        continue;
++      }
++      let base = resolve_path(cmd, &env.cwd.join(dir));
++      if base.extension().is_none() {
++        for ext in ["com", "exe"] {
++          let candidate = base.with_extension(ext);
++          if candidate.is_file() {
++            return Ok(candidate);
++          }
++        }
++      } else if base.is_file() {
++        return Ok(base);
++      }
++    }
++  }
++  Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
++}
++
+ fn resolve_cmd(cmd: &str, env: &RunEnv) -> Result<PathBuf, ProcessError> {
++  if is_windows_ape() && !cmd.is_empty() && !cmd.contains(['/', '\\', ':']) {
++    return resolve_windows_ape_cmd(cmd, env);
++  }
+   let is_path = cmd.contains('/');
+   #[cfg(windows)]
+   let is_path = is_path || cmd.contains('\\') || Path::new(&cmd).is_absolute();
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -76,7 +76,8 @@
+   if file_name == "node" {
+     return true;
+   }
+-  cfg!(windows) && file_name.eq_ignore_ascii_case("node.exe")
++  (cfg!(windows) || deno_runtime::deno_process::is_windows_ape())
++    && file_name.eq_ignore_ascii_case("node.exe")
+ }
+ 
+ /// If the process was invoked as `node`, translate the Node.js CLI args into

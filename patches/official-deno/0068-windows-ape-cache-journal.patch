@@ -1,0 +1,18 @@
+--- a/cli/cache/cache_db.rs
++++ b/cli/cache/cache_db.rs
+@@ -93,7 +93,14 @@
+     // code 15: "Database lock protocol error") when two Deno processes
+     // open the same cache DB at once. Fall back to TRUNCATE journal mode
+     // there. See https://github.com/denoland/deno/issues/26441.
+-    let journal_mode = if is_wsl1() { "TRUNCATE" } else { "WAL" };
++    // Cosmopolitan on Windows also hits SQLITE_PROTOCOL when a child
++    // opens the parent's WAL. Restrict this to the CLI's disposable caches;
++    // user databases keep their own choice of journal mode.
++    let journal_mode = if is_wsl1() || deno_runtime::deno_process::is_windows_ape() {
++      "TRUNCATE"
++    } else {
++      "WAL"
++    };
+     format!(
+       "PRAGMA journal_mode={journal_mode};\
+        PRAGMA synchronous=NORMAL;\
