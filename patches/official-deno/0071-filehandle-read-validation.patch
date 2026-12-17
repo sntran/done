@@ -1,0 +1,122 @@
+--- a/ext/node/polyfills/internal/fs/handle.ts
++++ b/ext/node/polyfills/internal/fs/handle.ts
+@@ -7,7 +7,12 @@
+ const lazyFs = core.createLazyLoader("node:fs");
+ const lazyReadline = core.createLazyLoader("node:readline");
+ const lazyBuffer = core.createLazyLoader("node:buffer");
+-import { op_node_fs_close } from "ext:core/ops";
++import { op_node_fs_close, op_node_fs_read_deferred } from "ext:core/ops";
++import {
++  arrayBufferViewToUint8Array,
++  validateOffsetLengthRead,
++  validatePosition,
++} from "ext:deno_node/internal/fs/utils.mjs";
+ import type {
+   BinaryOptionsArgument,
+   FileOptionsArgument,
+@@ -43,6 +48,7 @@
+ const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
+ const {
+   denoErrorToNodeError,
++  ERR_INVALID_ARG_VALUE,
+   ERR_INVALID_STATE,
+ } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+ const { readableStreamCancel } = core.loadExtScript(
+@@ -51,9 +57,10 @@
+ const {
+   validateBoolean,
+   validateBuffer,
++  validateInteger,
+   validateObject,
+ } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
+-const { isArrayBufferView, isDataView } = core.loadExtScript(
++const { isArrayBufferView } = core.loadExtScript(
+   "ext:deno_node/internal/util/types.ts",
+ );
+ const lazyProcess = core.createLazyLoader("node:process");
+@@ -83,7 +90,7 @@
+ };
+ 
+ const {
+-  DataViewPrototypeGetByteLength,
++  BigInt,
+   Error,
+   ObjectAssign,
+   ObjectPrototypeIsPrototypeOf,
+@@ -97,14 +104,9 @@
+   SymbolAsyncDispose,
+   TypedArrayPrototypeGetByteLength,
+   TypedArrayPrototypeGetByteOffset,
++  TypedArrayPrototypeSubarray,
+   Uint8ArrayPrototype,
+ } = primordials;
+-
+-function getByteLength(buffer: ArrayBufferView): number {
+-  return isDataView(buffer)
+-    ? DataViewPrototypeGetByteLength(buffer)
+-    : TypedArrayPrototypeGetByteLength(buffer);
+-}
+ 
+ const kRefs = Symbol("kRefs");
+ const kClosePromise = Symbol("kClosePromise");
+@@ -465,21 +467,49 @@
+   if (offset !== null && typeof offset === "object") {
+     ({
+       offset = 0,
+-      length = getByteLength(buffer) - offset,
++      length = buffer.byteLength - offset,
+       position = null,
+     } = offset);
+   }
+-  offset ??= 0;
+-  length ??= getByteLength(buffer) - offset;
+-  return new Promise((resolve, reject) => {
+-    lazyFs().read(
+-      rid, buffer, offset, length, position ?? null,
+-      (err: Error | null, bytesRead: number, result: ArrayBufferView) => {
+-        if (err) reject(err);
+-        else resolve({ buffer: result, bytesRead });
+-      },
++
++  if (offset == null) {
++    offset = 0;
++  } else {
++    validateInteger(offset, "offset", 0);
++  }
++  length = (length ?? (buffer.byteLength - offset)) | 0;
++
++  if (position == null) {
++    position = -1;
++  } else {
++    validatePosition(position, "position", length);
++  }
++
++  const result = { __proto__: null, bytesRead: 0, buffer };
++  if (length === 0) return result;
++
++  // FileHandle.read observes byteLength on the supplied view; callback
++  // fs.read validates against the intrinsic length instead.
++  if (buffer.byteLength === 0) {
++    throw new ERR_INVALID_ARG_VALUE(
++      "buffer",
++      buffer,
++      "is empty and cannot be written",
+     );
+-  });
++  }
++  validateOffsetLengthRead(offset, length, buffer.byteLength);
++
++  // Visible byteLength may be shadowed. Do not silently clamp a read
++  // beyond the actual view or let a shrinking getter change its extent.
++  const view = arrayBufferViewToUint8Array(buffer);
++  validateOffsetLengthRead(offset, length, TypedArrayPrototypeGetByteLength(view));
++  const bytes = TypedArrayPrototypeSubarray(view, offset, offset + length);
++  try {
++    result.bytesRead = await op_node_fs_read_deferred(rid, bytes, BigInt(position));
++  } catch (error) {
++    throw denoErrorToNodeError(error, { syscall: "read" });
++  }
++  return result;
+ }
+ 
+ function writePromise(

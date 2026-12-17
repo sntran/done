@@ -1,0 +1,27 @@
+--- a/ext/node/polyfills/internal/fs/handle.ts
++++ b/ext/node/polyfills/internal/fs/handle.ts
+@@ -45,9 +45,9 @@
+ );
+ 
+ // CreateReadStreamOptions, CreateWriteStreamOptions types from node:fs/promises
+-const { default: assert } = core.loadExtScript("ext:deno_node/assert.ts");
+ const {
+   denoErrorToNodeError,
++  ERR_INTERNAL_ASSERTION,
+   ERR_INVALID_ARG_VALUE,
+   ERR_INVALID_STATE,
+ } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+@@ -588,10 +588,9 @@
+   handle: FileHandle,
+   ...args: P[]
+ ): Promise<R> {
+-  assert(
+-    handle[kRefs] !== undefined,
+-    "handle must be an instance of FileHandle",
+-  );
++  if (handle[kRefs] === undefined) {
++    throw new ERR_INTERNAL_ASSERTION("handle must be an instance of FileHandle");
++  }
+   assertNotClosed(handle.fd, fnName);
+   try {
+     handle[kRef]();
