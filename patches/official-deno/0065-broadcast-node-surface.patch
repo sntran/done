@@ -1,0 +1,68 @@
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -2234,7 +2234,18 @@
+     enableBroadcastChannelReceive(this);
+   }
+ 
++  get name() {
++    assertNodeBroadcastChannel(this);
++    return super.name;
++  }
++
++  close() {
++    assertNodeBroadcastChannel(this);
++    super.close();
++  }
++
+   postMessage(message: unknown) {
++    assertNodeBroadcastChannel(this);
+     const closed = isBroadcastChannelClosed(this);
+     if (arguments.length === 0) throw new ERR_MISSING_ARGS("message");
+     if (closed) {
+@@ -2252,15 +2263,45 @@
+   }
+ 
+   ref() {
++    assertNodeBroadcastChannel(this);
+     this[refBroadcastChannel](true);
+     return this;
+   }
+ 
+   unref() {
++    assertNodeBroadcastChannel(this);
+     this[refBroadcastChannel](false);
+     return this;
+   }
+-}
++
++  [SymbolFor("nodejs.util.inspect.custom")](depth, options, inspect) {
++    assertNodeBroadcastChannel(this);
++    if (depth < 0) return "BroadcastChannel";
++    const state = {
++      name: super.name,
++      active: !isBroadcastChannelClosed(this),
++    };
++    const opts = {
++      ...options,
++      depth: options.depth == null ? null : options.depth - 1,
++    };
++    return `BroadcastChannel ${inspect(state, opts)}`;
++  }
++}
++
++const NodeBroadcastChannelPrototype = BroadcastChannel.prototype;
++
++function assertNodeBroadcastChannel(channel: unknown) {
++  webidl.assertBranded(channel, NodeBroadcastChannelPrototype, "BroadcastChannel");
++}
++
++// The shared inspector checks the Web hook first; the Node-only constructor
++// supplies its own hook instead, without changing the global Web prototype.
++ObjectDefineProperty(
++  NodeBroadcastChannelPrototype,
++  SymbolFor("Deno.privateCustomInspect"),
++  { __proto__: null, value: undefined, configurable: true },
++);
+ 
+ const { locks } = core.createLazyLoader("ext:deno_web/locks.js")();
+ 

@@ -1,0 +1,116 @@
+--- a/ext/web/01_broadcast_channel.js
++++ b/ext/web/01_broadcast_channel.js
+@@ -18,6 +18,9 @@
+   ArrayPrototypePush,
+   ArrayPrototypeSplice,
+   ObjectPrototypeIsPrototypeOf,
++  SafeSet,
++  SafeSetIterator,
++  SafeWeakMap,
+   Symbol,
+   SymbolFor,
+   Uint8Array,
+@@ -42,6 +45,7 @@
+ const refBroadcastChannel = Symbol("refBroadcastChannel");
+ 
+ const channels = [];
++const nodeReceiveQueues = new SafeWeakMap();
+ let rid = null;
+ let recvPromise = null;
+ let refedBroadcastChannelsCount = 0;
+@@ -90,8 +94,14 @@
+       core.getCloneableDeserializers(),
+     );
+ 
++    // Node's receiveMessageOnPort can claim the delivery before this deferred
++    // event runs. Use a distinct entry even when message values are identical.
++    const queue = nodeReceiveQueues.get(channel);
++    const entry = { message: messageData };
++    queue?.add(entry);
++
+     const go = () => {
+-      if (channel[_closed]) return;
++      if (channel[_closed] || (queue && !queue.delete(entry))) return;
+       const event = new MessageEvent("message", {
+         data: messageData,
+         origin: "http://127.0.0.1",
+@@ -170,6 +180,7 @@
+   close() {
+     webidl.assertBranded(this, BroadcastChannelPrototype);
+     this[_closed] = true;
++    nodeReceiveQueues.get(this)?.clear();
+ 
+     const index = ArrayPrototypeIndexOf(channels, this);
+     if (index === -1) return;
+@@ -215,6 +226,20 @@
+   return channel[_closed];
+ }
+ 
++function enableBroadcastChannelReceive(channel) {
++  nodeReceiveQueues.set(channel, new SafeSet());
++}
++
++function receiveBroadcastMessage(channel) {
++  const queue = nodeReceiveQueues.get(channel);
++  if (!queue || channel[_closed]) return null;
++
++  const { value: entry, done } = new SafeSetIterator(queue).next();
++  if (done) return undefined;
++  queue.delete(entry);
++  return entry;
++}
++
+ function sendBroadcast(channel, message, onError) {
+   // Serialize the message, carrying any SharedArrayBuffer backing stores
+   // out-of-band (referenced by `sabId`) so the message can be deserialized by
+@@ -235,5 +260,12 @@
+   if (sabId !== 0) op_broadcast_free(sabId);
+ }
+ 
+-return { BroadcastChannel, sendBroadcast, isBroadcastChannelClosed, refBroadcastChannel };
++return {
++  BroadcastChannel,
++  enableBroadcastChannelReceive,
++  isBroadcastChannelClosed,
++  receiveBroadcastMessage,
++  refBroadcastChannel,
++  sendBroadcast,
++};
+ })();
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -75,7 +75,9 @@
+ const lazyStream = core.createLazyLoader("node:stream");
+ const {
+   BroadcastChannel: WebBroadcastChannel,
++  enableBroadcastChannelReceive,
+   isBroadcastChannelClosed,
++  receiveBroadcastMessage,
+   refBroadcastChannel,
+   sendBroadcast,
+ } = core.loadExtScript("ext:deno_web/01_broadcast_channel.js");
+@@ -1859,10 +1861,14 @@
+ }
+ 
+ /**
+- * @param { MessagePort } port
++ * @param { MessagePort | BroadcastChannel } port
+  * @returns {object | undefined}
+  */
+-function receiveMessageOnPort(port: MessagePort): object | undefined {
++function receiveMessageOnPort(
++  port: MessagePort | BroadcastChannel,
++): object | undefined {
++  const broadcast = receiveBroadcastMessage(port);
++  if (broadcast !== null) return broadcast;
+   if (!(ObjectPrototypeIsPrototypeOf(MessagePortPrototype, port))) {
+     const err = new TypeError(
+       'The "port" argument must be a MessagePort instance',
+@@ -2225,6 +2231,7 @@
+   constructor(name: unknown) {
+     if (arguments.length === 0) throw new ERR_MISSING_ARGS("name");
+     super(name);
++    enableBroadcastChannelReceive(this);
+   }
+ 
+   postMessage(message: unknown) {

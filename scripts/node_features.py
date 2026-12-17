@@ -29,6 +29,7 @@ CASES = {
     'node_number_format.cjs': 'NODE_NUMBER_FORMAT_PASS\n',
     'node_decipher_final.cjs': 'NODE_DECIPHER_FINAL_PASS\n',
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
+    'node_broadcastchannel_receive.cjs': 'BroadcastChannel receive queue passed\n',
     'node_broadcastchannel_errors.cjs': 'BroadcastChannel argument and closed-state errors: pass\n',
     'node_bootstrap_global.cjs': 'NODE_BOOTSTRAP_GLOBAL_PASS\n',
     'node_global_surface.cjs': 'NODE_GLOBAL_SURFACE_PASS\n',
@@ -110,6 +111,26 @@ def main():
                 ('esm-eval', ['--input-type=module', '-e',
                               'import {basename} from "node:path"; console.log(basename("a/b"))'], 'b\n'),
             ]
+            for fixture, variants in [
+                ('node_expose_internals.cjs', [
+                    ('hidden', [], 'node-expose-internals:hidden'),
+                    ('exposed', ['--expose-internals'], 'node-expose-internals:exposed'),
+                ]),
+                ('node_global_flags.cjs', [
+                    ('hidden', [], 'NODE_GLOBAL_FLAGS_PASS'),
+                    ('exposed', ['--expose-internals', '--expose-gc'], 'NODE_GLOBAL_FLAGS_PASS'),
+                    ('negated', ['--expose_gc', '--no-expose-gc'], 'NODE_GLOBAL_FLAGS_PASS'),
+                ]),
+            ]:
+                source = ROOT / 'tests' / fixture
+                path = work / fixture
+                path.write_bytes(source.read_bytes())
+                report['fixtures'][fixture] = sha256(path)
+                for mode, flags, marker in variants:
+                    args = [*flags, str(path), mode]
+                    if fixture == 'node_global_flags.cjs':
+                        args.extend(flags)
+                    probes.append((fixture + '-' + mode, args, marker + '\n'))
             for name, arguments, expected in probes:
                 for label, prefix in [('node', [str(node)]), ('done', [str(loader), str(artifact), 'node'])]:
                     environment = {k: v for k, v in os.environ.items()
@@ -122,7 +143,9 @@ def main():
                     result['passed'] = result['status'] == 'pass' and result['stdout'] == expected
                     report['runs'].append(result)
                     print(f"{label} CLI {name}: {'pass' if result['passed'] else 'FAIL'} ({result['status']}, {result['seconds']}s)", flush=True)
-        report['unchanged'] = (sha256(artifact) == identity['sha256']
+        report['unchanged'] = (all(sha256(work / name) == digest == sha256(ROOT / 'tests' / name)
+                                   for name, digest in report['fixtures'].items())
+                               and sha256(artifact) == identity['sha256']
                                and sha256(node) == report['reference_sha256']
                                and sha256(Path(__file__)) == report['runner_sha256']
                                and sha256(loader) == report['loader_sha256'])

@@ -1,0 +1,296 @@
+--- a/libs/node_shim/lib.rs
++++ b/libs/node_shim/lib.rs
+@@ -2802,6 +2802,7 @@
+     let mut args = args;
+ 
+     let mut v8_args = Vec::new();
++    let mut exposure_args = Vec::new();
+     let mut errors = Vec::new();
+     let mut options = PerProcessOptions::default();
+     let mut synthetic_args = Vec::new();
+@@ -2868,6 +2869,11 @@
+         } else {
+           (false, normalized_name)
+         };
++
++      // Record parsed switches, never script arguments or option values.
++      if !has_equals && matches!(final_name.as_str(), "--expose-gc" | "--expose-internals") {
++        exposure_args.push(arg.clone());
++      }
+ 
+       // Expand aliases
+       let mut current_name = final_name.clone();
+@@ -3065,6 +3071,7 @@
+         options,
+         remaining_args: args,
+         v8_args,
++        exposure_args,
+         had_double_dash,
+       })
+     } else {
+@@ -3078,6 +3085,7 @@
+   pub options: PerProcessOptions,
+   pub remaining_args: Vec<String>,
+   pub v8_args: Vec<String>,
++  pub exposure_args: Vec<String>,
+   pub had_double_dash: bool,
+ }
+ 
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -87,9 +87,9 @@
+ /// environment variables (`NODE_OPTIONS`, `DENO_TLS_CA_STORE`, ...).
+ pub fn maybe_rewrite_node_arg0(
+   args: Vec<OsString>,
+-) -> (Vec<OsString>, bool, bool) {
++) -> (Vec<OsString>, bool, bool, Vec<String>) {
+   let Some(arg0) = args.first() else {
+-    return (args, false, false);
++    return (args, false, false, Vec::new());
+   };
+   let invoked_as_node = is_node_arg0(arg0);
+   let explicit_node = !invoked_as_node
+@@ -103,12 +103,12 @@
+         Path::new(arg).extension().is_some_and(|value| value == *ext))
+   });
+   if !invoked_as_node && !explicit_node && !implicit_node {
+-    return (args, false, false);
++    return (args, false, false, Vec::new());
+   }
+   // Respect the opt-out: a stale `node` shim left on PATH from a previous run
+   // should pass through unchanged when the feature is disabled.
+   if !explicit_node && env_disabled() {
+-    return (args, false, false);
++    return (args, false, false, Vec::new());
+   }
+ 
+   // node_shim operates on Strings. Node never passes non-UTF8 flags, and any
+@@ -119,7 +119,7 @@
+     .map(|a| a.to_string_lossy().into_owned())
+     .collect();
+ 
+-  let parsed = match node_shim::parse_args(node_args) {
++  let mut parsed = match node_shim::parse_args(node_args) {
+     Ok(parsed) => parsed,
+     Err(errors) => {
+       // This runs before logging is initialized; mirror the standalone shim.
+@@ -146,6 +146,11 @@
+ 
+   // Unlike the usual Node options, this one is not allowed in NODE_OPTIONS.
+   // Keep it on the invocation and pass it to the main worker privately.
++  let exposure_args = std::mem::take(&mut parsed.exposure_args);
++  // QuickJS installs gc itself. The bootstrap selects its visibility.
++  parsed.v8_args.retain(|flag| !matches!(
++    flag.replace('_', "-").as_str(), "--expose-gc" | "--no-expose-gc"
++  ));
+   let expose_internals = parsed.options.per_isolate.per_env.expose_internals;
+   let options = node_shim::TranslateOptions::for_node_cli();
+   let result = node_shim::translate_to_deno_args(parsed, &options);
+@@ -170,6 +175,7 @@
+     deno_args.into_iter().map(OsString::from).collect(),
+     true,
+     expose_internals,
++    exposure_args,
+   )
+ }
+ 
+@@ -368,7 +374,7 @@
+       OsString::from("main.ts"),
+     ];
+     let result = maybe_rewrite_node_arg0(args.clone());
+-    assert_eq!(result, (args, false, false));
++    assert_eq!(result, (args, false, false, Vec::new()));
+   }
+ 
+   #[test]
+--- a/cli/lib.rs
++++ b/cli/lib.rs
+@@ -921,7 +921,7 @@
+   // If we were invoked through a `node` shim (a symlink/hardlink named `node`
+   // pointing at this binary), translate the Node.js CLI args to Deno args.
+   // Done here, before any threads are spawned, because it may set env vars.
+-  let (args, node_cli_mode, node_expose_internals) =
++  let (args, node_cli_mode, node_expose_internals, node_exposure_args) =
+     node_compat_shim::maybe_rewrite_node_arg0(args);
+   let future = async move {
+     let roots = LibWorkerFactoryRoots::default();
+@@ -970,6 +970,7 @@
+     };
+     flags.internal.node_cli_mode = node_cli_mode;
+     flags.internal.node_expose_internals = node_expose_internals;
++    flags.internal.node_exposure_args = node_exposure_args;
+ 
+     if waited_unconfigured_runtime.is_none() {
+       init_v8(&flags);
+--- a/libs/cli_parser/src/flags.rs
++++ b/libs/cli_parser/src/flags.rs
+@@ -907,6 +907,7 @@
+   pub node_cli_mode: bool,
+   /// The Node CLI was invoked with --expose-internals.
+   pub node_expose_internals: bool,
++  pub node_exposure_args: Vec<String>,
+   /// Used when the language server is configured with an
+   /// explicit cache option.
+   pub cache_path: Option<PathBuf>,
+--- a/cli/args/mod.rs
++++ b/cli/args/mod.rs
+@@ -1103,6 +1103,10 @@
+ 
+   pub fn node_cli_mode(&self) -> bool {
+     self.flags.internal.node_cli_mode
++  }
++
++  pub fn node_exposure_args(&self) -> &[String] {
++    &self.flags.internal.node_exposure_args
+   }
+ 
+   pub fn node_expose_internals(&self) -> bool {
+--- a/cli/factory.rs
++++ b/cli/factory.rs
+@@ -1360,8 +1360,7 @@
+       argv: cli_options.argv().clone(),
+       node_cli_mode: cli_options.node_cli_mode(),
+       node_expose_internals: cli_options.node_expose_internals(),
+-      node_expose_gc: cli_options.node_cli_mode() && cli_options.v8_flags().iter()
+-        .any(|flag| matches!(flag.as_str(), "--expose-gc" | "--expose_gc")),
++      node_exposure_args: cli_options.node_exposure_args().to_vec(),
+       // This optimization is only available for "run" subcommand
+       // because we need to register new ops for testing and jupyter
+       // integration.
+--- a/cli/rt/run.rs
++++ b/cli/rt/run.rs
+@@ -1794,7 +1794,7 @@
+     argv: metadata.argv,
+     node_cli_mode: false,
+     node_expose_internals: false,
+-    node_expose_gc: false,
++    node_exposure_args: Vec::new(),
+     log_level: WorkerLogLevel::Info,
+     enable_testing_features: false,
+     has_node_modules_dir,
+--- a/cli/lib/worker.rs
++++ b/cli/lib/worker.rs
+@@ -281,7 +281,7 @@
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
+   pub node_expose_internals: bool,
+-  pub node_expose_gc: bool,
++  pub node_exposure_args: Vec<String>,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -496,7 +496,7 @@
+           node_cli_mode: shared.options.node_cli_mode,
+           // Node workers receive their own flag selection in worker metadata.
+           node_expose_internals: false,
+-          node_expose_gc: shared.options.node_expose_gc,
++          node_exposure_args: shared.options.node_exposure_args.clone(),
+           argv0: shared.options.argv0.clone(),
+           node_debug: shared.options.node_debug.clone(),
+           node_cluster_unique_id: shared.options.node_cluster_unique_id.clone(),
+@@ -735,7 +735,7 @@
+         args: shared.options.argv.clone(),
+         node_cli_mode: shared.options.node_cli_mode,
+         node_expose_internals: shared.options.node_expose_internals,
+-        node_expose_gc: shared.options.node_expose_gc,
++        node_exposure_args: shared.options.node_exposure_args.clone(),
+         cpu_count: std::thread::available_parallelism()
+           .map(|p| p.get())
+           .unwrap_or(1),
+--- a/runtime/worker_bootstrap.rs
++++ b/runtime/worker_bootstrap.rs
+@@ -110,7 +110,7 @@
+   pub argv0: Option<String>,
+   pub node_cli_mode: bool,
+   pub node_expose_internals: bool,
+-  pub node_expose_gc: bool,
++  pub node_exposure_args: Vec<String>,
+   pub node_debug: Option<String>,
+   pub node_cluster_unique_id: Option<String>,
+   pub node_cluster_sched_policy: Option<String>,
+@@ -156,7 +156,7 @@
+       argv0: None,
+       node_cli_mode: false,
+       node_expose_internals: false,
+-      node_expose_gc: false,
++      node_exposure_args: Vec::new(),
+       node_debug: None,
+       node_cluster_unique_id: None,
+       node_cluster_sched_policy: None,
+@@ -227,8 +227,8 @@
+   bool,
+   // node --expose-internals
+   bool,
+-  // node --expose-gc
+-  bool,
++  // Node CLI exposure switches, preserving order and spelling
++  &'a [String],
+ );
+ 
+ impl BootstrapOptions {
+@@ -267,7 +267,7 @@
+       self.disable_offscreen_canvas,
+       self.node_cli_mode,
+       self.node_expose_internals,
+-      self.node_expose_gc,
++      &self.node_exposure_args,
+     );
+ 
+     bootstrap.serialize(ser).unwrap()
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -684,8 +684,15 @@
+   }
+ }
+ 
+-function configureNodeGlobalScope(prototype, exposeGc) {
+-  internals.__nodeExposeGc = exposeGc;
++function configureNodeGlobalScope(prototype, exposureArgs) {
++  internals.__nodeExposureArgs = exposureArgs;
++  let exposeGc = false;
++  for (let i = 0; i < exposureArgs.length; i++) {
++    const flag = exposureArgs[i];
++    if (flag === "--expose-gc" || flag === "--expose_gc") exposeGc = true;
++    if (flag === "--no-expose-gc" || flag === "--no-expose_gc" ||
++      flag === "--no_expose_gc" || flag === "--no_expose-gc") exposeGc = false;
++  }
+   if (exposeGc && ObjectHasOwn(globalThis, "gc")) {
+     ObjectDefineProperty(globalThis, "gc", {
+       __proto__: null, enumerable: true, configurable: false,
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1845,11 +1845,10 @@
+       return;
+     }
+     internals.__nodeProcessBootstrapped = true;
+-    if (runningOnMainThread && internals.__nodeExposeGc) {
+-      ArrayPrototypePush(execArgv, "--expose-gc");
+-    }
+-    if (runningOnMainThread && internals.__nodeExposeInternals) {
+-      ArrayPrototypePush(execArgv, "--expose-internals");
++    if (runningOnMainThread && internals.__nodeExposureArgs) {
++      for (const flag of new SafeArrayIterator(internals.__nodeExposureArgs)) {
++        ArrayPrototypePush(execArgv, flag);
++      }
+     }
+     // Register the stream-wrap GothamState (used by net/tcp/pipe handles and
+     // process._getActiveHandles). Previously this ran in 01_require.js's
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -510,7 +510,7 @@
+       env: env_,
+       argv: argv_,
+       execArgv: options?.execArgv ??
+-        (inheritedExposeInternals ? ["--expose-internals"] : []),
++        ArrayPrototypeSlice(internals.__nodeExposureArgs ?? []),
+       exposeInternals,
+       name: this.#name,
+       isEval: !!options?.eval,
+@@ -1207,6 +1207,7 @@
+ 
+         // Set lazyProcess().default.execArgv for worker threads.
+         if (metadata.execArgv) {
++          internals.__nodeExposureArgs = ArrayPrototypeSlice(metadata.execArgv);
+           lazyProcess().default.execArgv = metadata.execArgv;
+           core.loadExtScript(
+             "ext:deno_node/internal_binding/node_options.ts",
