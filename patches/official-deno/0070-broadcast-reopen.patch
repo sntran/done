@@ -1,0 +1,54 @@
+--- a/ext/web/01_broadcast_channel.js
++++ b/ext/web/01_broadcast_channel.js
+@@ -50,13 +50,19 @@
+ let recvPromise = null;
+ let refedBroadcastChannelsCount = 0;
+ 
+-async function recv() {
+-  while (channels.length > 0) {
+-    recvPromise = op_broadcast_recv(rid);
++async function recv(subscription) {
++  while (rid === subscription) {
++    recvPromise = op_broadcast_recv(subscription);
+     if (refedBroadcastChannelsCount === 0) {
+       core.unrefOpPromise(recvPromise);
+     }
+     const message = await recvPromise;
++    // A close followed by a synchronous reopen already has a new receiver.
++    // Release any queued backing stores, without touching the new generation.
++    if (rid !== subscription) {
++      if (message !== null && message[2] !== 0) op_broadcast_free(message[2]);
++      break;
++    }
+     recvPromise = null;
+ 
+     if (message === null) {
+@@ -70,8 +76,8 @@
+     if (sabId !== 0) op_broadcast_free(sabId);
+   }
+ 
+-  core.close(rid);
+-  rid = null;
++  core.close(subscription);
++  if (rid === subscription) rid = null;
+ }
+ 
+ function dispatch(source, name, data, sabId) {
+@@ -140,7 +146,7 @@
+       // Create the rid immediately, otherwise there is a time window (and a
+       // race condition) where messages can get lost, because recv() is async.
+       rid = op_broadcast_subscribe();
+-      recv();
++      recv(rid);
+     }
+   }
+ 
+@@ -196,6 +202,8 @@
+     ArrayPrototypeSplice(channels, index, 1);
+     if (channels.length === 0 && rid !== null) {
+       op_broadcast_unsubscribe(rid);
++      rid = null;
++      recvPromise = null;
+     }
+   }
+ 

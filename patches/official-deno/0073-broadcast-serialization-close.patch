@@ -1,0 +1,34 @@
+--- a/ext/web/01_broadcast_channel.js
++++ b/ext/web/01_broadcast_channel.js
+@@ -252,20 +252,19 @@
+   // Serialize the message, carrying any SharedArrayBuffer backing stores
+   // out-of-band (referenced by `sabId`) so the message can be deserialized by
+   // an arbitrary number of receivers. `sabId` is 0 when there are none.
++  // A getter can close the last channel during serialization. Its receiver
++  // stays alive until the pending receive resumes on the next turn.
++  const subscription = rid;
+   const { 0: data, 1: sabId } = op_broadcast_serialize(message, onError);
+ 
+-  // Send to other listeners in this VM.
+-  dispatch(channel, channel[_name], data, sabId);
+-
+-  // Send to listeners in other VMs. This must happen before returning from
+-  // postMessage(), otherwise close() immediately after postMessage() can
+-  // cancel the deferred send before other workers observe the message.
+-  op_broadcast_send(rid, channel[_name], data, sabId);
+-
+-  // In-VM dispatch deserialized eagerly and op_broadcast_send moved a clone
+-  // of the backing stores into the cross-VM message, so the sender's stash
+-  // entry is no longer needed.
+-  if (sabId !== 0) op_broadcast_free(sabId);
++  try {
++    dispatch(channel, channel[_name], data, sabId);
++    // If a getter reopened the channel, exclude the new local subscription
++    // from cross-VM delivery: dispatch already queued its copy above.
++    op_broadcast_send(rid ?? subscription, channel[_name], data, sabId);
++  } finally {
++    if (sabId !== 0) op_broadcast_free(sabId);
++  }
+ }
+ 
+ return {
