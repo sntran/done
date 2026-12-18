@@ -1,0 +1,84 @@
+--- a/runtime/web_worker.rs
++++ b/runtime/web_worker.rs
+@@ -169,7 +169,14 @@
+                 _ => None,
+               },
+             );
++            let input = js_error_box.get_additional_properties().find_map(
++              |(key, value)| match (key.as_ref(), value) {
++                ("input", deno_error::PropertyValue::String(value)) => Some(value),
++                _ => None,
++              },
++            );
+             json!({
++              "input": input,
+               "code": code,
+               "message": js_error_box.to_string(),
+               "name": class,
+@@ -1148,7 +1155,8 @@
+   #[class(type)]
+   #[error("Invalid URL")]
+   #[property("code" = "ERR_INVALID_URL")]
+-  InvalidUrl,
++  #[property("input" = self.input_url())]
++  InvalidUrl { input: String },
+   #[class(range)]
+   #[error("Unknown module format: {mime} for URL {url}")]
+   #[property("code" = "ERR_UNKNOWN_MODULE_FORMAT")]
+@@ -1159,6 +1167,15 @@
+   MissingJsonAttribute(String),
+ }
+ 
++impl NodeWorkerDataUrlError {
++  fn input_url(&self) -> String {
++    match self {
++      Self::InvalidUrl { input } => input.clone(),
++      _ => unreachable!(),
++    }
++  }
++}
++
+ fn validate_node_worker_data_url(
+   specifier: &ModuleSpecifier,
+ ) -> Result<(), NodeWorkerDataUrlError> {
+@@ -1167,10 +1184,10 @@
+   });
+ 
+   let data_url = deno_fetch::data_url::DataUrl::process(specifier.as_str())
+-    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl)?;
++    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl { input: specifier.to_string() })?;
+   data_url
+     .decode(|_| Ok::<(), std::convert::Infallible>(()))
+-    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl)?;
++    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl { input: specifier.to_string() })?;
+ 
+   // Node uses the URL's declared media type to select an ESM loader.
+   // The Fetch parser is only for decoding: its default MIME and Deno's
+@@ -1189,8 +1206,13 @@
+     {
+       Ok(())
+     }
+-    mime => Err(NodeWorkerDataUrlError::UnknownFormat {
+-      mime: mime.to_owned(),
++    _ => Err(NodeWorkerDataUrlError::UnknownFormat {
++      // Loader selection uses the path, diagnostics use the entire URL.
++      mime: MIME_PREFIX
++        .captures(specifier.as_str().trim_start_matches("data:"))
++        .and_then(|captures| captures.get(1))
++        .map_or("null", |mime| mime.as_str())
++        .to_owned(),
+       url: specifier.as_str().to_owned(),
+     }),
+   }
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -698,6 +698,9 @@
+               if (typeof data.code === "string") {
+                 err.code = data.code;
+               }
++              if (typeof data.input === "string") {
++                err.input = data.input;
++              }
+             }
+             // Stack is unavailable from the worker context (e.g. prepareStackTrace
+             // may have thrown). Match Node.js behavior of setting stack to undefined.

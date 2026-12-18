@@ -18,6 +18,7 @@ function runWorker(specifier, options) {
   for (const [mime, url] of [
     ['text/plain', 'data:text/plain,throw%20new%20Error("not JavaScript")'],
     ['null', 'data:,'],
+    ['text/plain?foo', 'data:text/plain?foo,abc'],
     ['application/ecmascript', 'data:application/ecmascript,export{}'],
   ]) {
     const specifier = new URL(url);
@@ -42,6 +43,10 @@ function runWorker(specifier, options) {
     assert.equal(result.errors.length, 1);
     assert.ok(result.errors[0] instanceof TypeError);
     assert.equal(result.errors[0].code, expectedCode);
+    if (expectedCode === 'ERR_INVALID_URL') {
+      assert.equal(result.errors[0].input, url);
+      assert.ok(Object.keys(result.errors[0]).includes('input'));
+    }
   }
 
   const source = 'import { parentPort } from "node:worker_threads";' +
