@@ -34,6 +34,7 @@ CASES = {
     'node_key_slots.cjs': 'NODE_KEY_SLOTS_PASS\n',
     'node_json_require.cjs': 'NODE_JSON_REQUIRE_PASS\n',
     'node_number_format.cjs': 'NODE_NUMBER_FORMAT_PASS\n',
+    'node_readfile_buffer.cjs': 'NODE_READFILE_BUFFER_PASS\n',
     'node_cipher_modes.cjs': 'NODE_CIPHER_MODES_PASS\n',
     'node_decipher_final.cjs': 'NODE_DECIPHER_FINAL_PASS\n',
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
@@ -155,6 +156,12 @@ def main():
                 ('node_expose_internals.cjs', [
                     ('hidden', [], 'node-expose-internals:hidden'),
                     ('exposed', ['--expose-internals'], 'node-expose-internals:exposed'),
+                ]),
+                ('node_readfile_stat.cjs', [
+                    ('exposed', ['--expose-internals'], 'NODE_READFILE_STAT_PASS'),
+                ]),
+                ('node_dirent_binding.cjs', [
+                    ('exposed', ['--expose-internals'], 'NODE_FS_DIRENTS_PASS'),
                 ]),
                 ('node_hash_handle.cjs', [
                     ('exposed', ['--expose-internals'], 'NODE_HASH_HANDLE_PASS'),
