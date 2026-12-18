@@ -1,0 +1,263 @@
+--- a/ext/node/polyfills/internal/crypto/hash.ts
++++ b/ext/node/polyfills/internal/crypto/hash.ts
+@@ -8,13 +8,11 @@
+ 
+ const {
+   Hasher,
+-  op_base64url_encode_from_buffer,
+   op_node_create_hash,
+   op_node_export_secret_key,
+   op_node_get_hashes,
+   op_node_hash_clone,
+   op_node_hash_digest,
+-  op_node_hash_digest_hex,
+   op_node_hash_update,
+   op_node_hash_update_str,
+ } = core.ops;
+@@ -23,9 +21,6 @@
+ 
+ const lazyStream = core.createLazyLoader("node:stream");
+ 
+-const {
+-  forgivingBase64Encode: encodeToBase64,
+-} = core.loadExtScript("ext:deno_web/00_infra.js");
+ const {
+   validateEncoding,
+   validateString,
+@@ -36,6 +31,7 @@
+ } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
+ const {
+   ERR_CRYPTO_HASH_FINALIZED,
++  ERR_CRYPTO_HASH_UPDATE_FAILED,
+   ERR_INVALID_ARG_TYPE,
+   NodeError,
+ } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+@@ -48,6 +44,7 @@
+ const {
+   getDefaultEncoding,
+   getHashBlockSize,
++  kHandle,
+   toBuf,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/util.ts");
+ const {
+@@ -60,32 +57,75 @@
+   ObjectPrototypeIsPrototypeOf,
+   ObjectSetPrototypeOf,
+   ReflectApply,
+-  SafeArrayIterator,
+-  StringFromCharCode,
+   StringPrototypeToLowerCase,
+   Symbol,
+-  TypedArrayPrototypeGetByteLength,
+   Uint8Array,
+   Uint8ArrayPrototype,
+ } = primordials;
+ 
+-function unwrapErr(ok: boolean) {
+-  if (!ok) throw new ERR_CRYPTO_HASH_FINALIZED();
+-}
+-
+-const kHandle = Symbol("kHandle");
++// Keep the native state opaque while exposing the same update/digest
++// boundary to the streaming and one-shot paths.
++class HashHandle {
++  #hasher: Hasher;
++  #digest?: Buffer;
++
++  constructor(hasher: Hasher) {
++    if (hasher === null) throw new ERR_CRYPTO_HASH_FINALIZED();
++    this.#hasher = hasher;
++  }
++
++  clone(outputLength?: number) {
++    return op_node_hash_clone(this.#hasher, outputLength);
++  }
++
++  update(data: string | Buffer, encoding: string) {
++    encoding = encoding || getDefaultEncoding();
++    if (
++      typeof data === "string" && (encoding === "utf8" || encoding === "buffer")
++    ) {
++      return op_node_hash_update_str(this.#hasher, data);
++    } else {
++      const buf = toBuf(data as string | Buffer, encoding);
++      const u8 = ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, buf)
++        ? buf as Uint8Array
++        : new Uint8Array(
++          // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
++          (buf as ArrayBufferView).buffer,
++          // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
++          (buf as ArrayBufferView).byteOffset,
++          // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
++          (buf as ArrayBufferView).byteLength,
++        );
++      return op_node_hash_update(this.#hasher, u8);
++    }
++  }
++
++  digest(encoding?: string) {
++    // The native op consumes the hasher. Public digest and stream flush
++    // can both use the result; never share mutable bytes with callers.
++    if (this.#digest === undefined) {
++      const result = op_node_hash_digest(this.#hasher);
++      if (result === null) throw new ERR_CRYPTO_HASH_FINALIZED();
++      this.#digest = Buffer.from(result);
++    }
++    return encoding && Buffer.isEncoding(encoding)
++      ? this.#digest.toString(encoding)
++      : Buffer.from(this.#digest);
++  }
++}
++
+ const kFinalized = Symbol("kFinalized");
+ 
+ let warnedShakeOutputLength = false;
+ 
+ function Hash(
+-  algorithm: string | Hasher,
++  algorithm: string | HashHandle,
+   options?: { outputLength?: number },
+ ): Hash {
+   if (!ObjectPrototypeIsPrototypeOf(Hash.prototype, this)) {
+     return new Hash(algorithm, options);
+   }
+-  const isCopy = ObjectPrototypeIsPrototypeOf(Hasher.prototype, algorithm);
++  const isCopy = ObjectPrototypeIsPrototypeOf(HashHandle.prototype, algorithm);
+   if (!isCopy) {
+     validateString(algorithm, "algorithm");
+   }
+@@ -114,9 +154,9 @@
+   }
+ 
+   try {
+-    this[kHandle] = isCopy
+-      ? op_node_hash_clone(algorithm, xofLen)
+-      : op_node_create_hash(algoLower, xofLen);
++    this[kHandle] = new HashHandle(isCopy
++      ? algorithm.clone(xofLen)
++      : op_node_create_hash(algoLower, xofLen));
+   } catch (err) {
+     // TODO(lucacasonato): don't do this
+     if (
+@@ -131,14 +171,12 @@
+     }
+   }
+ 
+-  if (this[kHandle] === null) throw new ERR_CRYPTO_HASH_FINALIZED();
+-
+   const LazyTransform = lazyLazyTransform().default;
+   ReflectApply(LazyTransform, this, [options]);
+ }
+ 
+ interface Hash {
+-  [kHandle]: object;
++  [kHandle]: HashHandle;
+   [kFinalized]: boolean;
+ }
+ 
+@@ -158,22 +196,25 @@
+ }
+ 
+ Hash.prototype.copy = function copy(options?: { outputLength: number }) {
++  if (this[kFinalized]) throw new ERR_CRYPTO_HASH_FINALIZED();
+   return new Hash(this[kHandle], options);
+ };
+ 
+ Hash.prototype._transform = function _transform(
+   chunk: string | Buffer,
+   encoding: any,
+-  callback: () => void,
++  callback: (error?: Error) => void,
+ ) {
+-  this.update(chunk, encoding);
++  if (!this[kHandle].update(chunk, encoding)) {
++    return callback(new ERR_CRYPTO_HASH_UPDATE_FAILED());
++  }
+   callback();
+ };
+ 
+ Hash.prototype._flush = function _flush(callback: () => void) {
+-  const digest = op_node_hash_digest(this[kHandle]);
++  const digest = this[kHandle].digest();
+   // deno-lint-ignore deno-internal/prefer-primordials -- `this` is a Node stream (Transform)
+-  this.push(digest === null ? Buffer.alloc(0) : Buffer.from(digest));
++  this.push(digest);
+   callback();
+ };
+ 
+@@ -181,7 +222,7 @@
+   data: string | Buffer,
+   encoding: any,
+ ) {
+-  encoding = encoding || getDefaultEncoding();
++  if (this[kFinalized]) throw new ERR_CRYPTO_HASH_FINALIZED();
+ 
+   if (typeof data === "string") {
+     validateEncoding(data, encoding);
+@@ -193,23 +234,8 @@
+     );
+   }
+ 
+-  if (
+-    typeof data === "string" && (encoding === "utf8" || encoding === "buffer")
+-  ) {
+-    unwrapErr(op_node_hash_update_str(this[kHandle], data));
+-  } else {
+-    const buf = toBuf(data as string | Buffer, encoding);
+-    const u8 = ObjectPrototypeIsPrototypeOf(Uint8ArrayPrototype, buf)
+-      ? buf as Uint8Array
+-      : new Uint8Array(
+-        // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
+-        (buf as ArrayBufferView).buffer,
+-        // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
+-        (buf as ArrayBufferView).byteOffset,
+-        // deno-lint-ignore deno-internal/prefer-primordials -- ArrayBufferView accessor, receiver may be a DataView
+-        (buf as ArrayBufferView).byteLength,
+-      );
+-    unwrapErr(op_node_hash_update(this[kHandle], u8));
++  if (!this[kHandle].update(data, encoding)) {
++    throw new ERR_CRYPTO_HASH_UPDATE_FAILED();
+   }
+ 
+   return this;
+@@ -219,38 +245,9 @@
+   if (this[kFinalized]) {
+     throw new ERR_CRYPTO_HASH_FINALIZED();
+   }
+-  outputEncoding = outputEncoding || getDefaultEncoding();
+-  outputEncoding = `${outputEncoding}`;
+-
+-  if (outputEncoding === "hex") {
+-    const result = op_node_hash_digest_hex(this[kHandle]);
+-    if (result === null) throw new ERR_CRYPTO_HASH_FINALIZED();
+-    this[kFinalized] = true;
+-    return result;
+-  }
+-
+-  const digest = op_node_hash_digest(this[kHandle]);
+-  if (digest === null) throw new ERR_CRYPTO_HASH_FINALIZED();
++  const result = this[kHandle].digest(outputEncoding && `${outputEncoding}`);
+   this[kFinalized] = true;
+-
+-  switch (outputEncoding) {
+-    case "binary":
+-      return StringFromCharCode(...new SafeArrayIterator(digest));
+-    case "base64":
+-      return encodeToBase64(digest);
+-    case "base64url":
+-      return op_base64url_encode_from_buffer(
+-        digest,
+-        0,
+-        TypedArrayPrototypeGetByteLength(digest),
+-      );
+-    case undefined:
+-    case "buffer":
+-      return Buffer.from(digest);
+-    default:
+-      // deno-lint-ignore deno-internal/prefer-primordials -- Buffer.prototype.toString(encoding), not String.prototype.toString
+-      return Buffer.from(digest).toString(outputEncoding);
+-  }
++  return result;
+ };
+ 
+ function Hmac(
