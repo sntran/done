@@ -168,6 +168,36 @@ worker and js_stream bindings, util formatting and tick stack names,
 a hash stream error, worker data URLs and worker cwd source inspection.
 The newer cipher test also expects an exception for SM4-XTS.
 
+**B3 hash streams and worker environment data (December 17):** The
+[hash regression](../../tests/node_hash_handle.cjs) checks the shared handle,
+failed update callback, digest encoding and independent mutable results.
+The [worker regression](../../tests/node_worker_environment_data.cjs) checks
+merge and deletion behavior across nested workers, and internal visibility
+with and without delegating CommonJS hooks. Only the environment-data part
+of the private CommonJS worker module is implemented.
+
+On Linux APE `c4b7d591f0a0cf0b0752c6d107dd8c81caab2642af351cbda7ec404600918c7b`,
+A3/A4 classified unchanged `test-crypto-hash-stream-error.js` and
+`test-worker-environmentdata.js` as comparable passes against both releases
+(two references per case). After correcting delegated `require.resolve()`
+on `e4c524c477722862fc26ee32640ee8aaf58fe5d4f9d09e60abc0d32ac4403346`,
+the 21-file direct diagnostic above gained exactly those two clean exits on
+each release. For 26.5.1 the split is **8 clean / 5 with skips / 8 failed**;
+for 26.15.0 it is **8 / 4 / 9**. Neither measurement covers the full suite.
+
+The same `e4c524c4…` image passed all 151 Linux feature observations
+(including reference controls), and the offline workspace against both
+releases on Linux and native Windows. Workspace child times were 1,081
+and 1,087 ms on Linux and 1,279 and 1,187 ms on Windows. The separate
+Windows dispatch checks verified all six child hashes. These are local
+checks, not a new release or a blanket Windows policy guarantee.
+
+Worker reliability remains open. Under concurrent build load an earlier
+`81349c4e…` image panicked in four of twenty worker-collections repetitions.
+The symbolized stack reaches the op driver's shutdown and pending-future
+queue destruction. A success marker printed before teardown does not
+override a nonzero process result.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
