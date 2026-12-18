@@ -220,6 +220,27 @@ Remaining direct failures on both pins: fs-promises-readfile,
 fs-readdir-types, util-callbackify, util-format, util-inspect,
 worker-message-not-serializable and worker-process-cwd.
 
+**B3 filesystem follow-up (December 18, runtime commit `496a231`):**
+Linux x64 APE `194cdfcaa5554a4fef77e06b79b816c3a5061274c6aa142d95f2449b5ef695a5`
+passed all 167 feature observations, including reference controls. The
+same direct 21-file diagnostic now reports **12 clean exits, 4 with skips,
+5 failures** on each pin. All 42 reference exits were clean. The two new
+clean exits are fs-promises-readfile and fs-readdir-types. Both pinned
+releases' additional fs-readfile-buffer-option and
+fs-promises-readfile-buffer-option tests passed unchanged. These are direct
+runs, not isolated A3 results or a full-suite denominator.
+
+The [stat fixture](../../tests/node_readfile_stat.cjs) exercises real
+descriptor metadata and unknown-size reads, including exact fit and
+overflow. The [buffer fixture](../../tests/node_readfile_buffer.cjs) covers
+view boundaries, factory errors and abort precedence. The
+[Dirent fixture](../../tests/node_dirent_binding.cjs) forces unknown
+types through real lstat calls. This covers part of the private filesystem
+binding, not its entire ABI. Remaining failures: util-callbackify,
+util-format, util-inspect, worker-message-not-serializable and
+worker-process-cwd. Windows Application Control blocked this image on two
+local dispatch attempts (4551); previous Windows passes do not transfer.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
