@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Qualify public Node semantics under pinned Node and the exact dOne image."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import sys
 import tempfile
 
 from bootstrap import ROOT, sha256
+from node_release import prepare_release
 from node_compat import child_node_path, execute, extract, runtime_identity
 
 CASES = {
@@ -30,6 +34,7 @@ CASES = {
     'node_key_slots.cjs': 'NODE_KEY_SLOTS_PASS\n',
     'node_json_require.cjs': 'NODE_JSON_REQUIRE_PASS\n',
     'node_number_format.cjs': 'NODE_NUMBER_FORMAT_PASS\n',
+    'node_cipher_modes.cjs': 'NODE_CIPHER_MODES_PASS\n',
     'node_decipher_final.cjs': 'NODE_DECIPHER_FINAL_PASS\n',
     'node_message_pause.cjs': 'NODE_MESSAGE_PAUSE_PASS\n',
     'node_broadcastchannel_reopen.cjs': 'NODE_BROADCAST_REOPEN_PASS\n',
@@ -81,15 +86,33 @@ def main():
                             'candidate' if options.candidate else 'export'),
                   node_reference_pin=pin, node_cli=options.include_node_cli, fixtures={}, runs=[], passed=False,
                   runner_sha256=sha256(Path(__file__)), loader_sha256=sha256(loader))
-    with tempfile.TemporaryDirectory(prefix='run-', dir=output.parent) as temporary:
+    with ExitStack() as cleanup, tempfile.TemporaryDirectory(prefix='run-', dir=output.parent) as temporary:
         work = Path(temporary)
         node = extract(pin, work) / 'bin/node'
         report['reference_sha256'] = sha256(node)
+        # CTS/XTS option validation appeared after the primary reference pin.
+        newer = prepare_release('26.15.0', 'linux-x64')
+        newer_node = Path(newer['root']) / 'bin/node'
+        cleanup.callback(shutil.rmtree, Path(newer['root']).parent)
+        report['cipher_reference'] = dict(version=newer['version'], archive_sha256=newer['archive_sha256'],
+                                          executable_sha256=sha256(newer_node))
+        newer_dispatch = child_node_path(work / 'newer-node-bin', [newer_node])
         dispatch = {
             'node': child_node_path(work / 'node-bin', [node]),
             'done': child_node_path(work / 'done-bin', [loader, '-', artifact, 'node']),
         }
-        for name, expected in CASES.items():
+        cases = CASES.copy()
+        # Use a host probe, not dOne's possibly incomplete interface list.
+        try:
+            with socket.socket(socket.AF_INET6) as probe:
+                probe.bind(('::1', 0))
+        except OSError as error:
+            report['ipv6_not_run'] = str(error)
+        else:
+            cases['node_ipv6_interfaces.cjs'] = 'NODE_IPV6_INTERFACES_PASS\n'
+        for name, expected in cases.items():
+            cipher = name == 'node_cipher_modes.cjs'
+            reference = newer_node if cipher else node
             source = ROOT / 'tests' / name
             path = work / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,10 +125,11 @@ def main():
                 environment = {k: v for k, v in os.environ.items()
                                if k in {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
                 environment.update(DENO_DIR=str(work / 'cache' / label / mode / name), NO_COLOR='1', DENO_NO_UPDATE_CHECK='1')
-                environment['PATH'] = dispatch[label]['directory'] + os.pathsep + environment.get('PATH', '')
+                child = newer_dispatch if cipher and label == 'node' else dispatch[label]
+                environment['PATH'] = child['directory'] + os.pathsep + environment.get('PATH', '')
                 # The fixture creates its own node_modules instead of using a registry.
                 run_options = ['--node-modules-dir=manual'] if name == 'node_import_resolution.mjs' else []
-                command = ([str(node), str(path)] if label == 'node' else
+                command = ([str(reference), str(path)] if label == 'node' else
                            [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
                            [str(loader), str(artifact), 'run', '-A', '--quiet', *run_options, str(path)])
                 if name == 'node_filehandle_read_edges.cjs' and label == 'done':
@@ -113,7 +137,8 @@ def main():
                 if name == 'node_global_surface.cjs' and label == 'done':
                     command.append('--web' if mode == 'run' else '--done')
                 result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name.replace('/', '-'))
-                result.update(runtime=label, mode=mode, fixture=name)
+                result.update(runtime=label, mode=mode, fixture=name,
+                              reference_version=newer['version'] if cipher else pin['version'])
                 result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected
                                     and sha256(path) == sha256(source) == report['fixtures'][name])
                 report['runs'].append(result)
@@ -169,6 +194,7 @@ def main():
                                    for name, digest in report['fixtures'].items())
                                and sha256(artifact) == identity['sha256']
                                and sha256(node) == report['reference_sha256']
+                               and sha256(newer_node) == report['cipher_reference']['executable_sha256']
                                and sha256(Path(__file__)) == report['runner_sha256']
                                and sha256(loader) == report['loader_sha256'])
         report['passed'] = report['unchanged'] and all(row['passed'] for row in report['runs'])
