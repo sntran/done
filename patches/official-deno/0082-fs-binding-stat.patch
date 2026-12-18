@@ -1,0 +1,102 @@
+--- a/ext/node/lib.rs
++++ b/ext/node/lib.rs
+@@ -641,6 +641,7 @@
+     "internal/util/types.ts",
+     "internal/crypto/_keys.ts",
+     "internal/crypto/constants.ts",
++    "internal_binding/fs.ts",
+     "internal_binding/types.ts",
+     "_util/os.ts",
+     "_utils.ts",
+--- /dev/null
++++ b/ext/node/polyfills/internal_binding/fs.ts
+@@ -0,0 +1,52 @@
++// Copyright 2018-2026 the Deno authors. MIT license.
++(function () {
++const { core, primordials } = __bootstrap;
++const { op_node_fs_fstat, op_node_fs_fstat_sync } = core.ops;
++const {
++  BigInt, BigInt64Array, Float64Array, MathFloor, PromisePrototypeThen, Symbol,
++} = primordials;
++const kUsePromises = Symbol("kUsePromises");
++const statValues = new Float64Array(36);
++const bigintStatValues = new BigInt64Array(36);
++
++// Node stores a second stat after the first one for stat watchers. Async
++// callers must own their result even if other operations finish first.
++function statFields(stat, bigint, sync) {
++  const fields = bigint
++    ? (sync ? bigintStatValues : new BigInt64Array(18))
++    : (sync ? statValues : new Float64Array(18));
++  const values = [
++    stat.dev, stat.mode, stat.nlink, stat.uid, stat.gid, stat.rdev,
++    stat.blksize, stat.ino, stat.size, stat.blocks,
++  ];
++  for (let i = 0; i < values.length; i++) {
++    fields[i] = bigint ? BigInt(values[i]) : values[i];
++  }
++  // The host provides millisecond timestamps, not submillisecond precision.
++  const times = [stat.atimeMs, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs];
++  for (let i = 0; i < times.length; i++) {
++    const ms = times[i] ?? 0;
++    const sec = MathFloor(ms / 1000);
++    const ns = (ms - sec * 1000) * 1000000;
++    fields[10 + i * 2] = bigint ? BigInt(sec) : sec;
++    fields[11 + i * 2] = bigint ? BigInt(ns) : ns;
++  }
++  return fields;
++}
++
++function fstat(fd, bigint, req) {
++  if (req == null) {
++    return statFields(op_node_fs_fstat_sync(fd), bigint, true);
++  }
++  const result = PromisePrototypeThen(
++    op_node_fs_fstat(fd),
++    (stat) => statFields(stat, bigint, false),
++  );
++  if (req === kUsePromises) return result;
++  PromisePrototypeThen(result,
++    (fields) => req.oncomplete(null, fields),
++    (error) => req.oncomplete(error));
++}
++
++return { fstat, kUsePromises, statValues, bigintStatValues };
++})();
+--- a/ext/node/polyfills/internal_binding/mod.ts
++++ b/ext/node/polyfills/internal_binding/mod.ts
+@@ -94,7 +94,7 @@
+   credentials: {},
+   crypto,
+   errors: {},
+-  fs: {},
++  fs: core.loadExtScript("ext:deno_node/internal_binding/fs.ts"),
+   "fs_dir": {},
+   "fs_event_wrap": {},
+   "heap_utils": {},
+--- a/ext/node/polyfills/fs.ts
++++ b/ext/node/polyfills/fs.ts
+@@ -143,7 +143,6 @@
+   op_node_fs_fchown_sync,
+   op_node_fs_fdatasync,
+   op_node_fs_fdatasync_sync,
+-  op_node_fs_fstat,
+   op_node_fs_fstat_sync,
+   op_node_fs_fsync,
+   op_node_fs_fsync_sync,
+@@ -710,11 +709,12 @@
+ 
+   // Like Node, perform asynchronous stat and read phases. Inline completion
+   // can otherwise outrun nextTick/immediate abort signals on cached files.
+-  const statFields = await op_node_fs_fstat(fd);
++  const binding = core.loadExtScript("ext:deno_node/internal_binding/fs.ts");
++  const statFields = await binding.fstat(fd, false, binding.kUsePromises);
+   readFileCheckAborted(signal);
+ 
+-  const isFile = statFields.isFile;
+-  const size = isFile ? statFields.size : 0;
++  const isFile = (statFields[1] & constants.S_IFMT) === constants.S_IFREG;
++  const size = isFile ? statFields[8] : 0;
+ 
+   if (size > kIoMaxLength) {
+     throw new ERR_FS_FILE_TOO_LARGE(size);

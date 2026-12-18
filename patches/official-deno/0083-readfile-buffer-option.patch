@@ -1,0 +1,166 @@
+--- a/ext/node/polyfills/fs.ts
++++ b/ext/node/polyfills/fs.ts
+@@ -143,7 +143,6 @@
+   op_node_fs_fchown_sync,
+   op_node_fs_fdatasync,
+   op_node_fs_fdatasync_sync,
+-  op_node_fs_fstat_sync,
+   op_node_fs_fsync,
+   op_node_fs_fsync_sync,
+   op_node_fs_ftruncate,
+@@ -188,6 +187,7 @@
+ const {
+   parseFileMode,
+   validateAbortSignal,
++  validateBuffer,
+   validateBoolean,
+   validateEncoding,
+   validateFunction,
+@@ -212,6 +212,7 @@
+ 
+ const {
+   ArrayBufferIsView,
++  FunctionPrototypeCall,
+   ArrayIsArray,
+   BigInt,
+   DateUTC,
+@@ -703,14 +704,49 @@
+   return contents;
+ }
+ 
+-async function readFileFromFd(fd: number, options?: FileOptions) {
++// A readFile destination may be a view into a larger backing store. Preserve
++// its bounds and identity, including for DataView and non-byte typed arrays.
++function readFileDestination(options, size: number) {
++  const supplied = options?.buffer;
++  if (supplied === undefined) return;
++  const factory = typeof supplied === "function";
++  const target = factory ? FunctionPrototypeCall(supplied, options, size) : supplied;
++  const name = factory ? "options.buffer()" : "options.buffer";
++  validateBuffer(target, name);
++  const bytes = arrayBufferViewToUint8Array(target);
++  const length = TypedArrayPrototypeGetByteLength(bytes);
++  if (size > length) {
++    throw new ERR_INVALID_ARG_VALUE(
++      name + ".byteLength", length, `is smaller than the file size of ${size} bytes`,
++    );
++  }
++  return { bytes, length, name };
++}
++
++function readFileOverflow(destination) {
++  return new ERR_INVALID_ARG_VALUE(
++    destination.name + ".byteLength", destination.length,
++    "is too small to contain the entire file",
++  );
++}
++
++async function readFileFromFd(fd: number, options?: FileOptions, promiseHandle = false) {
+   const signal = options?.signal;
+   readFileCheckAborted(signal);
+ 
+   // Like Node, perform asynchronous stat and read phases. Inline completion
+   // can otherwise outrun nextTick/immediate abort signals on cached files.
+   const binding = core.loadExtScript("ext:deno_node/internal_binding/fs.ts");
+-  const statFields = await binding.fstat(fd, false, binding.kUsePromises);
++  const statFields = promiseHandle
++    ? await binding.fstat(fd, false, binding.kUsePromises)
++    : await new Promise((resolve, reject) => {
++      binding.fstat(fd, false, {
++        oncomplete(err, fields) {
++          if (err) reject(err);
++          else resolve(fields);
++        },
++      });
++    });
+   readFileCheckAborted(signal);
+ 
+   const isFile = (statFields[1] & constants.S_IFMT) === constants.S_IFREG;
+@@ -718,6 +754,29 @@
+ 
+   if (size > kIoMaxLength) {
+     throw new ERR_FS_FILE_TOO_LARGE(size);
++  }
++
++  const destination = readFileDestination(options, size);
++  if (destination) {
++    const { bytes, length } = destination;
++    const limit = size || length;
++    let total = 0;
++    while (total < limit) {
++      readFileCheckAborted(signal);
++      const part = TypedArrayPrototypeSubarray(
++        bytes, total, MathMin(total + kReadFileBufferLength, limit),
++      );
++      const count = await op_node_fs_read_deferred(fd, part, -1n);
++      if (count === 0) break;
++      total += count;
++    }
++    readFileCheckAborted(signal);
++    // Without a trustworthy size, distinguish exact fit from truncation.
++    if (!size && total === length &&
++      await op_node_fs_read_deferred(fd, new Uint8Array(1), -1n)) {
++      throw readFileOverflow(destination);
++    }
++    return TypedArrayPrototypeSubarray(bytes, 0, total);
+   }
+ 
+   if (isFile && size > 0) {
+@@ -790,12 +849,10 @@
+     | undefined,
+   callback?: ReadFileCallback,
+ ) {
+-  if (
+-    ObjectPrototypeIsPrototypeOf(
+-      lazyInternalHandle().FileHandle.prototype,
+-      pathOrRid,
+-    )
+-  ) {
++  const isHandle = ObjectPrototypeIsPrototypeOf(
++    lazyInternalHandle().FileHandle.prototype, pathOrRid,
++  );
++  if (isHandle) {
+     pathOrRid = (pathOrRid as FileHandle).fd;
+   } else if (typeof pathOrRid !== "number") {
+     pathOrRid = getValidatedPathToString(pathOrRid as string);
+@@ -818,7 +875,7 @@
+   if (typeof pathOrRid === "string") {
+     p = readFileAsync(pathOrRid, options);
+   } else {
+-    p = readFileFromFd(pathOrRid as number, options);
++    p = readFileFromFd(pathOrRid as number, options, isHandle);
+   }
+ 
+   if (cb) {
+@@ -878,18 +935,24 @@
+   }
+   let data: Uint8Array;
+   try {
+-    const info = op_node_fs_fstat_sync(fd);
+-    const size = info.isFile ? info.size : 0;
++    const binding = core.loadExtScript("ext:deno_node/internal_binding/fs.ts");
++    const fields = binding.fstat(fd, false);
++    const size = (fields[1] & constants.S_IFMT) === constants.S_IFREG ? fields[8] : 0;
+     if (size > kIoMaxLength) throw new ERR_FS_FILE_TOO_LARGE(size);
+-    if (size > 0) {
+-      const buffer = new Uint8Array(size);
++    const destination = readFileDestination(options, size);
++    if (size > 0 || destination) {
++      const buffer = destination?.bytes ?? new Uint8Array(size);
++      const limit = size || destination.length;
+       let total = 0;
+-      while (total < size) {
+-        const n = op_node_fs_read_sync(fd, TypedArrayPrototypeSubarray(buffer, total), -1n);
++      while (total < limit) {
++        const n = op_node_fs_read_sync(fd, TypedArrayPrototypeSubarray(buffer, total, limit), -1n);
+         if (n === 0) break;
+         total += n;
+       }
+-      data = total === size ? buffer : TypedArrayPrototypeSubarray(buffer, 0, total);
++      if (!size && total === limit && op_node_fs_read_sync(fd, new Uint8Array(1), -1n)) {
++        throw readFileOverflow(destination);
++      }
++      data = TypedArrayPrototypeSubarray(buffer, 0, total);
+     } else {
+       const buffers: Uint8Array[] = [];
+       let total = 0;

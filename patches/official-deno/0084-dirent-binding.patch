@@ -1,0 +1,548 @@
+diff --git a/ext/node/polyfills/internal_binding/fs_readdir.ts b/ext/node/polyfills/internal_binding/fs_readdir.ts
+new file mode 100644
+index 0000000..e012091
+--- /dev/null
++++ b/ext/node/polyfills/internal_binding/fs_readdir.ts
+@@ -0,0 +1,166 @@
++// Copyright 2018-2026 the Deno authors. MIT license.
++
++(function () {
++const { core, primordials } = __bootstrap;
++const {
++  op_fs_read_dir_async,
++  op_fs_read_dir_async_next,
++  op_fs_read_dir_sync,
++} = core.ops;
++const { denoErrorToNodeError } = core.loadExtScript(
++  "ext:deno_node/internal/errors.ts",
++);
++const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
++const { fs: fsConstants } = core.loadExtScript(
++  "ext:deno_node/internal_binding/constants.ts",
++);
++const {
++  UV_DIRENT_DIR,
++  UV_DIRENT_FILE,
++  UV_DIRENT_LINK,
++  UV_DIRENT_UNKNOWN,
++} = fsConstants;
++const {
++  ArrayPrototypePush,
++  ArrayPrototypeSort,
++  PromisePrototypeThen,
++  StringPrototypeCharCodeAt,
++  StringPrototypeCodePointAt,
++} = primordials;
++
++// Node's `fs.readdir` returns entries sorted per directory, because it is backed
++// by libuv's `uv__fs_scandir`, which sorts with a bytewise `strcmp` on the
++// UTF-8 filenames. Because UTF-8 preserves code point ordering under a bytewise
++// comparison, that is equivalent to comparing by Unicode code point.
++//
++// JavaScript's default `<` compares UTF-16 code units, which matches code point
++// ordering for every name made only of BMP characters, the overwhelmingly common
++// case. It only diverges once a name contains a surrogate (i.e. an astral
++// character), whose lead code unit (0xD800-0xDBFF) sorts below the BMP
++// characters in 0xE000-0xFFFF even though its code point is above all of them.
++// So we scan a directory's entries once and fall back to the slower explicit
++// code-point comparison only when a surrogate is present.
++function compareEntriesFast(a: Deno.DirEntry, b: Deno.DirEntry): number {
++  const an = a.name;
++  const bn = b.name;
++  return an < bn ? -1 : an > bn ? 1 : 0;
++}
++
++function compareEntriesUtf8(a: Deno.DirEntry, b: Deno.DirEntry): number {
++  const an = a.name;
++  const bn = b.name;
++  if (an === bn) return 0;
++  const aLen = an.length;
++  const bLen = bn.length;
++  let ai = 0;
++  let bi = 0;
++  while (ai < aLen && bi < bLen) {
++    const ac = StringPrototypeCodePointAt(an, ai)!;
++    const bc = StringPrototypeCodePointAt(bn, bi)!;
++    if (ac !== bc) return ac < bc ? -1 : 1;
++    ai += ac > 0xffff ? 2 : 1;
++    bi += bc > 0xffff ? 2 : 1;
++  }
++  // One string is a prefix of the other; the shorter one sorts first.
++  return (aLen - ai) - (bLen - bi);
++}
++
++function hasSurrogate(name: string): boolean {
++  for (let i = 0; i < name.length; i++) {
++    // 0xF800 masks off the low 11 bits, so this matches 0xD800-0xDFFF.
++    if ((StringPrototypeCharCodeAt(name, i) & 0xf800) === 0xd800) return true;
++  }
++  return false;
++}
++
++function sortDirEntries(entries: Deno.DirEntry[]): Deno.DirEntry[] {
++  if (entries.length < 2) return entries;
++  let needsUtf8 = false;
++  for (let i = 0; i < entries.length; i++) {
++    if (hasSurrogate(entries[i].name)) {
++      needsUtf8 = true;
++      break;
++    }
++  }
++  return ArrayPrototypeSort(
++    entries,
++    needsUtf8 ? compareEntriesUtf8 : compareEntriesFast,
++  );
++}
++
++async function collectReadDir(path: string): Promise<Deno.DirEntry[]> {
++  const rid = await op_fs_read_dir_async(path);
++  const entries: Deno.DirEntry[] = [];
++  try {
++    while (true) {
++      const entry = await op_fs_read_dir_async_next(rid);
++      if (entry === null) {
++        break;
++      }
++      ArrayPrototypePush(entries, entry);
++    }
++  } finally {
++    core.close(rid);
++  }
++  return sortDirEntries(entries);
++}
++
++function encodeName(str: string, encoding?: string): string | Buffer {
++  if (!encoding || encoding === "utf8" || encoding === "utf-8") {
++    return str;
++  }
++  const buf = Buffer.from(str, "utf8");
++  if (encoding === "buffer") return buf;
++  // deno-lint-ignore deno-internal/prefer-primordials
++  return buf.toString(encoding as BufferEncoding);
++}
++
++function formatEntries(
++  entries: Deno.DirEntry[],
++  encoding: string | undefined,
++  withFileTypes: boolean,
++) {
++  const names = [];
++  const types = [];
++  for (let i = 0; i < entries.length; i++) {
++    const entry = entries[i];
++    ArrayPrototypePush(names, encodeName(entry.name, encoding));
++    if (withFileTypes) {
++      let type = UV_DIRENT_UNKNOWN;
++      if (entry.isFile) type = UV_DIRENT_FILE;
++      else if (entry.isDirectory) type = UV_DIRENT_DIR;
++      else if (entry.isSymlink) type = UV_DIRENT_LINK;
++      ArrayPrototypePush(types, type);
++    }
++  }
++  return withFileTypes ? [names, types] : names;
++}
++
++function readdir(
++  path: string,
++  encoding: string | undefined,
++  withFileTypes: boolean,
++  req?,
++) {
++  if (req) {
++    PromisePrototypeThen(
++      collectReadDir(path),
++      (entries) =>
++        req.oncomplete(null, formatEntries(entries, encoding, withFileTypes)),
++      (error) =>
++        req.oncomplete(denoErrorToNodeError(error, { syscall: "scandir", path })),
++    );
++    return;
++  }
++
++  let entries: Deno.DirEntry[];
++  try {
++    entries = sortDirEntries(op_fs_read_dir_sync(path));
++  } catch (error) {
++    throw denoErrorToNodeError(error, { syscall: "scandir", path });
++  }
++  return formatEntries(entries, encoding, withFileTypes);
++}
++
++return { encodeName, readdir };
++})();
+diff --git a/ext/node/polyfills/_fs/_fs_readdir.ts b/ext/node/polyfills/_fs/_fs_readdir.ts
+index d57eae5..ec1aa96 100644
+--- a/ext/node/polyfills/_fs/_fs_readdir.ts
++++ b/ext/node/polyfills/_fs/_fs_readdir.ts
+@@ -1,92 +1,25 @@
+ // Copyright 2018-2026 the Deno authors. MIT license.
+ 
+ import { core, primordials } from "ext:core/mod.js";
+-const { denoErrorToNodeError } = core.loadExtScript(
+-  "ext:deno_node/internal/errors.ts",
+-);
+ import {
+   type Dirent,
+-  direntFromDeno,
++  getDirents,
+   getValidatedPathToString,
+ } from "ext:deno_node/internal/fs/utils.mjs";
+ const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
++const binding = core.loadExtScript("ext:deno_node/internal_binding/fs.ts");
++const { encodeName } = core.loadExtScript(
++  "ext:deno_node/internal_binding/fs_readdir.ts",
++);
+ const { promisify } = core.loadExtScript("ext:deno_node/internal/util.mjs");
+-import {
+-  op_fs_read_dir_async,
+-  op_fs_read_dir_async_next,
+-  op_fs_read_dir_sync,
+-} from "ext:core/ops";
+ const lazyPath = core.createLazyLoader("node:path");
+ 
+ const {
+   ArrayPrototypePush,
+   ArrayPrototypeShift,
+-  ArrayPrototypeSort,
+   Error,
+-  StringPrototypeCharCodeAt,
+-  StringPrototypeCodePointAt,
+ } = primordials;
+ 
+-// Node's `fs.readdir` returns entries sorted per directory, because it is backed
+-// by libuv's `uv__fs_scandir`, which sorts with a bytewise `strcmp` on the
+-// UTF-8 filenames. Because UTF-8 preserves code point ordering under a bytewise
+-// comparison, that is equivalent to comparing by Unicode code point.
+-//
+-// JavaScript's default `<` compares UTF-16 code units, which matches code point
+-// ordering for every name made only of BMP characters, the overwhelmingly common
+-// case. It only diverges once a name contains a surrogate (i.e. an astral
+-// character), whose lead code unit (0xD800-0xDBFF) sorts below the BMP
+-// characters in 0xE000-0xFFFF even though its code point is above all of them.
+-// So we scan a directory's entries once and fall back to the slower explicit
+-// code-point comparison only when a surrogate is present.
+-function compareEntriesFast(a: Deno.DirEntry, b: Deno.DirEntry): number {
+-  const an = a.name;
+-  const bn = b.name;
+-  return an < bn ? -1 : an > bn ? 1 : 0;
+-}
+-
+-function compareEntriesUtf8(a: Deno.DirEntry, b: Deno.DirEntry): number {
+-  const an = a.name;
+-  const bn = b.name;
+-  if (an === bn) return 0;
+-  const aLen = an.length;
+-  const bLen = bn.length;
+-  let ai = 0;
+-  let bi = 0;
+-  while (ai < aLen && bi < bLen) {
+-    const ac = StringPrototypeCodePointAt(an, ai)!;
+-    const bc = StringPrototypeCodePointAt(bn, bi)!;
+-    if (ac !== bc) return ac < bc ? -1 : 1;
+-    ai += ac > 0xffff ? 2 : 1;
+-    bi += bc > 0xffff ? 2 : 1;
+-  }
+-  // One string is a prefix of the other; the shorter one sorts first.
+-  return (aLen - ai) - (bLen - bi);
+-}
+-
+-function hasSurrogate(name: string): boolean {
+-  for (let i = 0; i < name.length; i++) {
+-    // 0xF800 masks off the low 11 bits, so this matches 0xD800-0xDFFF.
+-    if ((StringPrototypeCharCodeAt(name, i) & 0xf800) === 0xd800) return true;
+-  }
+-  return false;
+-}
+-
+-function sortDirEntries(entries: Deno.DirEntry[]): Deno.DirEntry[] {
+-  if (entries.length < 2) return entries;
+-  let needsUtf8 = false;
+-  for (let i = 0; i < entries.length; i++) {
+-    if (hasSurrogate(entries[i].name)) {
+-      needsUtf8 = true;
+-      break;
+-    }
+-  }
+-  return ArrayPrototypeSort(
+-    entries,
+-    needsUtf8 ? compareEntriesUtf8 : compareEntriesFast,
+-  );
+-}
+-
+ type readDirOptions = {
+   encoding?: string;
+   withFileTypes?: boolean;
+@@ -101,23 +34,6 @@ type readDirBoth = (
+   ...args: [Error] | [null, string[] | Dirent[] | Array<string | Dirent>]
+ ) => void;
+ 
+-async function collectReadDir(path: string): Promise<Deno.DirEntry[]> {
+-  const rid = await op_fs_read_dir_async(path);
+-  const entries: Deno.DirEntry[] = [];
+-  try {
+-    while (true) {
+-      const entry = await op_fs_read_dir_async_next(rid);
+-      if (entry === null) {
+-        break;
+-      }
+-      ArrayPrototypePush(entries, entry);
+-    }
+-  } finally {
+-    core.close(rid);
+-  }
+-  return sortDirEntries(entries);
+-}
+-
+ // Mirrors Node's lib/internal/fs/utils.js getOptions(): a bare string options
+ // arg is treated as { encoding: <string> }.
+ function normalizeOptions(
+@@ -170,82 +86,102 @@ export function readdir(
+   const options = normalizeOptions(
+     typeof optionsOrCallback === "function" ? null : optionsOrCallback,
+   );
+-  path = getValidatedPathToString(path);
++  const root = getValidatedPathToString(path);
+ 
+   if (!callback) throw new Error("No callback function supplied");
+ 
+-  validateEncoding(options?.encoding);
++  const { encoding, recursive, withFileTypes } = options ?? {};
++  validateEncoding(encoding);
+ 
+-  const { join, relative } = lazyPath();
+-  const result: Array<string | Dirent> = [];
+-  const dirs = [path];
+-  let current: string | undefined;
+-  (async () => {
+-    while ((current = ArrayPrototypeShift(dirs)) !== undefined) {
+-      try {
+-        const entries = await collectReadDir(current);
++  if (!recursive && !withFileTypes) {
++    binding.readdir(root, encoding, false, { oncomplete: callback });
++    return;
++  }
+ 
+-        for (let i = 0; i < entries.length; i++) {
+-          const entry = entries[i];
+-          if (options?.recursive && entry.isDirectory) {
+-            ArrayPrototypePush(dirs, join(current, entry.name));
++  const result: Array<string | Dirent> = [];
++  const dirs = [root];
++
++  // Read unencoded names so unknown types can be resolved against real paths.
++  const readNext = () => {
++    const current = ArrayPrototypeShift(dirs);
++    if (current === undefined) {
++      callback(null, result);
++      return;
++    }
++    binding.readdir(current, undefined, true, {
++      oncomplete(err, entries) {
++        if (err) {
++          callback(err);
++          return;
++        }
++        getDirents(current, entries, (err, dirents) => {
++          if (err) {
++            callback(err);
++            return;
+           }
+-
+-          if (options?.withFileTypes) {
+-            entry.parentPath = current;
+-            ArrayPrototypePush(
+-              result,
+-              applyDirentEncoding(
+-                direntFromDeno(entry),
+-                options?.encoding,
+-              ),
+-            );
+-          } else {
+-            let name = entry.name;
+-            if (options?.recursive) {
+-              name = relative(path, join(current, name));
+-            }
+-            ArrayPrototypePush(result, decode(name, options?.encoding));
++          if (!recursive) {
++            encodeDirents(dirents, encoding);
++            callback(null, dirents);
++            return;
+           }
+-        }
+-      } catch (err) {
+-        callback(
+-          denoErrorToNodeError(err as Error, {
+-            syscall: "scandir",
+-            path: current,
+-          }),
+-        );
+-        return;
+-      }
+-    }
++          appendRecursiveEntries(
++            root,
++            current,
++            dirents,
++            withFileTypes,
++            encoding,
++            dirs,
++            result,
++          );
++          readNext();
++        });
++      },
++    });
++  };
++
++  readNext();
++}
+ 
+-    callback(null, result);
+-  })();
++function encodeDirents(dirents: Dirent[], encoding?: string) {
++  for (let i = 0; i < dirents.length; i++) {
++    applyDirentEncoding(dirents[i], encoding);
++  }
+ }
+ 
+ function applyDirentEncoding(dirent: Dirent, encoding?: string): Dirent {
+   if (!encoding || encoding === "utf8" || encoding === "utf-8") {
+     return dirent;
+   }
+-  dirent.name = decode(dirent.name as string, encoding);
++  dirent.name = encodeName(dirent.name, encoding);
+   if (typeof dirent.parentPath === "string") {
+-    dirent.parentPath = decode(dirent.parentPath, encoding);
++    dirent.parentPath = encodeName(dirent.parentPath, encoding);
+   }
+   return dirent;
+ }
+ 
+-function decode(str: string, encoding?: string): string | Buffer {
+-  if (!encoding || encoding === "utf8" || encoding === "utf-8") {
+-    return str;
++function appendRecursiveEntries(
++  root: string,
++  current: string,
++  dirents: Dirent[],
++  withFileTypes: boolean | undefined,
++  encoding: string | undefined,
++  dirs: string[],
++  result: Array<string | Dirent>,
++) {
++  const { join, relative } = lazyPath();
++  for (let i = 0; i < dirents.length; i++) {
++    const dirent = dirents[i];
++    const child = join(current, dirent.name);
++    if (dirent.isDirectory()) {
++      ArrayPrototypePush(dirs, child);
++    }
++    ArrayPrototypePush(
++      result,
++      withFileTypes
++        ? applyDirentEncoding(dirent, encoding)
++        : encodeName(relative(root, child), encoding),
++    );
+   }
+-  // "buffer" returns Buffer instances; every other (Node-supported) encoding
+-  // re-encodes the UTF-8 filename through Buffer to match Node's
+-  // lib/internal/fs/utils.js getDirent / readdir output.
+-  const buf = Buffer.from(str, "utf8");
+-  if (encoding === "buffer") return buf;
+-  // No primordial exists for Buffer.prototype.toString with an encoding.
+-  // deno-lint-ignore deno-internal/prefer-primordials
+-  return buf.toString(encoding as BufferEncoding);
+ }
+ 
+ export const readdirPromise = promisify(readdir) as (
+@@ -272,47 +208,34 @@ export function readdirSync(
+   rawOptions?: readDirOptions | string,
+ ): Array<string | Dirent> {
+   const options = normalizeOptions(rawOptions);
+-  path = getValidatedPathToString(path);
++  const root = getValidatedPathToString(path);
++  const { encoding, recursive, withFileTypes } = options ?? {};
++  validateEncoding(encoding);
+ 
+-  validateEncoding(options?.encoding);
++  if (!recursive) {
++    if (!withFileTypes) {
++      return binding.readdir(root, encoding, false);
++    }
++
++    const dirents = getDirents(root, binding.readdir(root, undefined, true));
++    encodeDirents(dirents, encoding);
++    return dirents;
++  }
+ 
+-  const { join, relative } = lazyPath();
+   const result: Array<string | Dirent> = [];
+-  const dirs = [path];
++  const dirs = [root];
+   let current: string | undefined;
+   while ((current = ArrayPrototypeShift(dirs)) !== undefined) {
+-    try {
+-      const entries = sortDirEntries(op_fs_read_dir_sync(current));
+-
+-      for (let i = 0; i < entries.length; i++) {
+-        const entry = entries[i];
+-        if (options?.recursive && entry.isDirectory) {
+-          ArrayPrototypePush(dirs, join(current, entry.name));
+-        }
+-
+-        if (options?.withFileTypes) {
+-          entry.parentPath = current;
+-          ArrayPrototypePush(
+-            result,
+-            applyDirentEncoding(
+-              direntFromDeno(entry),
+-              options?.encoding,
+-            ),
+-          );
+-        } else {
+-          let name = entry.name;
+-          if (options?.recursive) {
+-            name = relative(path, join(current, name));
+-          }
+-          ArrayPrototypePush(result, decode(name, options?.encoding));
+-        }
+-      }
+-    } catch (e) {
+-      throw denoErrorToNodeError(e as Error, {
+-        syscall: "scandir",
+-        path: current,
+-      });
+-    }
++    const entries = binding.readdir(current, undefined, true);
++    appendRecursiveEntries(
++      root,
++      current,
++      getDirents(current, entries),
++      withFileTypes,
++      encoding,
++      dirs,
++      result,
++    );
+   }
+ 
+   return result;
+--- a/ext/node/lib.rs
++++ b/ext/node/lib.rs
+@@ -642,6 +642,7 @@
+     "internal/crypto/_keys.ts",
+     "internal/crypto/constants.ts",
+     "internal_binding/fs.ts",
++    "internal_binding/fs_readdir.ts",
+     "internal_binding/types.ts",
+     "_util/os.ts",
+     "_utils.ts",
+--- a/ext/node/polyfills/internal_binding/fs.ts
++++ b/ext/node/polyfills/internal_binding/fs.ts
+@@ -48,5 +48,6 @@
+     (error) => req.oncomplete(error));
+ }
+ 
+-return { fstat, kUsePromises, statValues, bigintStatValues };
++const { readdir } = core.loadExtScript("ext:deno_node/internal_binding/fs_readdir.ts");
++return { readdir, fstat, kUsePromises, statValues, bigintStatValues };
+ })();
