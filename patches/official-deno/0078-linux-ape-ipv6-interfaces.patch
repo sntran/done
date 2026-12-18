@@ -1,0 +1,79 @@
+--- a/ext/os/lib.rs
++++ b/ext/os/lib.rs
+@@ -557,7 +557,75 @@
+   state
+     .borrow_mut::<PermissionsContainer>()
+     .check_sys("networkInterfaces", "Deno.networkInterfaces()")?;
+-  Ok(netif::up()?.map(NetworkInterface::from).collect())
++  let mut interfaces: Vec<_> = netif::up()?.map(NetworkInterface::from).collect();
++  #[cfg(target_os = "linux")]
++  if option_env!("DONE_COM_LINK_CONFIG").is_some() {
++    unsafe extern "C" {
++      fn done_host_is_linux() -> std::ffi::c_int;
++    }
++    // SAFETY: the APE helper only reads the host OS discriminator.
++    if unsafe { done_host_is_linux() != 0 } {
++      append_linux_ipv6(&mut interfaces);
++    }
++  }
++  Ok(interfaces)
++}
++
++// Cosmopolitan's getifaddrs can omit IPv6 even on dual-stack Linux.
++// This supplements the same permission-checked OS query, not a socket probe.
++#[cfg(target_os = "linux")]
++#[allow(clippy::disallowed_methods, reason = "read Linux network interface metadata")]
++fn append_linux_ipv6(interfaces: &mut Vec<NetworkInterface>) {
++  use std::net::Ipv6Addr;
++  let Ok(table) = std::fs::read_to_string("/proc/net/if_inet6") else {
++    return;
++  };
++  for line in table.lines() {
++    let mut fields = line.split_ascii_whitespace();
++    let (Some(raw), Some(index), Some(prefix), Some(_), Some(flags), Some(name)) =
++      (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
++    else { continue };
++    let (Ok(bits), Ok(index), Ok(prefix), Ok(flags)) = (
++      u128::from_str_radix(raw, 16),
++      u32::from_str_radix(index, 16),
++      u32::from_str_radix(prefix, 16),
++      u32::from_str_radix(flags, 16),
++    ) else { continue };
++    // Do not advertise tentative or duplicate-address-detection failures.
++    if raw.len() != 32 || prefix > 128 || flags & 0x48 != 0 {
++      continue;
++    }
++    let addr = Ipv6Addr::from(bits);
++    let address = addr.to_string();
++    if interfaces.iter().any(|i| i.name == name && i.address == address) {
++      continue;
++    }
++    // A device may have IPv6 addresses but no IPv4 entry. Consult its
++    // Linux link metadata without requiring sysfs to be mounted.
++    if name.contains('/') || matches!(name, "." | "..") {
++      continue;
++    }
++    let device = std::path::Path::new("/sys/class/net").join(name);
++    if let Ok(state) = std::fs::read_to_string(device.join("operstate"))
++      && !matches!(state.trim(), "unknown" | "up")
++    {
++      continue;
++    }
++    let mac = std::fs::read_to_string(device.join("address"))
++      .ok().map(|s| s.trim().to_owned()).filter(|s| s.len() == 17)
++      .or_else(|| interfaces.iter().find(|i| i.name == name).map(|i| i.mac.clone()))
++      .unwrap_or_else(|| "00:00:00:00:00:00".into());
++    let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(0);
++    interfaces.push(NetworkInterface {
++      family: "IPv6",
++      name: name.to_owned(),
++      cidr: format!("{address}/{prefix}"),
++      address,
++      netmask: Ipv6Addr::from(mask).to_string(),
++      scopeid: Some(if addr.is_unicast_link_local() { index } else { 0 }),
++      mac,
++    });
++  }
+ }
+ 
+ #[derive(ToV8)]
