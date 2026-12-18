@@ -198,6 +198,28 @@ The symbolized stack reaches the op driver's shutdown and pending-future
 queue destruction. A success marker printed before teardown does not
 override a nonzero process result.
 
+**B3 IPv6, worker URLs and cipher options (December 18):** On Linux APE
+`0ff9b468ae4dcf6abc6f7938c88c0a93efb37ca459b7d91fbb4485551acd53ed`
+(58,272,380 bytes), the direct 21-file diagnostic now has **10 clean exits,
+4 with skips and 7 failures** on each release. All 42 reference executions
+exited cleanly. These are not isolated A3 results. The IPv6 test now uses
+the real loopback instead of skipping, and the data-URL worker case now
+rejects unsupported media before executing the supplied source. Cipher
+option validation is measured against 26.15.0, not the older pin which
+ignored those options. The cipher test still skips unsupported algorithms;
+this is not SM4-XTS or CTS implementation support.
+
+All 160 Linux feature observations passed including reference controls.
+The [runner](../../scripts/node_features.py) records IPv6 as not run when
+the host cannot bind IPv6 loopback. A separate permission-denial check
+confirmed that interface enumeration still requires system access. Native
+Windows dispatch verified all six executable hashes on these same bytes;
+the Linux IPv6 fallback is not a Windows network qualification.
+
+Remaining direct failures on both pins: fs-promises-readfile,
+fs-readdir-types, util-callbackify, util-format, util-inspect,
+worker-message-not-serializable and worker-process-cwd.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
