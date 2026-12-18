@@ -1,0 +1,38 @@
+--- a/ext/node/polyfills/internal/child_process.ts
++++ b/ext/node/polyfills/internal/child_process.ts
+@@ -1747,8 +1747,17 @@
+     } else if (ArrayPrototypeIncludes(args, "--no-use-env-proxy")) {
+       env.NODE_USE_ENV_PROXY = "0";
+     }
++    const fileEntry = args.length && !StringPrototypeStartsWith(args[0], "-") &&
++      (StringPrototypeEndsWith(args[0], ".js") ||
++        StringPrototypeEndsWith(args[0], ".mjs") ||
++        StringPrototypeEndsWith(args[0], ".cjs"));
+     const result = op_node_translate_cli_args(args, scriptInNpmPackage, true);
+     args = result.denoArgs;
++    // Preserve child-process configuration and npm resolution, but let the
++    // child know the translated run command came from Node's file launcher.
++    if (fileEntry && args[0] === "run") {
++      ArrayPrototypeUnshift(args, "--done-node-child");
++    }
+     includeNpmProcessState = result.needsNpmProcessState;
+     if (result.caStores?.length) {
+       env.DENO_TLS_CA_STORE = ArrayPrototypeJoin(result.caStores, ",");
+--- a/cli/node_compat_shim.rs
++++ b/cli/node_compat_shim.rs
+@@ -92,6 +92,15 @@
+   let Some(arg0) = args.first() else {
+     return (args, false, false, Vec::new());
+   };
++  // The child-process translator already selected the Deno flags, including
++  // permissions and project configuration. Do not translate them a second time.
++  if args.get(1).is_some_and(|s| s == "--done-node-child")
++    && args.get(2).is_some_and(|s| s == "run")
++  {
++    let mut args = args;
++    args.remove(1);
++    return (args, true, false, Vec::new());
++  }
+   let invoked_as_node = is_node_arg0(arg0);
+   let explicit_node = !invoked_as_node
+     && args.get(1).is_some_and(|arg| arg == "node");

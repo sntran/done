@@ -52,6 +52,7 @@ CASES = {
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
     'node_buffer_detach.cjs': 'NODE_BUFFER_DETACH_PASS\n',
     'node_string_decoder.cjs': 'NODE_STRING_DECODER_PASS\n',
+    'node_uncaught_tick.cjs': 'NODE_UNCAUGHT_TICK_PASS\n',
     'node_tick_receiver.cjs': 'NODE_TICK_RECEIVER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',
     'node_buffer_fill.cjs': 'NODE_BUFFER_FILL_PASS\n',
@@ -134,6 +135,8 @@ def main():
                 command = ([str(reference), str(path)] if label == 'node' else
                            [str(loader), str(artifact), 'node', str(path)] if mode == 'node' else
                            [str(loader), str(artifact), 'run', '-A', '--quiet', *run_options, str(path)])
+                if name == 'node_uncaught_tick.cjs' and label == 'done':
+                    command.append('--check-config')
                 if name == 'node_filehandle_read_edges.cjs' and label == 'done':
                     command.append('--check-intrinsic-bounds')
                 if name == 'node_global_surface.cjs' and label == 'done':

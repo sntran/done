@@ -1,0 +1,74 @@
+--- a/cli/lib.rs
++++ b/cli/lib.rs
+@@ -784,6 +784,54 @@
+   AnyError::msg(format!("{err}\n"))
+ }
+ 
++// Render ordinary uncaught file errors in Node CLI order. Preserve Deno's
++// full diagnostics for custom stacks, cause chains and aggregate errors.
++fn node_file_error(error: &deno_core::error::JsError) -> Option<String> {
++  use deno_core::error::{NoAnsiColors, format_frame};
++  use std::fmt::Write as _;
++
++  if error.stack_is_custom || error.cause.is_some() || error.aggregated.is_some() {
++    return None;
++  }
++  let frame = error.frames.get(error.source_line_frame_index?)?;
++  let path = deno_core::url::Url::parse(frame.file_name.as_deref()?).ok()?
++    .to_file_path().ok()?;
++  let source = error.source_line.as_deref()?;
++  let line = frame.line_number?;
++  let column = usize::try_from(frame.column_number?.checked_sub(1)?).ok()?;
++  let mut indent = String::new();
++  for unit in source.encode_utf16().take(column) {
++    indent.push(if unit == 9 { '\t' } else { ' ' });
++  }
++  let mut text = format!("{}:{line}\n{source}\n{indent}^\n\n", path.display());
++  let header = error.exception_message.strip_prefix("Uncaught ")
++    .unwrap_or(&error.exception_message);
++  text.push_str(header);
++  for frame in &error.frames {
++    let mut site = frame.clone();
++    if let Some(file) = &site.file_name
++      && let Ok(url) = deno_core::url::Url::parse(file)
++      && let Ok(path) = url.to_file_path()
++    {
++      site.file_name = Some(path.display().to_string());
++    }
++    if site.function_name.as_deref() == Some("") {
++      site.function_name = None;
++      site.is_top_level = Some(true);
++    }
++    write!(text, "\n    at {}", format_frame::<NoAnsiColors>(&site, None)).ok()?;
++    // The rest of the embedder stack below a tick drain is scheduling
++    // machinery, not the JS caller of this callback.
++    if frame.file_name.as_deref() == Some("ext:core/01_core.js")
++      && frame.function_name.as_deref() == Some("processTicksAndRejections")
++    {
++      break;
++    }
++  }
++  write!(text, "\n\ndOne (Deno {})", deno_lib::version::DENO_VERSION_INFO.deno).ok()?;
++  Some(text)
++}
++
+ fn exit_for_error(error: AnyError, initial_cwd: Option<&std::path::Path>) -> ! {
+   let mut error_string = match js_error_downcast_ref(&error) {
+     Some(e) => {
+@@ -991,7 +1039,15 @@
+ 
+   match result {
+     Ok(exit_code) => deno_runtime::exit(exit_code),
+-    Err(err) => exit_for_error(err, initial_cwd.as_deref()),
++    Err(err) => {
++      if node_cli_mode
++        && let Some(text) = js_error_downcast_ref(&err).and_then(|e| node_file_error(e))
++      {
++        let _ = writeln!(std::io::stderr().lock(), "{text}");
++        deno_runtime::exit(1);
++      }
++      exit_for_error(err, initial_cwd.as_deref())
++    }
+   }
+ }
+ 
