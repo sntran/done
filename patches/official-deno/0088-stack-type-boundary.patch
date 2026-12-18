@@ -1,0 +1,14 @@
+--- a/libs/core/error.rs
++++ b/libs/core/error.rs
+@@ -2474,7 +2474,10 @@
+     let mut formatted_method = String::new();
+     if let Some(function_name) = &frame.function_name {
+       if let Some(type_name) = &frame.type_name
+-        && !function_name.starts_with(type_name)
++        // A shared prefix does not make a function name qualified.
++        && function_name != type_name
++        && !function_name.strip_prefix(type_name.as_str())
++          .is_some_and(|suffix| suffix.starts_with('.'))
+       {
+         write!(formatted_method, "{type_name}.").unwrap();
+       }

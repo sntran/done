@@ -916,6 +916,18 @@ int main(void)
         "const a=new A;return Object.hasOwn(a,'async')&&a.async===undefined"
         "&&Object.hasOwn(A,'async')&&A.async===undefined&&new B().async()===42})()",
         "async contextual keyword is a valid class field name");
+    test_boolean(ctx,
+        "(()=>{class Queue{};const q=new Queue();let hits=0;"
+        "function inspect(){'use strict';return new Error().stack[0]};"
+        "const first=inspect.call(q);"
+        "const proxy=new Proxy(q,{getPrototypeOf(){hits++;throw 1}});"
+        "Object.defineProperty(Queue.prototype,'constructor',{get(){hits++;throw 2}});"
+        "return first.getTypeName()==='Queue'&&first.getThis()===undefined"
+        "&&first.getFunction()===undefined&&first.getMethodName()===null"
+        "&&inspect.call(q).getTypeName()===null"
+        "&&inspect.call(proxy).getTypeName()===null&&inspect().getTypeName()===null"
+        "&&hits===0})()",
+        "live strict frames retain only verified receiver names without getters or proxies");
     JSValue native_error = evaluate(ctx, "eval(\"void 0;\\nnew Error('native eval')\")");
     JSValue native_line = done_qjs_JS_GetCapturedSourceLine(ctx, native_error);
     const char *native_text = JS_ToCString(ctx, native_line);

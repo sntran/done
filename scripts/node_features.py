@@ -52,6 +52,7 @@ CASES = {
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
     'node_buffer_detach.cjs': 'NODE_BUFFER_DETACH_PASS\n',
     'node_string_decoder.cjs': 'NODE_STRING_DECODER_PASS\n',
+    'node_tick_receiver.cjs': 'NODE_TICK_RECEIVER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',
     'node_buffer_fill.cjs': 'NODE_BUFFER_FILL_PASS\n',
     'node_zlib_contract.cjs': 'NODE_ZLIB_CONTRACT_PASS\n',

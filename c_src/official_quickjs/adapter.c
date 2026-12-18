@@ -566,6 +566,30 @@ static void done_await_frame_names(JSContext *ctx, DoneAwaitFrame *frame,
     }
     JS_FreeValue(ctx, declared_name);
 }
+/* A strict call still has a receiver type even though getThis() must not
+ * expose the object. Inspect only live ordinary call frames and direct data
+ * properties. A matching prototype back-link distinguishes an instance from
+ * an object that merely has a property named constructor. */
+static JSValue done_frame_type_name(JSContext *ctx, JSStackFrame *frame)
+{
+    if (!frame || frame->done_constructor_frame || (frame->js_mode & JS_MODE_ASYNC) ||
+        !done_class(frame->done_this_val, JS_CLASS_OBJECT))
+        return JS_NULL;
+    JSObject *proto = JS_VALUE_GET_OBJ(frame->done_this_val)->shape->proto;
+    if (!proto || proto->class_id != JS_CLASS_OBJECT ||
+        proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))
+        return JS_NULL;
+    JSValueConst ctor = done_own_data_property(proto, JS_ATOM_constructor);
+    if (!done_class(ctor, JS_CLASS_BYTECODE_FUNCTION))
+        return JS_NULL;
+    JSObject *fn = JS_VALUE_GET_OBJ(ctor);
+    JSValueConst prototype = done_own_data_property(fn, JS_ATOM_prototype);
+    if (!JS_IsObject(prototype) || JS_VALUE_GET_OBJ(prototype) != proto)
+        return JS_NULL;
+    JSValueConst name = done_own_data_property(fn, JS_ATOM_name);
+    return JS_IsString(name) && !JS_IsEmptyString(name) ? JS_DupValue(ctx, name) : JS_NULL;
+}
+
 static JSValue done_call_site(JSContext *ctx, JSValue function,
                              const char *filename, int line, int column,
                              JSStackFrame *frame, const DoneAwaitFrame *awaiter)
@@ -581,12 +605,14 @@ static JSValue done_call_site(JSContext *ctx, JSValue function,
     done_site_method(ctx, site, "getFunctionName", awaiter ? JS_DupValue(ctx, awaiter->function_name) :
                      JS_IsObject(function) ? JS_GetPropertyStr(ctx, function, "name") : JS_NULL);
     done_site_method(ctx, site, "getFunction",
-                     awaiter && (bytecode->js_mode & JS_MODE_STRICT) ?
+                     (awaiter && (bytecode->js_mode & JS_MODE_STRICT)) ||
+                     (frame && (frame->js_mode & JS_MODE_STRICT)) ?
                      JS_UNDEFINED : JS_DupValue(ctx, function));
     JSValue receiver = awaiter ? awaiter->receiver :
         frame && !(frame->js_mode & JS_MODE_STRICT) ? frame->done_this_val : JS_UNDEFINED;
     done_site_method(ctx, site, "getThis", JS_DupValue(ctx, receiver));
-    done_site_method(ctx, site, "getTypeName", awaiter ? JS_DupValue(ctx, awaiter->owner_name) : JS_NULL);
+    done_site_method(ctx, site, "getTypeName", awaiter ? JS_DupValue(ctx, awaiter->owner_name) :
+                     bytecode ? done_frame_type_name(ctx, frame) : JS_NULL);
     done_site_method(ctx, site, "getMethodName", awaiter && JS_IsString(awaiter->owner_name) ?
                      JS_DupValue(ctx, awaiter->function_name) : JS_NULL);
     done_site_method(ctx, site, "getEvalOrigin", JS_UNDEFINED);

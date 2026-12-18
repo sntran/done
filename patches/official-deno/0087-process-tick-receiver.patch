@@ -1,0 +1,91 @@
+--- a/libs/core/01_core.js
++++ b/libs/core/01_core.js
+@@ -283,7 +283,10 @@
+   let emitAfter = (_asyncId) => {};
+   let emitDestroy = (_asyncId) => {};
+ 
+-  function setAsyncHooksEmit(before, after, destroy) {
++  let drainProcessTicks = processTicksAndRejections;
++  function setAsyncHooksEmit(before, after, destroy, receiver) {
++    // Node runs its tick callback with the process object as receiver.
++    drainProcessTicks = FunctionPrototypeBind(processTicksAndRejections, receiver);
+     emitBefore = before;
+     emitAfter = after;
+     emitDestroy = destroy;
+@@ -429,7 +432,7 @@
+         return;
+       }
+     }
+-    processTicksAndRejections();
++    drainProcessTicks();
+   }
+ 
+   // Alias for timer/immediate interleaving (matches Node.js name).
+--- a/libs/core/core.d.ts
++++ b/libs/core/core.d.ts
+@@ -182,6 +182,7 @@
+     ) => void,
+     emitAfter: (asyncId: number) => void,
+     emitDestroy: (asyncId: number) => void,
++    receiver?: object,
+   ): void;
+ 
+   /** Check if there's a scheduled "next tick". */
+--- a/ext/node/polyfills/_next_tick.ts
++++ b/ext/node/polyfills/_next_tick.ts
+@@ -23,14 +23,14 @@
+ } = core;
+ 
+ let nextTickEnabled = false;
+-function enableNextTick() {
++function enableNextTick(receiver: object) {
+   nextTickEnabled = true;
+ 
+   // TODO(bartlomieju): ideally this should not be needed
+   // and async hook implementation would live in core
+   // Register the async hook emit functions directly with core.
+   // The core drain loop calls these inline per-tick -- no indirection.
+-  core.setAsyncHooksEmit(emitBefore, emitAfter, emitDestroy);
++  core.setAsyncHooksEmit(emitBefore, emitAfter, emitDestroy, receiver);
+ }
+ 
+ // Re-export from core for consumers (e.g. timers.mjs)
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1704,7 +1704,7 @@
+     dispatchProcessExitEvent();
+     Deno.exit(process.exitCode || 0);
+   }
+-  core.processTicksAndRejections();
++  FunctionPrototypeCall(core.processTicksAndRejections, process);
+   return core.eventLoopHasMoreWork();
+ }
+ 
+@@ -1876,7 +1876,7 @@
+       versions[entry[0]] = entry[1];
+     }
+ 
+-    enableNextTick();
++    enableNextTick(process);
+ 
+     // process.stdout / process.stderr are built lazily on first access.
+     // Constructing them eagerly here pulls the node stream/net/tty closure
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -48,6 +48,7 @@
+   ArrayPrototypeSort,
+   ArrayPrototypeSplice,
+   Error,
++  FunctionPrototypeCall,
+   JSONParse,
+   ObjectCreate,
+   ObjectDefineProperty,
+@@ -1677,7 +1678,7 @@
+   }
+ 
+   if (isMain && parent === null) {
+-    core.processTicksAndRejections();
++    FunctionPrototypeCall(core.processTicksAndRejections, _processMod());
+   }
+ 
+   return module.exports;
