@@ -1,0 +1,109 @@
+--- a/runtime/web_worker.rs
++++ b/runtime/web_worker.rs
+@@ -5,6 +5,7 @@
+ use std::path::PathBuf;
+ use std::rc::Rc;
+ use std::sync::Arc;
++use std::sync::LazyLock;
+ use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::AtomicU32;
+ use std::sync::atomic::Ordering;
+@@ -162,7 +163,14 @@
+           }
+           CoreErrorKind::JsBox(js_error_box) => {
+             let class = js_error_box.get_class();
++            let code = js_error_box.get_additional_properties().find_map(
++              |(key, value)| match (key.as_ref(), value) {
++                ("code", deno_error::PropertyValue::String(value)) => Some(value),
++                _ => None,
++              },
++            );
+             json!({
++              "code": code,
+               "message": js_error_box.to_string(),
+               "name": class,
+               "exitCode": exit_code,
+@@ -1135,6 +1143,59 @@
+   );
+ }
+ 
++#[derive(Debug, thiserror::Error, deno_error::JsError)]
++enum NodeWorkerDataUrlError {
++  #[class(type)]
++  #[error("Invalid URL")]
++  #[property("code" = "ERR_INVALID_URL")]
++  InvalidUrl,
++  #[class(range)]
++  #[error("Unknown module format: {mime} for URL {url}")]
++  #[property("code" = "ERR_UNKNOWN_MODULE_FORMAT")]
++  UnknownFormat { mime: String, url: String },
++  #[class(type)]
++  #[error("Module \"{0}\" needs an import attribute of \"type: json\"")]
++  #[property("code" = "ERR_IMPORT_ATTRIBUTE_MISSING")]
++  MissingJsonAttribute(String),
++}
++
++fn validate_node_worker_data_url(
++  specifier: &ModuleSpecifier,
++) -> Result<(), NodeWorkerDataUrlError> {
++  static MIME_PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
++    regex::Regex::new(r"^([^/]+/[^;,]+)(?:;[^,]*)?,").unwrap()
++  });
++
++  let data_url = deno_fetch::data_url::DataUrl::process(specifier.as_str())
++    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl)?;
++  data_url
++    .decode(|_| Ok::<(), std::convert::Infallible>(()))
++    .map_err(|_| NodeWorkerDataUrlError::InvalidUrl)?;
++
++  // Node uses the URL's declared media type to select an ESM loader.
++  // The Fetch parser is only for decoding: its default MIME and Deno's
++  // additional JavaScript aliases do not determine a Node module format.
++  let mime = MIME_PREFIX
++    .captures(specifier.path())
++    .and_then(|captures| captures.get(1))
++    .map_or("null", |mime| mime.as_str());
++  match mime {
++    "application/wasm" => Ok(()),
++    "application/json" => Err(NodeWorkerDataUrlError::MissingJsonAttribute(
++      specifier.as_str().to_owned(),
++    )),
++    mime if mime.trim().eq_ignore_ascii_case("text/javascript")
++      || mime.trim().eq_ignore_ascii_case("application/javascript") =>
++    {
++      Ok(())
++    }
++    mime => Err(NodeWorkerDataUrlError::UnknownFormat {
++      mime: mime.to_owned(),
++      url: specifier.as_str().to_owned(),
++    }),
++  }
++}
++
+ /// This function should be called from a thread dedicated to this worker.
+ // TODO(bartlomieju): check if order of actions is aligned to Worker spec
+ // TODO(bartlomieju): run following block using "select!"
+@@ -1182,6 +1243,11 @@
+     let r = worker.execute_script(located_script_name!(), source_code.into());
+     worker.start_polling_for_messages();
+     r
++  } else if worker.worker_type == WorkerThreadType::Node
++    && specifier.scheme() == "data"
++    && let Err(error) = validate_node_worker_data_url(&specifier)
++  {
++    Err(CoreErrorKind::JsBox(deno_error::JsErrorBox::from_err(error)).into_box())
+   } else {
+     // TODO(bartlomieju): add "type": "classic", ie. ability to load
+     // script instead of module
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -695,6 +695,9 @@
+               // err.constructor matches (e.g. SyntaxError, TypeError).
+               const Ctor = nativeErrorConstructors[errName] ?? Error;
+               err = new Ctor(errMsg);
++              if (typeof data.code === "string") {
++                err.code = data.code;
++              }
+             }
+             // Stack is unavailable from the worker context (e.g. prepareStackTrace
+             // may have thrown). Match Node.js behavior of setting stack to undefined.

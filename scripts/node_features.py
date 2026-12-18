@@ -40,6 +40,7 @@ CASES = {
     'node_global_surface.cjs': 'NODE_GLOBAL_SURFACE_PASS\n',
     'node_replaceable_globals.cjs': 'NODE_REPLACEABLE_GLOBALS_PASS\n',
     'node_import_resolution.mjs': 'NODE_IMPORT_RESOLUTION_PASS\n',
+    'node_worker_data_url.cjs': 'NODE_WORKER_DATA_URL_PASS\n',
     'node_worker_tla.cjs': 'NODE_WORKER_TLA_PASS\n',
     'node_array_from_async.cjs': 'NODE_ARRAY_FROM_ASYNC_PASS\n',
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
