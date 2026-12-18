@@ -241,6 +241,26 @@ util-format, util-inspect, worker-message-not-serializable and
 worker-process-cwd. Windows Application Control blocked this image on two
 local dispatch attempts (4551); previous Windows passes do not transfer.
 
+**B3 callbackify (December 18, runtime commit `579b090`):**
+On Linux APE `afc2da927600f2051a5196f36dde64d7c37492402a48e99fe7b86d89f084baf3`,
+the 21-file direct diagnostic reached **13 clean exits, 4 with skips,
+4 failures** per pin. All 42 reference executions exited cleanly. Both
+unchanged util-callbackify cases and four additional next-tick tests per
+release passed. The [receiver fixture](../../tests/node_tick_receiver.cjs)
+checks strict CallSite metadata and type-prefix formatting. The
+[child fixture](../../tests/node_uncaught_tick.cjs) checks uncaught
+error presentation and inherited project configuration. This does not
+claim identical stderr: the runtime identifies itself as dOne, and retains
+real source columns and internal frame locations.
+
+The first Linux feature run passed 172/173 observations; worker-collections
+panicked in pending-future teardown. A separate run on unchanged bytes
+passed 173/173. The intermittent shutdown issue remains open. Adapter
+ASan (129 checks) and eight buffer ownership tests passed. Both native
+Windows candidate launches were blocked by Application Control. The four
+remaining direct failures are util-format, util-inspect,
+worker-message-not-serializable and worker-process-cwd.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
