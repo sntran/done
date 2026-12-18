@@ -1,0 +1,75 @@
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -579,6 +579,13 @@
+       try {
+         // Handle node: builtins
+         if (StringPrototypeStartsWith(spec, "node:")) {
++          if (!isBuiltin(spec)) {
++            if (options?.[requireResolveOptionsMarker]) {
++              // Reuse the ordinary MODULE_NOT_FOUND path, without hooks.
++              Module._resolveFilename(spec, parent, isMain, options);
++            }
++            throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(spec);
++          }
+           return { url: spec, shortCircuit: true };
+         }
+         if (nativeModuleCanBeRequiredByUsers(spec)) {
+@@ -1556,18 +1563,18 @@
+         return mod.exports;
+       }
+       if (result.format === "builtin") {
+-        const module = loadNativeModule(id, id);
+-        if (module) {
+-          return module.exports;
++        // A hook may provide replacement source above, but delegating back
++        // to the native loader must not expand the visible builtin set.
++        if (!nativeModuleCanBeRequiredByUsers(id)) {
++          throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(builtinFilename);
+         }
+-        const mod = new Module(builtinFilename, parent);
+-        mod.exports = {};
+-        mod.loaded = true;
+-        Module._cache[builtinFilename] = mod;
+-        return mod.exports;
+-      }
+-    }
+-
++        return loadNativeModule(id, id).exports;
++      }
++    }
++
++    if (StringPrototypeStartsWith(filename, "node:") && !nativeModuleCanBeRequiredByUsers(id)) {
++      throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(builtinFilename);
++    }
+     maybeEmitNativeModuleDeprecation(id);
+     const module = loadNativeModule(id, id);
+     if (!module) {
+@@ -1718,7 +1725,10 @@
+         options?.[requireResolveOptionsMarker] &&
+         StringPrototypeStartsWith(result.url, "node:")
+       ) {
+-        return StringPrototypeSlice(result.url, 5);
++        // A delegated lookup of node:fs keeps its scheme; fs stays bare.
++        return StringPrototypeStartsWith(request, "node:")
++          ? result.url
++          : StringPrototypeSlice(result.url, 5);
+       }
+       if (StringPrototypeStartsWith(result.url, "file://")) {
+         try {
+@@ -1744,12 +1754,10 @@
+   }
+ 
+   if (StringPrototypeStartsWith(request, "node:")) {
+-    const id = StringPrototypeSlice(request, 5);
+-    if (nativeModuleCanBeRequiredByUsers(id)) {
+-      return request;
+-    }
+-    if (hookEntries.length > 0 && !insideResolveHook) {
+-      return request;
++    if (isBuiltin(request)) return request;
++    if (hookEntries.length > 0 && !insideResolveHook &&
++      !options?.[requireResolveOptionsMarker]) {
++      throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(request);
+     }
+     // `require.resolve("node:unknown")` reports MODULE_NOT_FOUND, unlike
+     // `require("node:unknown")` which throws ERR_UNKNOWN_BUILTIN_MODULE from

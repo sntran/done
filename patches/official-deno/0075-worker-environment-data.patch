@@ -1,0 +1,59 @@
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -460,6 +460,9 @@
+     "internal/util/inspect": internalUtilInspect,
+     "internal/util": internalUtil,
+     "internal/validators": internalValidators,
++    "internal/worker": {
++      assignEnvironmentData: internals.__assignWorkerEnvironmentData,
++    },
+     module: Module,
+     "path/posix": pathPosix,
+     "path/win32": pathWin32,
+@@ -2717,8 +2720,8 @@
+   // Ordinary Deno retains the existing bare internal module access. The Node
+   // CLI only exposes registered internals when explicitly requested.
+   return request in nativeModuleExports &&
+-    (!isInternalModule(request) || !internals.__nodeCliMode ||
+-      internals.__nodeExposeInternals);
++    (!isInternalModule(request) || internals.__nodeExposeInternals ||
++      (!internals.__nodeCliMode && request !== "internal/worker"));
+ }
+ 
+ /** @param specifier {string} */
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -963,7 +963,7 @@
+ 
+ let threadId = 0;
+ let workerData: unknown = null;
+-let environmentData = new SafeMap();
++const environmentData = new SafeMap();
+ 
+ // Forward-declared so `__initWorkerThreads` can sync the post-init values
+ // of `parentPort`/`threadId`/etc. onto it as data properties. The tail of
+@@ -1166,7 +1166,7 @@
+     if (maybeWorkerMetadata) {
+       const { 0: metadata, 1: _ } = maybeWorkerMetadata;
+       workerData = metadata.workerData;
+-      environmentData = metadata.environmentData;
++      assignEnvironmentData(metadata.environmentData);
+       isWorkerThread = metadata.isWorkerThread;
+       threadName = metadata.name ?? "";
+       const env = metadata.env;
+@@ -1444,6 +1444,15 @@
+     environmentData.set(key, value);
+   }
+ }
++
++function assignEnvironmentData(data?: Map<unknown, unknown>) {
++  if (data === undefined) return;
++  data.forEach((value, key) => {
++    environmentData.set(key, value);
++  });
++}
++
++internals.__assignWorkerEnvironmentData = assignEnvironmentData;
+ 
+ const SHARE_ENV = SymbolFor("nodejs.worker_threads.SHARE_ENV");
+ 

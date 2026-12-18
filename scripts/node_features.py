@@ -130,6 +130,13 @@ def main():
                     ('hidden', [], 'node-expose-internals:hidden'),
                     ('exposed', ['--expose-internals'], 'node-expose-internals:exposed'),
                 ]),
+                ('node_hash_handle.cjs', [
+                    ('exposed', ['--expose-internals'], 'NODE_HASH_HANDLE_PASS'),
+                ]),
+                ('node_worker_environment_data.cjs', [
+                    ('hidden', [], 'NODE_WORKER_ENVIRONMENT_DATA_PASS'),
+                    ('exposed', ['--expose-internals'], 'NODE_WORKER_ENVIRONMENT_DATA_PASS'),
+                ]),
                 ('node_global_flags.cjs', [
                     ('hidden', [], 'NODE_GLOBAL_FLAGS_PASS'),
                     ('exposed', ['--expose-internals', '--expose-gc'], 'NODE_GLOBAL_FLAGS_PASS'),
