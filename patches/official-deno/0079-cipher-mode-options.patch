@@ -1,0 +1,132 @@
+--- a/ext/node/polyfills/internal/crypto/cipher.ts
++++ b/ext/node/polyfills/internal/crypto/cipher.ts
+@@ -10,6 +10,7 @@
+ } = core;
+ const {
+   ArrayBufferIsView,
++  ArrayPrototypeIncludes,
+   Boolean,
+   DataViewPrototypeGetBuffer,
+   DataViewPrototypeGetByteLength,
+@@ -65,11 +66,12 @@
+   createPrivateKey,
+   createPublicKey,
+   getArrayBufferOrView,
++  prepareSecretKey,
+ } = core.loadExtScript("ext:deno_node/internal/crypto/keys.ts");
+ const { isKeyObject, keyObjectHandle } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/_keys.ts",
+ );
+-const { getDefaultEncoding } = core.loadExtScript(
++const { getCipherInfo, getCiphers, getDefaultEncoding } = core.loadExtScript(
+   "ext:deno_node/internal/crypto/util.ts",
+ );
+ const {
+@@ -179,6 +181,49 @@
+   return typeof input === "string" ? encode(input) : input;
+ }
+ 
++const { validateOneOf, validateString } = core.loadExtScript(
++  "ext:deno_node/internal/validators.mjs",
++);
++
++function validateCipherOptions(cipher: string, key: any, iv: any, options: any) {
++  validateString(cipher, "cipher");
++  const encoding = options?.encoding;
++  if (encoding != null) validateString(encoding, "options.encoding");
++  const prepared = prepareSecretKey(key, encoding);
++  const vector = iv === null ? null : getArrayBufferOrView(iv, "iv");
++  const authTagLength = getUIntOption(options, "authTagLength");
++  const cts = options?.ctsMode;
++  if (cts != null) validateString(cts, "options.ctsMode");
++  const xts = options?.xtsStandard;
++  if (xts != null) validateString(xts, "options.xtsStandard");
++  if (cts != null) validateOneOf(cts, "options.ctsMode", ["CS1", "CS2", "CS3"]);
++  if (xts != null) validateOneOf(xts, "options.xtsStandard", ["GB", "IEEE"]);
++  const mode = cts != null ? "ctsMode" : xts != null ? "xtsStandard" : undefined;
++  // None of the currently implemented modes can apply CTS or SM4-XTS
++  // parameters. Never silently encrypt or decrypt using a different mode.
++  if (mode !== undefined) {
++    const algorithm = StringPrototypeToLowerCase(cipher);
++    const info = getCipherInfo(algorithm);
++    if (!info && !ArrayPrototypeIncludes(getCiphers(), algorithm)) {
++      throw new ERR_CRYPTO_UNKNOWN_CIPHER();
++    }
++    const length = vector?.byteLength ?? 0;
++    if (info && (info.mode === "gcm" || info.mode === "ccm"
++      ? length === 0
++      : length !== info.ivLength)) {
++      throw new NodeError("ERR_CRYPTO_INVALID_IV", "Invalid initialization vector");
++    }
++    throw new NodeError(
++      "ERR_CRYPTO_UNSUPPORTED_OPERATION",
++      `${cipher} does not support the ${mode} option`,
++    );
++  }
++  const keyBytes = isArrayBufferView(prepared)
++    ? prepared
++    : op_node_export_secret_key(prepared);
++  return { authTagLength, keyBytes, vector };
++}
++
+ function Cipheriv(
+   cipher: string,
+   key: any,
+@@ -189,7 +234,7 @@
+     return new Cipheriv(cipher, key, iv, options);
+   }
+ 
+-  const authTagLength = getUIntOption(options, "authTagLength");
++  const { authTagLength, keyBytes, vector } = validateCipherOptions(cipher, key, iv, options);
+ 
+   FunctionPrototypeCall(getTransform(), this, {
+     transform(chunk, encoding, cb) {
+@@ -211,15 +256,15 @@
+ 
+   if (this._isAesWrap) {
+     this._aesWrapAlgorithm = cipher;
+-    this._aesWrapKey = toU8(key);
+-    this._aesWrapIv = toU8(iv);
++    this._aesWrapKey = toU8(keyBytes);
++    this._aesWrapIv = toU8(vector);
+     this._context = 1; // non-zero sentinel; not used for wrap ops
+   } else {
+     try {
+       this._context = op_node_create_cipheriv(
+         cipher,
+-        toU8(key),
+-        toU8(iv),
++        toU8(keyBytes),
++        toU8(vector),
+         authTagLength,
+       );
+     } catch (e) {
+@@ -500,7 +545,7 @@
+     return new Decipheriv(cipher, key, iv, options);
+   }
+ 
+-  const authTagLength = getUIntOption(options, "authTagLength");
++  const { authTagLength, keyBytes, vector } = validateCipherOptions(cipher, key, iv, options);
+ 
+   FunctionPrototypeCall(getTransform(), this, {
+     transform(chunk, encoding, cb) {
+@@ -523,15 +568,15 @@
+ 
+   if (this._isAesWrap) {
+     this._aesWrapAlgorithm = cipher;
+-    this._aesWrapKey = toU8(key);
+-    this._aesWrapIv = toU8(iv);
++    this._aesWrapKey = toU8(keyBytes);
++    this._aesWrapIv = toU8(vector);
+     this._context = 1; // non-zero sentinel; not used for wrap ops
+   } else {
+     try {
+       this._context = op_node_create_decipheriv(
+         cipher,
+-        toU8(key),
+-        toU8(iv),
++        toU8(keyBytes),
++        toU8(vector),
+         authTagLength,
+       );
+     } catch (e) {
