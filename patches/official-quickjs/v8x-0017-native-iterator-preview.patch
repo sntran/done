@@ -1,0 +1,73 @@
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -1654,55 +1654,21 @@
+     }
+     return ptr::null();
+   }
+-  // A Map/Set ITERATOR has no `.entries()`; previewing it must peek the
+-  // remaining backing entries WITHOUT consuming it (Array.from would). Native
+-  // peek (quickjs.c js_v82jsc_iterator_preview); collections fall through.
+-  {
+-    let mut kv: std::os::raw::c_int = 0;
+-    let arr =
+-      unsafe { js_v82jsc_iterator_preview(ctx, jsval_of(this), &mut kv) };
+-    if arr.tag != JS_TAG_NULL && arr.tag != JS_TAG_EXCEPTION {
+-      if !is_key_value.is_null() {
+-        unsafe { *is_key_value = kv != 0 };
+-      }
+-      return intern::<Array>(arr);
+-    }
+-    if arr.tag == JS_TAG_EXCEPTION {
+-      unsafe { JS_FreeValue(ctx, JS_GetException(ctx)) };
+-    }
+-  }
+-  unsafe {
+-    let is_map = {
+-      let m = JS_GetPropertyStr(ctx, jsval_of(this), c"set".as_ptr());
+-      let is_fn = JS_IsFunction(ctx, m);
+-      JS_FreeValue(ctx, m);
+-      is_fn
+-    };
+-    if !is_key_value.is_null() {
+-      *is_key_value = is_map;
+-    }
+-
+-    let global = JS_GetGlobalObject(ctx);
+-    let array_ctor = JS_GetPropertyStr(ctx, global, c"Array".as_ptr());
+-    JS_FreeValue(ctx, global);
+-    let from = JS_GetPropertyStr(ctx, array_ctor, c"from".as_ptr());
+-    if !jsv_is_object(&from) {
+-      JS_FreeValue(ctx, from);
+-      JS_FreeValue(ctx, array_ctor);
+-      return ptr::null();
+-    }
+-    let mut args = [JS_DupValue(ctx, jsval_of(this))];
+-    let r = JS_Call(ctx, from, array_ctor, 1, args.as_mut_ptr());
+-    JS_FreeValue(ctx, from);
+-    JS_FreeValue(ctx, array_ctor);
+-    JS_FreeValue(ctx, args[0]);
+-    if r.tag == JS_TAG_EXCEPTION {
+-      let exc = JS_GetException(ctx);
+-      JS_FreeValue(ctx, exc);
+-      return ptr::null();
+-    }
+-    intern::<Array>(r)
+-  }
++  // The native snapshot reads internal slots. Never call Array.from,
++  // Symbol.iterator or an object's "set" accessor during inspection.
++  let mut kv = 0;
++  let arr = unsafe { js_v82jsc_iterator_preview(ctx, jsval_of(this), &mut kv) };
++  if !is_key_value.is_null() {
++    unsafe { *is_key_value = kv != 0 };
++  }
++  if arr.tag == JS_TAG_EXCEPTION {
++    unsafe { JS_FreeValue(ctx, JS_GetException(ctx)) };
++    return ptr::null();
++  }
++  if arr.tag == JS_TAG_NULL {
++    return ptr::null();
++  }
++  intern::<Array>(arr)
+ }
+ 
+ #[inline]

@@ -615,6 +615,65 @@ static void test_native_brands(JSContext *ctx)
     JS_FreeValue(ctx, altered);
 }
 
+static void test_constructor_label(JSContext *ctx, const char *source,
+                                   const char *label, const char *description)
+{
+    JSValue object = evaluate(ctx, source);
+    /* Collection here catches an unmarked edge to the constructor. */
+    JS_RunGC(JS_GetRuntime(ctx));
+    JSValue name = done_qjs_v82jsc_get_null_proto_constructor_name(ctx, object);
+    const char *actual = label ? JS_ToCString(ctx, name) : NULL;
+    check(label ? actual && !strcmp(actual, label) : JS_IsUndefined(name), description);
+    if (actual)
+        JS_FreeCString(ctx, actual);
+    JS_FreeValue(ctx, name);
+    JS_FreeValue(ctx, object);
+}
+
+static void test_constructor_labels(JSContext *ctx)
+{
+    test_constructor_label(ctx, "(()=>{class Foo{};return Object.setPrototypeOf(new Foo,null)})()",
+                           "Foo", "a detached ordinary instance retains its allocation constructor");
+    test_constructor_label(ctx, "(()=>{class Foo{};const x=Object.setPrototypeOf(new Foo,null);"
+                           "Object.defineProperty(Foo,'name',{value:'Changed'});return x})()",
+                           "Changed", "the exposed data name may change after detachment");
+    test_constructor_label(ctx, "(()=>{class Foo{};"
+                           "Object.defineProperty(Foo,'name',{get(){throw Error('name getter')}});"
+                           "Object.defineProperty(Foo.prototype,'constructor',"
+                           "{get(){throw Error('constructor getter')}});"
+                           "return Reflect.setPrototypeOf(x=new Foo,null)&&x;var x})()",
+                           "Foo", "name and prototype constructor accessors are not invoked");
+    check(!JS_HasException(ctx), "constructor lookup leaves no pending exception");
+    test_constructor_label(ctx, "(()=>{class Foo{static get name(){throw Error('static getter')}};"
+                           "return Object.setPrototypeOf(new Foo,null)})()",
+                           "Foo", "declared class names survive static name accessors");
+    test_constructor_label(ctx, "(()=>{class Foo{};delete Foo.name;"
+                           "Object.setPrototypeOf(Foo,{name:'Inherited'});"
+                           "return Object.setPrototypeOf(new Foo,null)})()",
+                           "Inherited", "an inherited data name is resolved without a JavaScript get");
+    test_constructor_label(ctx, "(()=>{class Base{};class Foo extends Base{};"
+                           "return Object.setPrototypeOf(new Foo,null)})()",
+                           "Object", "derived construction does not claim the base constructor");
+    test_constructor_label(ctx, "(()=>{class Foo{constructor(){Object.setPrototypeOf(this,null)}};"
+                           "return new Foo})()",
+                           "Foo", "the allocation edge exists before constructor execution");
+    test_constructor_label(ctx, "(()=>{class Foo{constructor(){return Object.create(null)}};"
+                           "return new Foo})()",
+                           "Object", "a constructor cannot label a different returned object");
+    test_constructor_label(ctx, "({__proto__:null})", "Object", "null prototype literals keep their fallback");
+    test_constructor_label(ctx, "({__proto__:null,get constructor(){throw Error('getter')}})",
+                           "Object", "ordinary null-prototype lookup ignores an own constructor accessor");
+    test_constructor_label(ctx, "({__proto__:null,[Symbol.toStringTag]:'Tagged'})",
+                           "Tagged", "ordinary null-prototype lookup honors a data toStringTag");
+    test_constructor_label(ctx, "new class Foo{}", NULL, "ordinary existing prototype lookup is unchanged");
+    test_constructor_label(ctx, "Object.setPrototypeOf([],null)", NULL,
+                           "built-in null-prototype fallbacks are unchanged");
+    test_constructor_label(ctx, "(()=>{class Foo{};const x=new Foo;Foo.cycle=x;"
+                           "return Object.setPrototypeOf(x,null)})()",
+                           "Foo", "the GC traces the retained constructor through cycles");
+    JS_RunGC(JS_GetRuntime(ctx));
+}
+
 int main(void)
 {
     check(offsetof(JSContext, header) == 0, "context GC header starts at zero");
@@ -627,6 +686,7 @@ int main(void)
         return 1;
     }
     JSValue global = JS_GetGlobalObject(ctx);
+    test_constructor_labels(ctx);
     test_native_brands(ctx);
     test_empty_buffer_detachment(ctx);
     test_async_iterator_close(ctx);

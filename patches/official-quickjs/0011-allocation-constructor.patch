@@ -1,0 +1,99 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1045,6 +1045,11 @@
+     JSProperty *prop; /* array of properties */
+     union {
+         void *opaque;
++        struct {
++            void *opaque; /* Preserve JS_SetOpaque for ordinary objects. */
++            JSObject *done_base_constructor;
++            JSString *done_class_debug_name; /* On a class constructor's home object. */
++        } object; /* JS_CLASS_OBJECT */
+         struct JSBoundFunction *bound_function; /* JS_CLASS_BOUND_FUNCTION */
+         struct JSCFunctionDataRecord *c_function_data_record; /* JS_CLASS_C_FUNCTION_DATA */
+         struct JSForInIterator *for_in_iterator; /* JS_CLASS_FOR_IN_ITERATOR */
+@@ -5708,6 +5713,10 @@
+     p->is_HTMLDDA = 0;
+     p->weakref_count = 0;
+     p->u.opaque = NULL;
++    if (class_id == JS_CLASS_OBJECT) {
++        p->u.object.done_base_constructor = NULL;
++        p->u.object.done_class_debug_name = NULL;
++    }
+     p->shape = sh;
+     p->prop = js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
+     if (unlikely(!p->prop)) {
+@@ -6439,6 +6448,13 @@
+     p->shape = NULL;
+     p->prop = NULL;
+ 
++    if (p->class_id == JS_CLASS_OBJECT) {
++        if (p->u.object.done_base_constructor)
++            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, p->u.object.done_base_constructor));
++        if (p->u.object.done_class_debug_name)
++            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, p->u.object.done_class_debug_name));
++    }
++
+     finalizer = rt->class_array[p->class_id].finalizer;
+     if (finalizer)
+         (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+@@ -6679,7 +6695,10 @@
+                 prs++;
+             }
+ 
+-            if (p->class_id != JS_CLASS_OBJECT) {
++            if (p->class_id == JS_CLASS_OBJECT) {
++                if (p->u.object.done_base_constructor)
++                    mark_func(rt, &p->u.object.done_base_constructor->header);
++            } else {
+                 JSClassGCMark *gc_mark;
+                 gc_mark = rt->class_array[p->class_id].gc_mark;
+                 if (gc_mark)
+@@ -17602,7 +17621,10 @@
+     bfunc = JS_UNDEFINED;
+     if (JS_IsException(ctor))
+         goto fail;
+-    js_method_set_home_object(ctx, ctor, proto);
++    /* Retain the class home even when no method uses super. */
++    assert(!JS_VALUE_GET_OBJ(ctor)->u.func.home_object);
++    JS_DupValue(ctx, proto);
++    JS_VALUE_GET_OBJ(ctor)->u.func.home_object = JS_VALUE_GET_OBJ(proto);
+     JS_SetConstructorBit(ctx, ctor, TRUE);
+ 
+     JS_DefinePropertyValue(ctx, ctor, JS_ATOM_length,
+@@ -17616,6 +17638,21 @@
+     } else {
+         if (JS_DefineObjectName(ctx, ctor, class_name, JS_PROP_CONFIGURABLE) < 0)
+             goto fail;
++    }
++
++    /* A class constructor's bytecode name may be "constructor". Save the
++       declared class name before static elements or user code can replace
++       the ordinary name property. The constructor already owns this home
++       object and its reference to the string requires no GC edge. */
++    {
++        JSProperty *property;
++        JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(ctor), JS_ATOM_name);
++        if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++            JS_IsString(property->u.value)) {
++            JS_DupValue(ctx, property->u.value);
++            JS_VALUE_GET_OBJ(proto)->u.object.done_class_debug_name =
++                JS_VALUE_GET_STRING(property->u.value);
++        }
+     }
+ 
+     /* the constructor property must be first. It can be overriden by
+@@ -20841,6 +20878,13 @@
+         obj = js_create_from_ctor(ctx, new_target, JS_CLASS_OBJECT);
+         if (JS_IsException(obj))
+             return JS_EXCEPTION;
++        /* Keep the real allocation constructor, independent of user-visible
++           prototype links. Super calls with a different new.target do not
++           supply a base constructor for the allocated object. */
++        if (JS_IsObject(new_target) && JS_VALUE_GET_OBJ(new_target) == p) {
++            JS_DupValue(ctx, func_obj);
++            JS_VALUE_GET_OBJ(obj)->u.object.done_base_constructor = p;
++        }
+         ret = JS_CallInternal(ctx, func_obj, obj, new_target, argc, argv, flags);
+         if (JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ||
+             JS_IsException(ret)) {

@@ -1,0 +1,35 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { internalBinding } = require('internal/test/binding');
+const { previewEntries } = internalBinding('util');
+const key = {};
+const map = new Map([[1, 'one'], [key, 'two'], [3, 'three']]);
+const it = map.entries();
+it.next();
+map.delete(1);
+map.delete(3);
+map.set(4, 'four');
+assert.deepEqual(previewEntries(it), [key, 'two', 4, 'four']);
+assert.deepEqual(previewEntries(it, true), [[key, 'two', 4, 'four'], true]);
+assert.equal(it.next().value[0], key);
+assert.deepEqual(previewEntries(it), [4, 'four']);
+assert.deepEqual([...it], [[4, 'four']]);
+assert.deepEqual(previewEntries(it), []);
+assert.deepEqual(previewEntries(map.keys(), true), [[key, 4], false]);
+assert.deepEqual(previewEntries(map.values(), true), [['two', 'four'], false]);
+const set = new Set([1, 2]);
+assert.deepEqual(previewEntries(set.entries(), true), [[1, 1, 2, 2], true]);
+assert.deepEqual(previewEntries(set, true), [[1, 2], false]);
+Object.defineProperty(map, Symbol.iterator, { get() { assert.fail('iterator accessed'); } });
+assert.deepEqual(previewEntries(map, true), [[key, 'two', 4, 'four'], true]);
+assert.equal(previewEntries({ get set() { assert.fail('set accessed'); } }), undefined);
+assert.deepEqual(previewEntries(set, false), [[1, 2], false]);
+assert.deepEqual(previewEntries(set, undefined), [[1, 2], false]);
+let calls = 0;
+let wrapped;
+Object.defineProperty(Array.prototype, '0', { configurable: true, set() { calls++; } });
+try { wrapped = previewEntries(map, true); }
+finally { delete Array.prototype[0]; }
+assert.equal(calls, 0);
+assert.deepEqual(wrapped, [[key, 'two', 4, 'four'], true]);
+console.log('NODE_ITERATOR_PREVIEW_PASS');

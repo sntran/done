@@ -1,0 +1,87 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -2049,6 +2049,7 @@
+     braces: ("{".to_string(), "}".to_string()),
+   };
+   let mut keys: Vec<v8::Local<'s, v8::Value>> = Vec::new();
++  let mut view_fields: &[&str] = &[];
+   let mut extras_type = K_OBJECT_TYPE;
+   let only_enumerable = !ctx.show_hidden;
+ 
+@@ -2255,24 +2256,29 @@
+         let byte_length = any_array_buffer_byte_length(scope, value);
+         let num = v8::Number::new(scope, byte_length as f64);
+         let formatted = format_number(scope, ctx, num.into())?;
+-        return Ok(format!("{prefix}{{ byteLength: {formatted} }}"));
++        let label = if ctx.ctx_inspect_fn.is_some() {
++          ctx.stylize(scope, "[byteLength]", "string")?
++        } else {
++          "byteLength".to_owned()
++        };
++        return Ok(format!("{prefix}{{ {label}: {formatted} }}"));
+       }
+       formatter.braces.0 = format!("{prefix}{{");
+-      let mut new_keys: Vec<v8::Local<'s, v8::Value>> =
+-        vec![v8_str(scope, "byteLength").into()];
+-      new_keys.extend(keys);
+-      keys = new_keys;
++      if ctx.ctx_inspect_fn.is_some() {
++        view_fields = &["byteLength"];
++      } else {
++        keys.insert(0, v8_str(scope, "byteLength").into());
++      }
+     } else if value.is_data_view() {
+       formatter.braces.0 =
+         format!("{}{{", get_prefix(constructor_str, &tag, "DataView", ""));
+-      // .buffer goes last, it's not a primitive like the others.
+-      let mut new_keys: Vec<v8::Local<'s, v8::Value>> = vec![
+-        v8_str(scope, "byteLength").into(),
+-        v8_str(scope, "byteOffset").into(),
+-        v8_str(scope, "buffer").into(),
+-      ];
+-      new_keys.extend(keys);
+-      keys = new_keys;
++      if ctx.ctx_inspect_fn.is_some() {
++        view_fields = &["byteLength", "byteOffset", "buffer"];
++      } else {
++        for field in ["buffer", "byteOffset", "byteLength"] {
++          keys.insert(0, v8_str(scope, field).into());
++        }
++      }
+     } else if value.is_promise() {
+       formatter.braces.0 =
+         format!("{}{{", get_prefix(constructor_str, &tag, "Promise", ""));
+@@ -2396,6 +2402,33 @@
+       }
+       _ => run_formatter(scope, intr, ctx, &formatter, value, recurse_times)?,
+     };
++    // Node renders view metadata as non-enumerable fields independently
++    // of user keys, including an own key shadowing a prototype accessor.
++    for field in view_fields {
++      let item = if value.is_data_view() {
++        // Detached views throw on byteLength and byteOffset. Node retries
++        // the field against the backing buffer (zero and undefined).
++        match try_get_str(scope, value_obj, field) {
++          Some(item) => item,
++          None => {
++            let buffer = js_get_str(scope, value_obj, "buffer")?;
++            if let Ok(object) = v8::Local::<v8::Object>::try_from(buffer) {
++              js_get_str(scope, object, field)?
++            } else {
++              v8::undefined(scope).into()
++            }
++          }
++        }
++      } else {
++        js_get_str(scope, value_obj, field)?
++      };
++      ctx.indentation_lvl += 2;
++      let formatted = format_value(scope, intr, ctx, item, recurse_times, false);
++      ctx.indentation_lvl -= 2;
++      let formatted = formatted?;
++      let label = ctx.stylize(scope, &format!("[{field}]"), "string")?;
++      output.push(format!("{label}: {formatted}"));
++    }
+     for key in &keys {
+       output.push(format_property(
+         scope,

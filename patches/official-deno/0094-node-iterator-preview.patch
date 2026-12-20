@@ -1,0 +1,24 @@
+--- a/ext/node/polyfills/internal_binding/util.ts
++++ b/ext/node/polyfills/internal_binding/util.ts
+@@ -140,7 +140,13 @@
+   return details === null ? undefined : fullProxy === false ? details[0] : details;
+ }
+ 
++function previewEntries(value: unknown) {
++  if (value === null || typeof value !== "object") return undefined;
++  return core.ops.op_preview_entries(value, arguments.length > 1);
++}
++
+ const _defaultExport = {
++  previewEntries,
+   guessHandleType,
+   isArrayIndex,
+   getOwnNonIndexProperties,
+@@ -152,6 +158,7 @@
+ };
+ 
+ return {
++  previewEntries,
+   guessHandleType,
+   isArrayIndex,
+   getOwnNonIndexProperties,

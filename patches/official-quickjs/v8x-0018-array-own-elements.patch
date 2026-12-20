@@ -1,0 +1,30 @@
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -29,6 +29,13 @@
+ use std::ptr;
+ 
+ unsafe extern "C" {
++  fn JS_DefinePropertyValueUint32(
++    ctx: *mut JSContext,
++    object: JSValue,
++    index: u32,
++    value: JSValue,
++    flags: std::ffi::c_int,
++  ) -> std::ffi::c_int;
+   fn done_qjs_v82jsc_get_null_proto_constructor_name(
+     ctx: *mut JSContext,
+     value: JSValue,
+@@ -1773,7 +1780,12 @@
+       let el = *elements.add(i);
+ 
+       let v = JS_DupValue(ctx, jsval_of(el));
+-      JS_SetPropertyUint32(ctx, arr, i as u32, v);
++      // Fresh arrays must not dispatch inherited numeric setters.
++      // The defining call consumes v, including on failure.
++      if JS_DefinePropertyValueUint32(ctx, arr, i as u32, v, JS_PROP_C_W_E) < 0 {
++        JS_FreeValue(ctx, arr);
++        return ptr::null();
++      }
+     }
+   }
+   intern::<Array>(arr)

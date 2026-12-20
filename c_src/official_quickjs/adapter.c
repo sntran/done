@@ -418,8 +418,47 @@ JSValue done_qjs_v82jsc_eval_no_side_effect(JSContext *ctx, const char *s, size_
 { (void)s; (void)n; (void)filename; return done_unsupported_value(ctx, "side-effect-free inspector evaluation"); }
 int done_qjs_v82jsc_live_edit_module(JSContext *ctx, const char *filename, JSValue replacement)
 { (void)filename; (void)replacement; done_unsupported_value(ctx, "module live editing"); return -1; }
+/* Snapshot the remaining records without advancing the iterator or looking
+ * up user-controlled methods. A deleted current record stays linked while
+ * the iterator holds it, exactly as in js_map_iterator_next. */
 JSValue done_qjs_js_v82jsc_iterator_preview(JSContext *ctx, JSValue iter, int *kv)
-{ (void)iter; if (kv) *kv = 0; return done_unsupported_value(ctx, "iterator inspector preview"); }
+{
+    if (kv) *kv = 0;
+    int type = done_qjs_JS_CollectionType(iter);
+    if (type) {
+        if (kv) *kv = type == 1;
+        return done_qjs_JS_CollectionEntries(ctx, iter);
+    }
+    int set = done_class(iter, JS_CLASS_SET_ITERATOR);
+    if (!set && !done_class(iter, JS_CLASS_MAP_ITERATOR)) return JS_NULL;
+    JSMapIteratorData *it = JS_VALUE_GET_OBJ(iter)->u.map_iterator_data;
+    if (!it) return JS_NULL;
+    int pairs = it->kind == JS_ITERATOR_KIND_KEY_AND_VALUE;
+    if (kv) *kv = pairs;
+    if (JS_IsUndefined(it->obj)) return JS_NewArray(ctx);
+    JSMapState *map = JS_GetOpaque(it->obj, set ? JS_CLASS_SET : JS_CLASS_MAP);
+    if (!map) return JS_NULL;
+    if (pairs && map->record_count > UINT32_MAX / 2)
+        return JS_ThrowRangeError(ctx, "iterator preview too large");
+    JSValue array = JS_NewArray(ctx);
+    if (JS_IsException(array)) return array;
+    uint32_t index = 0;
+    struct list_head *entry = it->cur_record ? it->cur_record->link.next : map->records.next;
+    for (; entry != &map->records; entry = entry->next) {
+        JSMapRecord *record = list_entry(entry, JSMapRecord, link);
+        if (record->empty) continue;
+        JSValueConst value = set ? record->key : record->value;
+        JSValueConst first = it->kind == JS_ITERATOR_KIND_VALUE ? value : record->key;
+        if (JS_DefinePropertyValueUint32(ctx, array, index++, JS_DupValue(ctx, first), JS_PROP_C_W_E) < 0)
+            goto fail;
+        if (pairs && JS_DefinePropertyValueUint32(ctx, array, index++, JS_DupValue(ctx, value), JS_PROP_C_W_E) < 0)
+            goto fail;
+    }
+    return array;
+ fail:
+    JS_FreeValue(ctx, array);
+    return JS_EXCEPTION;
+}
 static int done_adjust_bytecode_line(JSFunctionBytecode *b, int delta)
 {
     if (b->has_debug && b->debug.pc2line_buf) {
@@ -533,6 +572,62 @@ static JSValueConst done_own_data_property(JSObject *object, JSAtom atom)
     return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ?
         property->u.value : JS_UNDEFINED;
 }
+/* Unlike JS_GetProperty, this lookup never invokes accessors, proxy traps
+   or lazy properties. An accessor shadows an inherited data property. */
+static JSValueConst done_constructor_data_name(JSObject *ctor)
+{
+    for (JSObject *p = ctor; p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *shape = find_own_property(&property, p, JS_ATOM_name);
+        if (shape)
+            return (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ?
+                property->u.value : JS_UNDEFINED;
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue done_constructor_debug_name(JSContext *ctx, JSObject *ctor)
+{
+    JSObject *home = ctor->u.func.home_object;
+    if (home && home->class_id == JS_CLASS_OBJECT && home->u.object.done_class_debug_name) {
+        return JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, home->u.object.done_class_debug_name));
+    }
+    return JS_AtomToString(ctx, ctor->u.func.function_bytecode->func_name);
+}
+
+JSValue done_qjs_v82jsc_get_null_proto_constructor_name(JSContext *ctx, JSValue value)
+{
+    if (!done_class(value, JS_CLASS_OBJECT))
+        return JS_UNDEFINED;
+    JSObject *obj = JS_VALUE_GET_OBJ(value);
+    if (obj->shape->proto)
+        return JS_UNDEFINED;
+
+    JSValue object_name = JS_AtomToString(ctx, JS_ATOM_Object);
+    JSObject *ctor = obj->u.object.done_base_constructor;
+    if (ctor) {
+        JSValueConst data_name = done_constructor_data_name(ctor);
+        JSValue name = JS_IsString(data_name) ? JS_DupValue(ctx, data_name) :
+            done_constructor_debug_name(ctx, ctor);
+        if (JS_IsException(name)) {
+            JS_FreeValue(ctx, object_name);
+            return name;
+        }
+        if (JS_IsString(name) && JS_VALUE_GET_STRING(name)->len &&
+            !js_strict_eq(ctx, name, object_name)) {
+            JS_FreeValue(ctx, object_name);
+            return name;
+        }
+        JS_FreeValue(ctx, name);
+    }
+    JSValueConst tag = done_own_data_property(obj, JS_ATOM_Symbol_toStringTag);
+    if (JS_IsString(tag)) {
+        JS_FreeValue(ctx, object_name);
+        return JS_DupValue(ctx, tag);
+    }
+    return object_name;
+}
+
 static void done_await_frame_names(JSContext *ctx, DoneAwaitFrame *frame,
                                    JSValueConst receiver, JSAtom name)
 {

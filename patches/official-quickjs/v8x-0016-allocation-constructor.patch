@@ -1,0 +1,33 @@
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -29,6 +29,10 @@
+ use std::ptr;
+ 
+ unsafe extern "C" {
++  fn done_qjs_v82jsc_get_null_proto_constructor_name(
++    ctx: *mut JSContext,
++    value: JSValue,
++  ) -> JSValue;
+   fn JS_ValueToAtom(ctx: *mut JSContext, val: JSValue) -> JSAtom;
+   #[link_name = "done_qjs_JS_GetProperty"]
+   fn JS_GetProperty(
+@@ -1078,8 +1082,18 @@
+         JS_FreeValue(ctx, JS_GetException(ctx));
+       }
+     };
++    let value = jsval_of(this);
++    let name = done_qjs_v82jsc_get_null_proto_constructor_name(ctx, value);
++    if jsv_is_string(&name) {
++      return intern::<V8String>(name);
++    }
++    if name.tag == JS_TAG_EXCEPTION {
++      drain_exc();
++      return fallback();
++    }
++
+     let ctor_atom = JS_NewAtom(ctx, c"constructor".as_ptr());
+-    let ctor = constructor_from_prototype_chain(ctx, jsval_of(this), ctor_atom);
++    let ctor = constructor_from_prototype_chain(ctx, value, ctor_atom);
+     JS_FreeAtom(ctx, ctor_atom);
+     if ctor.tag == JS_TAG_EXCEPTION {
+       drain_exc();
