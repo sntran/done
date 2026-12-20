@@ -1,0 +1,295 @@
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -60,6 +60,7 @@
+   ERR_WORKER_MESSAGING_SAME_THREAD,
+   ERR_WORKER_MESSAGING_TIMEOUT,
+   ERR_WORKER_NOT_RUNNING,
++  ERR_WORKER_UNSERIALIZABLE_ERROR,
+   ERR_WORKER_PATH,
+ } = core.loadExtScript("ext:deno_node/internal/errors.ts");
+ const {
+@@ -271,7 +272,19 @@
+ }
+ 
+ const privateWorkerRef = Symbol("privateWorkerRef");
++// The environment port carries runtime control messages, never user payloads.
++// Only expose the part of the private worker protocol implemented here.
++const messageTypes = { COULD_NOT_SERIALIZE_ERROR: "couldNotSerializeError" };
++let environmentPort;
++internals.__nodeWorkerIO = { messageTypes };
++internals.__nodeWorkerBinding = {
++  getEnvMessagePort() { return environmentPort; },
++};
++
+ class NodeWorker extends EventEmitter {
++  #earlyControlErrors = 0;
++  #environmentPort;
++  #environmentClosed;
+   #id = 0;
+   #name = "";
+   #refed = true;
+@@ -506,76 +519,101 @@
+ 
+     const resourceLimits_ = options?.resourceLimits ?? undefined;
+ 
+-    const serializedWorkerMetadata = serializeJsMessageData({
+-      workerData: options?.workerData,
+-      environmentData: environmentData,
+-      env: env_,
+-      argv: argv_,
+-      execArgv: options?.execArgv ??
+-        ArrayPrototypeSlice(internals.__nodeExposureArgs ?? []),
+-      exposeInternals,
+-      name: this.#name,
+-      isEval: !!options?.eval,
+-      isWorkerThread: true,
+-      hasStdin: !!options?.stdin,
+-      resourceLimits: resourceLimits_,
+-    }, options?.transferList ?? []);
+-
+-    let sourceCode = "";
+-    let hasSourceCode = false;
+-
+-    if (options?.eval) {
+-      if (typeof specifier !== "string") {
+-        throw new TypeError(
+-          "The property 'options.eval' must be false when 'filename' is not a string.",
+-        );
+-      }
+-      const code = specifier;
+-      // Node.js runs eval workers as CJS (sloppy mode).
+-      // Pass as source code for execute_script (sloppy mode).
+-      // `require` is already available from the Node worker bootstrap.
+-      // See: https://github.com/denoland/deno/issues/26739
+-      sourceCode = `var __filename = ${
++    const transferList = options?.transferList ?? [];
++    const transfers = exposeInternals ? ArrayPrototypeSlice(transferList) : transferList;
++    const channel = exposeInternals ? new MessageChannel() : undefined;
++    if (channel) ArrayPrototypePush(transfers, channel.port2);
++    let id;
++    try {
++      const serializedWorkerMetadata = serializeJsMessageData({
++        environmentPort: channel?.port2,
++        workerData: options?.workerData,
++        environmentData: environmentData,
++        env: env_,
++        argv: argv_,
++        execArgv: options?.execArgv ??
++          ArrayPrototypeSlice(internals.__nodeExposureArgs ?? []),
++        exposeInternals,
++        name: this.#name,
++        isEval: !!options?.eval,
++        isWorkerThread: true,
++        hasStdin: !!options?.stdin,
++        resourceLimits: resourceLimits_,
++      }, transfers);
++      let sourceCode = "";
++      let hasSourceCode = false;
++
++      if (options?.eval) {
++        if (typeof specifier !== "string") {
++          throw new TypeError(
++            "The property 'options.eval' must be false when 'filename' is not a string.",
++          );
++        }
++        const code = specifier;
++        // Node.js runs eval workers as CJS (sloppy mode).
++        // Pass as source code for execute_script (sloppy mode).
++        // `require` is already available from the Node worker bootstrap.
++        // See: https://github.com/denoland/deno/issues/26739
++        sourceCode = `var __filename = ${
++          // deno-lint-ignore deno-internal/prefer-primordials
++          JSON.stringify(lazyProcess().default.cwd() + "/[worker eval]")};\n` +
++          `var __dirname = ${
++            // deno-lint-ignore deno-internal/prefer-primordials
++            JSON.stringify(lazyProcess().default.cwd())};\n` +
++          `var module = { exports: {} };\n` +
++          `var exports = module.exports;\n` +
++          code;
++        hasSourceCode = true;
++        specifier = `data:text/javascript,`;
++      } else if (
++        !(typeof specifier === "object" && specifier.protocol === "data:")
++      ) {
+         // deno-lint-ignore deno-internal/prefer-primordials
+-        JSON.stringify(lazyProcess().default.cwd() + "/[worker eval]")};\n` +
+-        `var __dirname = ${
++        specifier = specifier.toString();
++        specifier = op_worker_threads_filename(specifier) ?? specifier;
++      }
++
++      // TODO(bartlomieu): this doesn't match the Node.js behavior, it should be
++      // `[worker {threadId}] {name}` or empty string.
++      let name = StringPrototypeTrim(options?.name ?? "");
++      if (options?.eval) {
++        name = "[worker eval]";
++      }
++      this.#name = name;
++
++      id = op_create_worker(
++        {
+           // deno-lint-ignore deno-internal/prefer-primordials
+-          JSON.stringify(lazyProcess().default.cwd())};\n` +
+-        `var module = { exports: {} };\n` +
+-        `var exports = module.exports;\n` +
+-        code;
+-      hasSourceCode = true;
+-      specifier = `data:text/javascript,`;
+-    } else if (
+-      !(typeof specifier === "object" && specifier.protocol === "data:")
+-    ) {
+-      // deno-lint-ignore deno-internal/prefer-primordials
+-      specifier = specifier.toString();
+-      specifier = op_worker_threads_filename(specifier) ?? specifier;
+-    }
+-
+-    // TODO(bartlomieu): this doesn't match the Node.js behavior, it should be
+-    // `[worker {threadId}] {name}` or empty string.
+-    let name = StringPrototypeTrim(options?.name ?? "");
+-    if (options?.eval) {
+-      name = "[worker eval]";
+-    }
+-    this.#name = name;
+-
+-    const id = op_create_worker(
+-      {
+-        // deno-lint-ignore deno-internal/prefer-primordials
+-        specifier: specifier.toString(),
+-        hasSourceCode,
+-        sourceCode,
+-        permissions: null,
+-        name: this.#name,
+-        workerType: "node",
+-        closeOnIdle: true,
+-        resourceLimits: resourceLimits_,
+-      },
+-      serializedWorkerMetadata,
+-    );
++          specifier: specifier.toString(),
++          hasSourceCode,
++          sourceCode,
++          permissions: null,
++          name: this.#name,
++          workerType: "node",
++          closeOnIdle: true,
++          resourceLimits: resourceLimits_,
++        },
++        serializedWorkerMetadata,
++      );
++    } catch (error) {
++      channel?.port1.close();
++      channel?.port2.close();
++      throw error;
++    }
++    if (channel) {
++      const port = webMessagePortToNodeMessagePort(channel.port1);
++      this.#environmentPort = port;
++      this.#environmentClosed = new Promise((resolve) => {
++        port.once("close", () => resolve(undefined));
++      });
++      port.on("message", (message) => {
++        if (!this.#exited &&
++          message?.type === messageTypes.COULD_NOT_SERIALIZE_ERROR) {
++          if (!this.#workerOnline) this.#earlyControlErrors++;
++          else this.emit("error", new ERR_WORKER_UNSERIALIZABLE_ERROR());
++        }
++      });
++    }
+     this.#id = id;
+     this.threadId = id;
+ 
+@@ -627,6 +665,7 @@
+       return;
+     }
+     this.#refed = ref;
++    this.#environmentPort?.[refMessagePort](ref);
+ 
+     if (ref) {
+       if (this.#controlPromise) {
+@@ -713,6 +752,7 @@
+           // we hit "stream.push() after EOF" if the Close control arrives
+           // before the last stdout/stderr message (Node.js behavior).
+           await this.#messageLoopPromise;
++          if (this.#environmentClosed) await this.#environmentClosed;
+           this.#closeStdio();
+           this.resourceLimits = {};
+           if (!this.#exited) {
+@@ -734,6 +774,7 @@
+           // we hit "stream.push() after EOF" if the Close control arrives
+           // before the last stdout/stderr message (Node.js behavior).
+           await this.#messageLoopPromise;
++          if (this.#environmentClosed) await this.#environmentClosed;
+           this.#closeStdio();
+           this.resourceLimits = {};
+           if (!this.#exited) {
+@@ -767,6 +808,11 @@
+     ) {
+       this.#workerOnline = true;
+       this.emit("online");
++      // The public and control ports can become readable in either order.
++      while (this.#earlyControlErrors > 0 && this.#status !== "TERMINATED") {
++        this.#earlyControlErrors--;
++        this.emit("error", new ERR_WORKER_UNSERIALIZABLE_ERROR());
++      }
+     } else if (isWorkerStdoutMsg(message)) {
+       FunctionPrototypeCall(
+         lazyStream().Readable.prototype.push,
+@@ -875,6 +921,16 @@
+ 
+     this.#status = "TERMINATED";
+     op_host_terminate_worker(this.#id);
++    if (this.#environmentClosed && !this.#exited) {
++      // Let the channel deliver errors already posted before termination.
++      return PromisePrototypeThen(this.#environmentClosed, () => {
++        this.#closeStdio();
++        if (this.#exited) return undefined;
++        this.#exited = true;
++        this.emit("exit", 1);
++        return 1;
++      });
++    }
+     this.#closeStdio();
+ 
+     if (!this.#exited) {
+@@ -1171,6 +1227,11 @@
+     let isWorkerThread = false;
+     if (maybeWorkerMetadata) {
+       const { 0: metadata, 1: _ } = maybeWorkerMetadata;
++      if (metadata.environmentPort) {
++        environmentPort = webMessagePortToNodeMessagePort(metadata.environmentPort);
++        environmentPort.unref();
++        markAsUntransferable(environmentPort);
++      }
+       workerData = metadata.workerData;
+       assignEnvironmentData(metadata.environmentData);
+       isWorkerThread = metadata.isWorkerThread;
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -461,6 +461,7 @@
+     "internal/util/inspect": internalUtilInspect,
+     "internal/util": internalUtil,
+     "internal/validators": internalValidators,
++    "internal/worker/io": internals.__nodeWorkerIO,
+     "internal/worker": {
+       assignEnvironmentData: internals.__assignWorkerEnvironmentData,
+     },
+@@ -2730,7 +2731,8 @@
+   // CLI only exposes registered internals when explicitly requested.
+   return request in nativeModuleExports &&
+     (!isInternalModule(request) || internals.__nodeExposeInternals ||
+-      (!internals.__nodeCliMode && request !== "internal/worker"));
++      (!internals.__nodeCliMode && request !== "internal/worker" &&
++        request !== "internal/worker/io"));
+ }
+ 
+ /** @param specifier {string} */
+--- a/ext/node/polyfills/internal/test/binding.ts
++++ b/ext/node/polyfills/internal/test/binding.ts
+@@ -32,6 +32,7 @@
+     return lazyBindingMod().getBinding(name);
+   }
+ 
++  if (name === "worker") return internals.__nodeWorkerBinding;
+   let binding;
+   try {
+     binding = lazyBindingMod().getBinding(name);

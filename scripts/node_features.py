@@ -47,6 +47,7 @@ CASES = {
     'node_replaceable_globals.cjs': 'NODE_REPLACEABLE_GLOBALS_PASS\n',
     'node_import_resolution.mjs': 'NODE_IMPORT_RESOLUTION_PASS\n',
     'node_worker_data_url.cjs': 'NODE_WORKER_DATA_URL_PASS\n',
+    'node_worker_cwd.cjs': 'NODE_WORKER_CWD_PASS\n',
     'node_worker_tla.cjs': 'NODE_WORKER_TLA_PASS\n',
     'node_array_from_async.cjs': 'NODE_ARRAY_FROM_ASYNC_PASS\n',
     'node_proxy_inspection.cjs': 'NODE_PROXY_INSPECTION_PASS\n',
@@ -169,6 +170,10 @@ def main():
                 ]),
                 ('node_hash_handle.cjs', [
                     ('exposed', ['--expose-internals'], 'NODE_HASH_HANDLE_PASS'),
+                ]),
+                ('node_worker_control.cjs', [
+                    ('hidden', [], 'NODE_WORKER_CONTROL_PASS'),
+                    ('exposed', ['--expose-internals'], 'NODE_WORKER_CONTROL_PASS'),
                 ]),
                 ('node_worker_environment_data.cjs', [
                     ('hidden', [], 'NODE_WORKER_ENVIRONMENT_DATA_PASS'),

@@ -1,0 +1,181 @@
+--- a/libs/core/00_primordials.js
++++ b/libs/core/00_primordials.js
+@@ -189,6 +189,7 @@
+ 
+   // Create copies of the namespace objects
+   [
++    "Atomics",
+     "JSON",
+     "Math",
+     "Proxy",
+@@ -224,6 +225,7 @@
+     "ReferenceError",
+     "RegExp",
+     "Set",
++    "SharedArrayBuffer",
+     "String",
+     "Symbol",
+     "SyntaxError",
+--- a/ext/fs/30_fs.js
++++ b/ext/fs/30_fs.js
+@@ -76,6 +76,7 @@
+ } = core.ops;
+ const {
+   ArrayPrototypeFilter,
++  AtomicsAdd,
+   Date,
+   DatePrototypeGetTime,
+   Error,
+@@ -87,6 +88,7 @@
+   ObjectDefineProperty,
+   ObjectPrototypeIsPrototypeOf,
+   ObjectValues,
++  SharedArrayBuffer,
+   StringPrototypeSlice,
+   StringPrototypeStartsWith,
+   Symbol,
+@@ -161,12 +163,30 @@
+   );
+ }
+ 
++// The OS working directory is shared even by ordinary Deno web workers.
++let cwdEpoch;
++let nodeWorkerCwdEpoch;
++
++function getCwdEpoch() {
++  return cwdEpoch ??= new Uint32Array(new SharedArrayBuffer(4));
++}
++
++function setWorkerCwdEpoch(epoch, isNodeWorker) {
++  cwdEpoch = epoch;
++  if (isNodeWorker) nodeWorkerCwdEpoch = epoch;
++}
++
++function getNodeWorkerCwdEpoch() {
++  return nodeWorkerCwdEpoch;
++}
++
+ function cwd() {
+   return op_fs_cwd();
+ }
+ 
+ function chdir(directory) {
+   op_fs_chdir(pathFromURL(directory));
++  if (cwdEpoch !== undefined) AtomicsAdd(cwdEpoch, 0, 1);
+ }
+ 
+ function makeTempDirSync(options = { __proto__: null }) {
+@@ -986,6 +1006,8 @@
+   cwd,
+   FsFile,
+   fsFileConstructorKey,
++  getCwdEpoch,
++  getNodeWorkerCwdEpoch,
+   link,
+   linkSync,
+   lstat,
+@@ -1012,6 +1034,7 @@
+   removeSync,
+   rename,
+   renameSync,
++  setWorkerCwdEpoch,
+   stat,
+   statSync,
+   symlink,
+--- a/runtime/js/99_main.js
++++ b/runtime/js/99_main.js
+@@ -1468,6 +1468,11 @@
+     const workerMetadata = maybeWorkerMetadata
+       ? messagePort.deserializeJsMessageData(maybeWorkerMetadata)
+       : undefined;
++    const cwdEpoch = workerMetadata?.[0]?.cwdEpoch;
++    if (cwdEpoch !== undefined) {
++      const { setWorkerCwdEpoch } = core.loadExtScript("ext:deno_fs/30_fs.js");
++      setWorkerCwdEpoch(cwdEpoch, workerType === "node");
++    }
+     internals.__nodeCliMode = nodeCliMode && workerType === "node";
+     internals.__nodeExposeInternals =
+       internals.__nodeCliMode && workerMetadata?.[0]?.exposeInternals === true;
+@@ -1477,7 +1482,7 @@
+       runningOnMainThread: false,
+       argv0,
+       workerId,
+-      maybeWorkerMetadata: workerMetadata,
++      maybeWorkerMetadata: workerType === "node" ? workerMetadata : undefined,
+       nodeDebug,
+       nodeClusterUniqueId,
+       nodeClusterSchedPolicy,
+--- a/runtime/js/11_workers.js
++++ b/runtime/js/11_workers.js
+@@ -63,6 +63,7 @@
+   workerType,
+   closeOnIdle,
+ ) {
++  const { getCwdEpoch } = core.loadExtScript("ext:deno_fs/30_fs.js");
+   return op_create_worker({
+     hasSourceCode,
+     name,
+@@ -71,7 +72,7 @@
+     specifier,
+     workerType,
+     closeOnIdle,
+-  });
++  }, serializeJsMessageData({ __proto__: null, cwdEpoch: getCwdEpoch() }, []));
+ }
+ 
+ function hostTerminateWorker(id) {
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -76,13 +76,14 @@
+ const {
+   arch: arch_,
+   chdir,
+-  cwd,
++  cwd: uncachedCwd,
+   env,
+   nextTick: _nextTick,
+   version,
+   versions,
+ } = core.loadExtScript("ext:deno_node/_process/process.ts");
+ const { _exiting } = core.loadExtScript("ext:deno_node/_process/exiting.ts");
++let cwd = uncachedCwd;
+ export { _nextTick as nextTick, chdir, cwd, env, version, versions };
+ // Lazily load the stream/tty machinery. Static imports here would pin
+ // `node:stream`, `node:net` and `node:tty` (TTYWriteStream extends net.Socket)
+@@ -151,6 +152,7 @@
+   ArrayPrototypeConcat,
+   ArrayPrototypeFind,
+   ArrayPrototypePush,
++  AtomicsLoad,
+   BigInt,
+   Error,
+   ErrorCaptureStackTrace,
+@@ -2004,6 +2006,18 @@
+     // that throw ERR_WORKER_UNSUPPORTED_OPERATION and have .disabled = true.
+     // Ref: https://github.com/nodejs/node/blob/main/lib/internal/bootstrap/switches/is_not_main_thread.js
+     if (!runningOnMainThread) {
++      const { getNodeWorkerCwdEpoch } = core.loadExtScript("ext:deno_fs/30_fs.js");
++      const cwdEpoch = getNodeWorkerCwdEpoch();
++      if (cwdEpoch !== undefined) {
++        cwd = function cwd() {
++          const epoch = AtomicsLoad(cwdEpoch, 0);
++          const path = uncachedCwd();
++          // Retry when a tracked chdir raced the read. Always consult the
++          // filesystem: renames/removals can change cwd without a chdir.
++          return AtomicsLoad(cwdEpoch, 0) === epoch ? path : uncachedCwd();
++        };
++        process.cwd = cwd;
++      }
+       const disabledFns = [
+         "abort",
+         "chdir",
+--- a/ext/node/polyfills/worker_threads.ts
++++ b/ext/node/polyfills/worker_threads.ts
+@@ -526,6 +526,7 @@
+     let id;
+     try {
+       const serializedWorkerMetadata = serializeJsMessageData({
++        cwdEpoch: core.loadExtScript("ext:deno_fs/30_fs.js").getCwdEpoch(),
+         environmentPort: channel?.port2,
+         workerData: options?.workerData,
+         environmentData: environmentData,
