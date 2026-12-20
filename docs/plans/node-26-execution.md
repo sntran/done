@@ -261,6 +261,32 @@ Windows candidate launches were blocked by Application Control. The four
 remaining direct failures are util-format, util-inspect,
 worker-message-not-serializable and worker-process-cwd.
 
+**B3 workers and inspection (December 20, runtime commit `74d8cdf`):**
+The optimized Linux APE
+`4aa02cd66db06d423d73688986fe4d4005039169bcb23df12ab5587609fadca9`
+passed all 185 feature observations including reference controls. A3/A4
+classified unchanged util-format, worker-process-cwd and
+worker-message-not-serializable as comparable passes on both pins
+(two reference executions and one candidate per case). On these bytes the
+direct 21-file diagnostic now has **16 clean exits, 4 with skips and 1
+failure** per release. All 42 direct reference runs exited cleanly.
+The four partials are crypto-authenticated, crypto-cipheriv-decipheriv,
+crypto-hash and crypto-rsa-dsa. The unchanged util-inspect test stops
+at the missing private `js_stream` binding. A separate exploratory run
+without the external-stream check found another mismatch when a typed
+array shadows its length. This is not an isolated pass or full parity.
+
+The [worker controls](../../tests/node_worker_control.cjs) distinguish
+private error notifications from identical-looking public messages.
+The [cwd regression](../../tests/node_worker_cwd.cjs) covers nested
+workers, failed changes, renamed directories and the real filesystem.
+[Formatting](../../tests/node_format_owner.cjs) covers detached prototype
+labels, view metadata and detached buffers; [iterator previews](../../tests/node_iterator_preview.cjs)
+cover strong Map/Set collections and cursors, not weak collections.
+Adapter ASan passed 144 checks; eight buffer ownership tests passed.
+Native Windows dispatch verified all six child hashes on the same image.
+That checks process dispatch, not the whole worker suite on Windows.
+
 ## Batch C — expand scope without losing the denominator
 
 | Card / dependency | Executor unit and files | Acceptance before closure |
