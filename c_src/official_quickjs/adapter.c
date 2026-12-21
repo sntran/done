@@ -435,12 +435,56 @@ JSValue done_qjs_v82jsc_eval_no_side_effect(JSContext *ctx, const char *s, size_
 { (void)s; (void)n; (void)filename; return done_unsupported_value(ctx, "side-effect-free inspector evaluation"); }
 int done_qjs_v82jsc_live_edit_module(JSContext *ctx, const char *filename, JSValue replacement)
 { (void)filename; (void)replacement; done_unsupported_value(ctx, "module live editing"); return -1; }
+/* Inspector-only snapshot: do not turn a weak collection into a cloneable
+ * collection. Root the live entries before constructing the result, because
+ * allocating array properties can trigger GC and unlink dead records. */
+static JSValue done_preview_weak_entries(JSContext *ctx, JSValue collection, int pairs)
+{
+    JSMapState *map = JS_VALUE_GET_OBJ(collection)->u.map_state;
+    if (!map) return JS_NULL;
+    const uint32_t width = pairs ? 2 : 1;
+    if (map->record_count > UINT32_MAX / width ||
+        map->record_count > SIZE_MAX / sizeof(JSValue) / width)
+        return JS_ThrowRangeError(ctx, "weak collection too large to inspect");
+    if (!map->record_count) return JS_NewArray(ctx);
+    JSValue *items = js_malloc(ctx, sizeof(*items) * width * map->record_count);
+    if (!items) return JS_EXCEPTION;
+    uint32_t count = 0;
+    struct list_head *entry;
+    list_for_each(entry, &map->records) {
+        JSMapRecord *record = list_entry(entry, JSMapRecord, link);
+        if (record->empty || !js_weakref_is_live(record->key)) continue;
+        items[count++] = JS_DupValue(ctx, record->key);
+        if (pairs) items[count++] = JS_DupValue(ctx, record->value);
+    }
+    JSValue array = JS_NewArray(ctx);
+    uint32_t i = 0;
+    if (!JS_IsException(array)) {
+        while (i < count) {
+            uint32_t index = i++;
+            if (JS_DefinePropertyValueUint32(ctx, array, index, items[index], JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(ctx, array);
+                array = JS_EXCEPTION;
+                break;
+            }
+        }
+    }
+    while (i < count) JS_FreeValue(ctx, items[i++]);
+    js_free(ctx, items);
+    return array;
+}
+
 /* Snapshot the remaining records without advancing the iterator or looking
  * up user-controlled methods. A deleted current record stays linked while
  * the iterator holds it, exactly as in js_map_iterator_next. */
 JSValue done_qjs_js_v82jsc_iterator_preview(JSContext *ctx, JSValue iter, int *kv)
 {
     if (kv) *kv = 0;
+    int weak_map = done_class(iter, JS_CLASS_WEAKMAP);
+    if (weak_map || done_class(iter, JS_CLASS_WEAKSET)) {
+        if (kv) *kv = weak_map;
+        return done_preview_weak_entries(ctx, iter, weak_map);
+    }
     int type = done_qjs_JS_CollectionType(iter);
     if (type) {
         if (kv) *kv = type == 1;

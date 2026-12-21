@@ -367,6 +367,40 @@ static JSValue collection_for_test(JSContext *ctx, JSValueConst receiver,
     return result;
 }
 
+static void test_weak_preview(JSContext *ctx)
+{
+    run(ctx, "globalThis.weakPreviewKey={};globalThis.weakPreviewMap="
+             "new WeakMap([[weakPreviewKey,37]]);"
+             "globalThis.weakPreviewSet=new WeakSet([weakPreviewKey])");
+    JSValue map = evaluate(ctx, "weakPreviewMap");
+    JSValue set = evaluate(ctx, "weakPreviewSet");
+    int pairs = 0;
+    JSValue owned = done_qjs_js_v82jsc_iterator_preview(ctx, map, &pairs);
+    JSValue num = JS_GetPropertyUint32(ctx, owned, 1);
+    check(pairs && JS_IsNumber(num) && JS_VALUE_GET_INT(num) == 37,
+          "weak map preview snapshots live keys and values");
+    JS_FreeValue(ctx, num);
+    run(ctx, "delete globalThis.weakPreviewKey");
+    done_qjs_JS_ClearKeptObjects(JS_GetRuntime(ctx));
+    JS_RunGC(JS_GetRuntime(ctx));
+    JSValue saved = done_qjs_js_v82jsc_iterator_preview(ctx, set, &pairs);
+    JSValue key = JS_GetPropertyUint32(ctx, saved, 0);
+    check(!pairs && JS_IsObject(key), "a held snapshot keeps its keys alive");
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, saved);
+    JS_FreeValue(ctx, owned);
+    JS_RunGC(JS_GetRuntime(ctx));
+    JSValue empty = done_qjs_js_v82jsc_iterator_preview(ctx, map, NULL);
+    JSValue size = JS_GetPropertyStr(ctx, empty, "length");
+    check(JS_IsNumber(size) && JS_VALUE_GET_INT(size) == 0,
+          "weak preview releases temporary roots and skips expired keys");
+    JS_FreeValue(ctx, size);
+    JS_FreeValue(ctx, empty);
+    JS_FreeValue(ctx, set);
+    JS_FreeValue(ctx, map);
+    run(ctx, "delete globalThis.weakPreviewMap;delete globalThis.weakPreviewSet");
+}
+
 static void test_collection_clones(JSContext *ctx, JSValue global)
 {
     JS_SetPropertyStr(ctx, global, "cloneForTest",
@@ -696,6 +730,7 @@ int main(void)
     test_private_buffer_slots(ctx);
     test_promise_handler_state(ctx);
     test_collection_clones(ctx, global);
+    test_weak_preview(ctx);
     test_boolean(ctx,
         "(()=>{const prepare=Error.prepareStackTrace,limit=Error.stackTraceLimit;try{"
         "Error.prepareStackTrace=(error,sites)=>sites;Error.stackTraceLimit=1;"

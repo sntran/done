@@ -1,0 +1,77 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1244,13 +1244,13 @@
+       let mut out_parts = Vec::new();
+       for line in units.split_inclusive(|unit| *unit == u16::from(b'\n')) {
+         let quoted =
+-          quote::quote_utf16(line, &ctx.quotes, ctx.escape_sequences);
++          quote::quote_utf16(line, &ctx.quotes, ctx.escape_sequences, node_inspect);
+         out_parts.push(style!(scope, quoted, "string")?);
+       }
+       let joiner = format!(" +\n{}", " ".repeat(ctx.indentation_lvl + 2));
+       return Ok(out_parts.join(&joiner) + &trailer);
+     }
+-    let quoted = quote::quote_utf16(&units, &ctx.quotes, ctx.escape_sequences);
++    let quoted = quote::quote_utf16(&units, &ctx.quotes, ctx.escape_sequences, node_inspect);
+     return Ok(style!(scope, quoted, "string")? + &trailer);
+   }
+   if value.is_number() {
+@@ -1565,7 +1565,7 @@
+   let mut depth = 0;
+   let mut obj = obj_in;
+   let mut keys: Vec<v8::Local<'s, v8::Value>> = Vec::new();
+-  let mut key_set: Vec<String> = Vec::new();
++  let mut key_set: Vec<v8::Local<'s, v8::Value>> = Vec::new();
+   loop {
+     if depth != 0 || main.strict_equals(obj) {
+       let Ok(cur) = v8::Local::<v8::Object>::try_from(obj) else {
+@@ -1605,13 +1605,9 @@
+       }
+     }
+ 
+-    if depth == 0 {
+-      key_set.clear();
+-    } else {
+-      for key in &keys {
+-        key_set.push(key.to_rust_string_lossy(scope));
+-      }
+-    }
++    // Keep symbols by identity: descriptions can be equal even for
++    // distinct keys, and converting a symbol to a string can throw.
++    key_set.append(&mut keys);
+     let Ok(obj_o) = v8::Local::<v8::Object>::try_from(obj) else {
+       return Ok(());
+     };
+@@ -1664,12 +1660,8 @@
+           continue;
+         }
+       }
+-      if depth != 0 {
+-        if let Some(s) = &key_str {
+-          if key_set.iter().any(|k| k == s) {
+-            continue;
+-          }
+-        }
++      if key_set.iter().any(|previous| previous.strict_equals(key)) {
++        continue;
+       }
+       let desc = {
+         v8::tc_scope!(tc, scope);
+--- a/ext/web/console/quote.rs
++++ b/ext/web/console/quote.rs
+@@ -165,10 +165,15 @@
+   units: &[u16],
+   quotes: &[String],
+   escape_sequences: bool,
++  node_inspect: bool,
+ ) -> String {
+   let quote = quotes
+     .iter()
+     .find(|quote| {
++      // A backtick literal containing interpolation would be misleading.
++      if node_inspect && quote.as_str() == "`" && units.windows(2).any(|w| w == [36, 123]) {
++        return false;
++      }
+       let encoded: Vec<u16> = quote.encode_utf16().collect();
+       !encoded.is_empty()
+         && !units.windows(encoded.len()).any(|window| window == encoded)
