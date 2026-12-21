@@ -1,0 +1,20 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -2117,11 +2117,15 @@
+       let ta = v8::Local::<v8::TypedArray>::try_from(value).unwrap();
+       keys = get_non_index_property_names(scope, value_obj, only_enumerable);
+       let size = ta.length();
+-      let fallback = "";
++      let fallback = if constructor.is_none() && ctx.ctx_inspect_fn.is_some() {
++        value_obj.get_constructor_name().to_rust_string_lossy(scope)
++      } else {
++        String::new()
++      };
+       let prefix = get_prefix(
+         constructor.as_deref(),
+         &tag,
+-        fallback,
++        &fallback,
+         &format!("({size})"),
+       );
+       formatter.braces = (format!("{prefix}["), "]".to_string());

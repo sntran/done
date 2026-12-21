@@ -82,6 +82,13 @@ const char *done_qjs_JS_ClassTag(JSValue value)
 
 int done_qjs_JS_CollectionType(JSValue v)
 { return done_class(v, JS_CLASS_MAP) ? 1 : done_class(v, JS_CLASS_SET) ? 2 : 0; }
+uint32_t done_qjs_JS_CollectionSize(JSValue value)
+{
+    int type = done_qjs_JS_CollectionType(value);
+    if (!type) return 0;
+    JSMapState *map = JS_GetOpaque(value, type == 1 ? JS_CLASS_MAP : JS_CLASS_SET);
+    return map->record_count;
+}
 JSValue done_qjs_JS_CollectionEntries(JSContext *ctx, JSValue value)
 {
     int type = done_qjs_JS_CollectionType(value);
@@ -121,6 +128,12 @@ int done_qjs_JS_AddCloneCollection(JSContext *ctx, JSValue collection, JSValue k
     int ok = !JS_IsException(result);
     JS_FreeValue(ctx, result);
     return ok ? 0 : -1;
+}
+double done_qjs_JS_DateValue(JSContext *ctx, JSValue value)
+{
+    if (!done_class(value, JS_CLASS_DATE)) return NAN;
+    double milliseconds;
+    return JS_ThisTimeValue(ctx, &milliseconds, value) ? NAN : milliseconds;
 }
 bool done_qjs_JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *index, JSAtom atom)
 {
@@ -601,10 +614,14 @@ static JSValue done_constructor_debug_name(JSContext *ctx, JSObject *ctor)
 
 JSValue done_qjs_v82jsc_get_null_proto_constructor_name(JSContext *ctx, JSValue value)
 {
-    if (!done_class(value, JS_CLASS_OBJECT))
+    if (!JS_IsObject(value))
         return JS_UNDEFINED;
     JSObject *obj = JS_VALUE_GET_OBJ(value);
     if (obj->shape->proto)
+        return JS_UNDEFINED;
+    if (obj->class_id >= JS_CLASS_UINT8C_ARRAY && obj->class_id <= JS_CLASS_FLOAT64_ARRAY)
+        return JS_AtomToString(ctx, ctx->rt->class_array[obj->class_id].class_name);
+    if (obj->class_id != JS_CLASS_OBJECT)
         return JS_UNDEFINED;
 
     JSValue object_name = JS_AtomToString(ctx, JS_ATOM_Object);

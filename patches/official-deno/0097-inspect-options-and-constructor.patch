@@ -1,0 +1,101 @@
+--- a/ext/node/polyfills/internal/util/inspect.mjs
++++ b/ext/node/polyfills/internal/util/inspect.mjs
+@@ -38,6 +38,7 @@
+   ObjectGetOwnPropertyNames,
+   ObjectKeys,
+   ObjectPrototypeHasOwnProperty,
++  ObjectSeal,
+   RegExpPrototypeTest,
+   SafeRegExp,
+   SafeSet,
+@@ -420,39 +421,30 @@
+ }
+ 
+ 
+-const inspectDefaultOptions = {
++const inspectDefaultOptions = ObjectSeal({
++  showHidden: false,
++  depth: 2,
++  colors: false,
++  customInspect: true,
++  showProxy: false,
++  maxArrayLength: 100,
++  maxStringLength: 10000,
++  breakLength: 80,
++  compact: 3,
++  sorted: false,
++  getters: false,
++  numericSeparator: false,
++});
++
++const inspectInternalOptions = {
+   indentationLvl: 0,
+   currentDepth: 0,
+   stylize: stylizeNoColor,
+-
+-  showHidden: false,
+-  depth: 2,
+-  colors: false,
+-  showProxy: false,
+-  breakLength: 80,
+   escapeSequences: true,
+-  compact: 3,
+-  sorted: false,
+-  getters: false,
+-
+-  // node only
+-  maxArrayLength: 100,
+-  numericSeparator: false,
+-  maxStringLength: 10000, // deno: strAbbreviateSize: 100
+-  customInspect: true,
+-
+-  // deno only
+-  /** You can override the quotes preference in inspectString.
+-   * Used by util.inspect() */
+-  // TODO(kt3k): Consider using symbol as a key to hide this from the public
+-  // API.
+   quotes: ["'", '"', "`"],
+-  iterableLimit: Infinity, // similar to node's maxArrayLength, but doesn't only apply to arrays
++  iterableLimit: Infinity,
+   trailingComma: false,
+-
+   inspect,
+-
+-  // TODO(@crowlKats): merge into indentationLvl
+   indentLevel: 0,
+ };
+ 
+@@ -466,6 +458,7 @@
+   const ctx = {
+     budget: {},
+     seen: [],
++    ...inspectInternalOptions,
+     ...inspectDefaultOptions,
+   };
+   if (arguments.length > 1) {
+@@ -490,7 +483,7 @@
+         // functionality.
+         if (
+           ObjectPrototypeHasOwnProperty(inspectDefaultOptions, key) ||
+-          key === "stylize"
++          ObjectPrototypeHasOwnProperty(inspectInternalOptions, key)
+         ) {
+           ctx[key] = opts[key];
+         } else if (ctx.userOptions === undefined) {
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1788,7 +1788,13 @@
+           let f = v8::Local::<v8::Function>::try_from(desc_value).unwrap();
+           let f_obj: v8::Local<v8::Object> = f.into();
+           let name = try_get_str(scope, f_obj, "name")
+-            .map(|v| v.to_rust_string_lossy(scope))
++            .map(|v| {
++              if let Ok(symbol) = v8::Local::<v8::Symbol>::try_from(v) {
++                symbol_to_string(scope, symbol)
++              } else {
++                v.to_rust_string_lossy(scope)
++              }
++            })
+             .unwrap_or_default();
+           if !name.is_empty() {
+             let proto = try_get_str(scope, f_obj, "prototype");

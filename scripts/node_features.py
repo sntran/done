@@ -55,6 +55,7 @@ CASES = {
     'node_string_decoder.cjs': 'NODE_STRING_DECODER_PASS\n',
     'node_uncaught_tick.cjs': 'NODE_UNCAUGHT_TICK_PASS\n',
     'node_tick_receiver.cjs': 'NODE_TICK_RECEIVER_PASS\n',
+    'node_inspect_intrinsics.cjs': 'NODE_INSPECT_INTRINSICS_PASS\n',
     'node_inspect_values.cjs': 'NODE_INSPECT_VALUES_PASS\n',
     'node_format_owner.cjs': 'NODE_FORMAT_OWNER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',

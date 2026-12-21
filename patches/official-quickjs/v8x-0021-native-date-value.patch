@@ -1,0 +1,40 @@
+--- a/src/quickjs/misc.rs
++++ b/src/quickjs/misc.rs
+@@ -2124,30 +2124,17 @@
+   }
+ }
+ 
++unsafe extern "C" {
++  fn done_qjs_JS_DateValue(ctx: *mut JSContext, value: JSValue) -> f64;
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "C" fn v8__Date__ValueOf(this: *const crate::Date) -> f64 {
+   let ctx = current_ctx();
+   if ctx.is_null() || this.is_null() {
+-    return 0.0;
+-  }
+-  unsafe {
+-    let vo = JS_GetPropertyStr(ctx, jsval_of(this), c"valueOf".as_ptr());
+-    if !JS_IsFunction(ctx, vo) {
+-      JS_FreeValue(ctx, vo);
+-      return 0.0;
+-    }
+-    let r = JS_Call(ctx, vo, jsval_of(this), 0, ptr::null_mut());
+-    JS_FreeValue(ctx, vo);
+-    if r.tag == JS_TAG_EXCEPTION {
+-      let exc = JS_GetException(ctx);
+-      JS_FreeValue(ctx, exc);
+-      return 0.0;
+-    }
+-    let mut n: f64 = 0.0;
+-    JS_ToFloat64(ctx, &mut n, r);
+-    JS_FreeValue(ctx, r);
+-    n
+-  }
++    return f64::NAN;
++  }
++  unsafe { done_qjs_JS_DateValue(ctx, jsval_of(this)) }
+ }
+ 
+ thread_local! {

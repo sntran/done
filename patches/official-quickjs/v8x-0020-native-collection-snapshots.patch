@@ -1,0 +1,121 @@
+--- a/src/quickjs/misc.rs
++++ b/src/quickjs/misc.rs
+@@ -1867,54 +1867,29 @@
+   }
+ }
+ 
+-unsafe fn call_unary_closure(
+-  ctx: *mut JSContext,
+-  src: &[u8],
+-  obj: JSValue,
+-) -> JSValue {
+-  unsafe {
+-    let f = JS_Eval(
+-      ctx,
+-      src.as_ptr() as *const c_char,
+-      src.len() - 1,
+-      c"<map-set>".as_ptr(),
+-      JS_EVAL_TYPE_GLOBAL,
+-    );
+-    if f.tag == JS_TAG_EXCEPTION {
+-      let exc = JS_GetException(ctx);
+-      JS_FreeValue(ctx, exc);
+-      return jsv_exception();
+-    }
+-    let mut args = [JS_DupValue(ctx, obj)];
+-    let r = JS_Call(ctx, f, jsv_undefined(), 1, args.as_mut_ptr());
+-    JS_FreeValue(ctx, f);
+-    JS_FreeValue(ctx, args[0]);
+-    r
+-  }
+-}
+-
+-fn map_set_size(v: *const Object) -> usize {
++unsafe extern "C" {
++  fn done_qjs_JS_CollectionSize(value: JSValue) -> u32;
++  fn done_qjs_JS_CollectionEntries(ctx: *mut JSContext, value: JSValue) -> JSValue;
++}
++
++fn map_set_size(value: *const Object) -> usize {
++  if value.is_null() {
++    return 0;
++  }
++  unsafe { done_qjs_JS_CollectionSize(jsval_of(value)) as usize }
++}
++
++fn map_set_entries(value: *const Object) -> *const crate::Array {
+   let ctx = current_ctx();
+-  if ctx.is_null() || v.is_null() {
+-    return 0;
+-  }
+-  unsafe {
+-    let sz = JS_GetPropertyStr(ctx, jsval_of(v), c"size".as_ptr());
+-    if sz.tag == JS_TAG_EXCEPTION {
+-      let exc = JS_GetException(ctx);
+-      JS_FreeValue(ctx, exc);
+-      return 0;
+-    }
+-    let mut n: i64 = 0;
+-    let rc = JS_ToInt64(ctx, &mut n, sz);
+-    JS_FreeValue(ctx, sz);
+-    if rc < 0 {
+-      let exc = JS_GetException(ctx);
+-      JS_FreeValue(ctx, exc);
+-      return 0;
+-    }
+-    n.max(0) as usize
+-  }
++  if ctx.is_null() || value.is_null() {
++    return ptr::null();
++  }
++  let entries = unsafe { done_qjs_JS_CollectionEntries(ctx, jsval_of(value)) };
++  if entries.tag == JS_TAG_EXCEPTION {
++    unsafe { JS_FreeValue(ctx, JS_GetException(ctx)) };
++    return ptr::null();
++  }
++  intern::<crate::Array>(entries)
+ }
+ 
+ fn mb(b: bool) -> crate::support::MaybeBool {
+@@ -2000,39 +1975,14 @@
+ pub extern "C" fn v8__Map__As__Array(
+   this: *const crate::Map,
+ ) -> *const crate::Array {
+-  let ctx = current_ctx();
+-  if ctx.is_null() || this.is_null() {
+-    return ptr::null();
+-  }
+-
+-  const SRC: &[u8] =
+-        b"(function(m){var r=[];m.forEach(function(v,k){r.push(k);r.push(v);});return r;})\0";
+-  let arr = unsafe { call_unary_closure(ctx, SRC, jsval_of(this)) };
+-  if arr.tag == JS_TAG_EXCEPTION {
+-    let exc = unsafe { JS_GetException(ctx) };
+-    unsafe { JS_FreeValue(ctx, exc) };
+-    return ptr::null();
+-  }
+-  intern::<crate::Array>(arr)
++  map_set_entries(this as *const Object)
+ }
+ 
+ #[unsafe(no_mangle)]
+ pub extern "C" fn v8__Set__As__Array(
+   this: *const crate::Set,
+ ) -> *const crate::Array {
+-  let ctx = current_ctx();
+-  if ctx.is_null() || this.is_null() {
+-    return ptr::null();
+-  }
+-  const SRC: &[u8] =
+-    b"(function(s){var r=[];s.forEach(function(v){r.push(v);});return r;})\0";
+-  let arr = unsafe { call_unary_closure(ctx, SRC, jsval_of(this)) };
+-  if arr.tag == JS_TAG_EXCEPTION {
+-    let exc = unsafe { JS_GetException(ctx) };
+-    unsafe { JS_FreeValue(ctx, exc) };
+-    return ptr::null();
+-  }
+-  intern::<crate::Array>(arr)
++  map_set_entries(this as *const Object)
+ }
+ 
+ #[unsafe(no_mangle)]
