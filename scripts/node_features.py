@@ -55,6 +55,7 @@ CASES = {
     'node_string_decoder.cjs': 'NODE_STRING_DECODER_PASS\n',
     'node_uncaught_tick.cjs': 'NODE_UNCAUGHT_TICK_PASS\n',
     'node_tick_receiver.cjs': 'NODE_TICK_RECEIVER_PASS\n',
+    'node_inspect_values.cjs': 'NODE_INSPECT_VALUES_PASS\n',
     'node_format_owner.cjs': 'NODE_FORMAT_OWNER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',
     'node_buffer_fill.cjs': 'NODE_BUFFER_FILL_PASS\n',
@@ -168,6 +169,12 @@ def main():
                 ]),
                 ('node_dirent_binding.cjs', [
                     ('exposed', ['--expose-internals'], 'NODE_FS_DIRENTS_PASS'),
+                ]),
+                ('node_sparse_array_inspect.cjs', [
+                    ('exposed', ['--expose-internals'], 'NODE_SPARSE_ARRAY_INSPECT_PASS'),
+                ]),
+                ('node_js_stream.cjs', [
+                    ('exposed', ['--expose-internals'], 'NODE_JS_STREAM_PASS'),
                 ]),
                 ('node_iterator_preview.cjs', [
                     ('exposed', ['--expose-internals'], 'NODE_ITERATOR_PREVIEW_PASS'),

@@ -1,0 +1,375 @@
+--- a/ext/node/lib.rs
++++ b/ext/node/lib.rs
+@@ -679,6 +679,8 @@
+     "internal_binding/node_options.ts",
+     "internal_binding/pipe_wrap.ts",
+     "internal_binding/stream_wrap.ts",
++    "internal_binding/stream_external.js",
++    "internal_binding/js_stream.js",
+     "internal_binding/string_decoder.ts",
+     "internal_binding/symbols.ts",
+     "internal_binding/tcp_wrap.ts",
+--- /dev/null
++++ b/ext/node/polyfills/internal_binding/js_stream.js
+@@ -0,0 +1,103 @@
++// Copyright 2018-2026 the Deno authors. MIT license.
++(function () {
++const { core, primordials } = __bootstrap;
++const {
++  Array, FunctionPrototypeCall, MapPrototypeGet, SymbolFor,
++  TypedArrayPrototypeGetByteLength, Uint8Array,
++} = primordials;
++const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
++const { newAsyncId, providerType } = core.loadExtScript(
++  "ext:deno_node/internal_binding/async_wrap.ts",
++);
++const { externalFor } = core.loadExtScript(
++  "ext:deno_node/internal_binding/stream_external.js",
++);
++const { codeMap } = core.loadExtScript("ext:deno_node/internal_binding/uv.ts");
++const {
++  kArrayBufferOffset, kBytesWritten, kLastWriteWasAsync, kReadBytesOrError,
++  streamBaseState,
++} = core.loadExtScript("ext:deno_node/internal_binding/stream_wrap.ts");
++const kOwner = SymbolFor("kJSStreamOwner");
++const kJSStreamHandle = SymbolFor("kJSStreamHandle");
++
++// Shared by JSStreamSocket's Duplex bridge and the private Node binding.
++class JSStream {
++  #asyncId = newAsyncId();
++  #bytesRead = 0;
++  #bytesWritten = 0;
++  [kJSStreamHandle] = true;
++  [kOwner] = null;
++  reading = false;
++  get fd() { return -1; }
++  get isStreamBase() { return true; }
++  get bytesRead() { return this.#bytesRead; }
++  get bytesWritten() { return this.#bytesWritten; }
++  get _externalStream() { return externalFor(this, this.#asyncId); }
++  getAsyncId() { return this.#asyncId; }
++  getProviderType() { return providerType.JSSTREAM; }
++  asyncReset() { this.#asyncId = newAsyncId(); }
++
++  readStart() { return this.onreadstart(); }
++  readStop() { return this.onreadstop(); }
++  shutdown(req) { return this.onshutdown(req); }
++  close(callback) { this[kOwner].doClose(callback); }
++  isClosing() { return this[kOwner].isClosing(); }
++
++  readBuffer(chunk) {
++    const len = TypedArrayPrototypeGetByteLength(chunk);
++    if (len === 0) return;
++    this.#bytesRead += len;
++    if (!this.onread) return;
++    streamBaseState[kReadBytesOrError] = len;
++    if (this[kOwner]) {
++      // The dOne socket bridge expects a view plus its length.
++      streamBaseState[kArrayBufferOffset] = chunk.byteOffset;
++      FunctionPrototypeCall(this.onread, this, chunk, len);
++    } else {
++      // A raw binding consumer receives an isolated ArrayBuffer.
++      const copy = new Uint8Array(chunk);
++      streamBaseState[kArrayBufferOffset] = 0;
++      FunctionPrototypeCall(this.onread, this, copy.buffer);
++    }
++  }
++
++  emitEOF() {
++    const eof = MapPrototypeGet(codeMap, "EOF");
++    streamBaseState[kReadBytesOrError] = eof;
++    streamBaseState[kArrayBufferOffset] = 0;
++    if (!this.onread) return;
++    if (this[kOwner]) FunctionPrototypeCall(this.onread, this, null, eof);
++    else FunctionPrototypeCall(this.onread, this, undefined);
++  }
++
++  #write(req, chunks) {
++    let total = 0;
++    for (let i = 0; i < chunks.length; i++) {
++      total += TypedArrayPrototypeGetByteLength(chunks[i]);
++    }
++    this.#bytesWritten += total;
++    streamBaseState[kBytesWritten] = total;
++    streamBaseState[kLastWriteWasAsync] = 1;
++    return this.onwrite(req, chunks);
++  }
++
++  writeBuffer(req, data) { return this.#write(req, [data]); }
++  writev(req, chunks, allBuffers) {
++    if (allBuffers) return this.#write(req, chunks);
++    const buffers = new Array(chunks.length >> 1);
++    for (let i = 0; i < chunks.length; i += 2) {
++      const chunk = chunks[i];
++      buffers[i >> 1] = typeof chunk === "string"
++        ? Buffer.from(chunk, chunks[i + 1]) : chunk;
++    }
++    return this.#write(req, buffers);
++  }
++  writeAsciiString(req, data) { return this.writeBuffer(req, Buffer.from(data, "ascii")); }
++  writeUtf8String(req, data) { return this.writeBuffer(req, Buffer.from(data, "utf8")); }
++  writeLatin1String(req, data) { return this.writeBuffer(req, Buffer.from(data, "latin1")); }
++  writeUcs2String(req, data) { return this.writeBuffer(req, Buffer.from(data, "utf16le")); }
++  finishWrite(req, status) { req.oncomplete(status, this, req); }
++  finishShutdown(req, status) { req.oncomplete(status, this, req); }
++}
++return { JSStream };
++})();
+--- /dev/null
++++ b/ext/node/polyfills/internal_binding/stream_external.js
+@@ -0,0 +1,31 @@
++// Copyright 2018-2026 the Deno authors. MIT license.
++(function () {
++const { primordials } = __bootstrap;
++const {
++  NumberPrototypeToString, ObjectCreate, ObjectDefineProperty, SafeWeakMap, SymbolFor,
++} = primordials;
++
++// A QuickJS stream handle is JS-owned. Use its runtime async identity instead
++// of exposing a machine address. Only tokens issued here carry the brand.
++const streams = new SafeWeakMap();
++const custom = SymbolFor("nodejs.util.inspect.custom");
++function isExternal(value) {
++  return streams.has(value);
++}
++function describeExternal(value) {
++  const state = streams.get(value);
++  if (state) return "[External: " + NumberPrototypeToString(state.id, 16) + "]";
++}
++function inspectExternal() {
++  return describeExternal(this);
++}
++function externalFor(stream, id) {
++  const token = ObjectCreate(null);
++  streams.set(token, { stream, id });
++  ObjectDefineProperty(token, custom, {
++    __proto__: null, value: inspectExternal,
++  });
++  return token;
++}
++return { externalFor, isExternal, describeExternal };
++})();
+--- a/ext/node/polyfills/internal_binding/mod.ts
++++ b/ext/node/polyfills/internal_binding/mod.ts
+@@ -102,7 +102,9 @@
+   "http2": http2Binding,
+   icu: {},
+   inspector: inspectorBinding,
+-  "js_stream": {},
++  get js_stream() {
++    return core.loadExtScript("ext:deno_node/internal_binding/js_stream.js");
++  },
+   messaging: {},
+   "module_wrap": {},
+   "native_module": {},
+--- a/ext/node/polyfills/internal/js_stream_socket.js
++++ b/ext/node/polyfills/internal/js_stream_socket.js
+@@ -6,8 +6,6 @@
+ (function () {
+ const { core, primordials } = __bootstrap;
+ const {
+-  Array,
+-  FunctionPrototypeCall,
+   MapPrototypeGet,
+   Symbol,
+   SymbolFor,
+@@ -20,14 +18,7 @@
+ const { codeMap, UV_ECANCELED } = core.loadExtScript(
+   "ext:deno_node/internal_binding/uv.ts",
+ );
+-const {
+-  kArrayBufferOffset,
+-  kBytesWritten,
+-  kLastWriteWasAsync,
+-  kReadBytesOrError,
+-  streamBaseState,
+-} = core.loadExtScript("ext:deno_node/internal_binding/stream_wrap.ts");
+-const { Buffer } = core.loadExtScript("ext:deno_node/internal/buffer.mjs");
++const { JSStream } = core.loadExtScript("ext:deno_node/internal_binding/js_stream.js");
+ const { ERR_STREAM_WRAP } = core.loadExtScript(
+   "ext:deno_node/internal/errors.ts",
+ );
+@@ -42,9 +33,6 @@
+ // (avoids circular dependency).
+ const kJSStreamHandle = SymbolFor("kJSStreamHandle");
+ 
+-function isClosing() {
+-  return this[kOwner].isClosing();
+-}
+ function onreadstart() {
+   return this[kOwner].readStart();
+ }
+@@ -68,101 +56,14 @@
+  */
+ class JSStreamSocket extends lazyNet().Socket {
+   constructor(stream) {
+-    // Create a lightweight handle object that mimics what Node's
+-    // JSStream C++ binding provides. TLSWrap detects kJSStreamHandle
+-    // and uses attachJsStream() instead of attach().
+-    const handle = {
+-      [kJSStreamHandle]: true,
+-      [kOwner]: null, // set below
+-      close(cb) {
+-        handle[kOwner].doClose(cb);
+-      },
+-      isClosing,
+-      // Callbacks invoked by the owner (JSStreamSocket) methods
+-      onreadstart,
+-      onreadstop,
+-      // Methods called by net.Socket on the handle - delegate to owner
+-      readStart() {
+-        return handle[kOwner].readStart();
+-      },
+-      readStop() {
+-        return handle[kOwner].readStop();
+-      },
+-      // Write methods - delegate to owner.doWrite which writes to the
+-      // underlying stream and triggers req.oncomplete via finishWrite.
+-      writeBuffer(req, data) {
+-        // deno-lint-ignore deno-internal/prefer-primordials
+-        const len = data.byteLength ?? data.length ?? 0;
+-        streamBaseState[kBytesWritten] = len;
+-        streamBaseState[kLastWriteWasAsync] = 1;
+-        return handle[kOwner].doWrite(req, [data]);
+-      },
+-      writev(req, chunks, allBuffers) {
+-        let bufs;
+-        let total = 0;
+-        if (allBuffers) {
+-          bufs = chunks;
+-          for (let i = 0; i < bufs.length; i++) {
+-            // deno-lint-ignore deno-internal/prefer-primordials
+-            total += bufs[i].byteLength ?? bufs[i].length ?? 0;
+-          }
+-        } else {
+-          bufs = new Array(chunks.length >> 1);
+-          for (let i = 0; i < chunks.length; i += 2) {
+-            const chunk = chunks[i];
+-            const enc = chunks[i + 1];
+-            const buf = typeof chunk === "string"
+-              ? Buffer.from(chunk, enc)
+-              : chunk;
+-            bufs[i >> 1] = buf;
+-            // deno-lint-ignore deno-internal/prefer-primordials
+-            total += buf.byteLength ?? buf.length ?? 0;
+-          }
+-        }
+-        streamBaseState[kBytesWritten] = total;
+-        streamBaseState[kLastWriteWasAsync] = 1;
+-        return handle[kOwner].doWrite(req, bufs);
+-      },
+-      writeAsciiString(req, data) {
+-        return this.writeBuffer(req, Buffer.from(data, "ascii"));
+-      },
+-      writeUtf8String(req, data) {
+-        return this.writeBuffer(req, Buffer.from(data, "utf8"));
+-      },
+-      writeLatin1String(req, data) {
+-        return this.writeBuffer(req, Buffer.from(data, "latin1"));
+-      },
+-      writeUcs2String(req, data) {
+-        return this.writeBuffer(req, Buffer.from(data, "utf16le"));
+-      },
+-      shutdown(req) {
+-        return handle[kOwner].doShutdown(req);
+-      },
+-      // Default read path: forward bytes from the underlying Duplex into
+-      // the wrapping Socket's readable side via the standard onread
+-      // callback (set by net._initSocketHandle).
+-      // TLSWrap.attachJsStream() overrides these to route data through
+-      // the TLS engine instead.
+-      readBuffer(chunk) {
+-        if (!handle.onread) return;
+-        // deno-lint-ignore deno-internal/prefer-primordials
+-        const len = chunk.byteLength ?? chunk.length ?? 0;
+-        if (len === 0) return;
+-        // deno-lint-ignore deno-internal/prefer-primordials
+-        streamBaseState[kArrayBufferOffset] = chunk.byteOffset ?? 0;
+-        streamBaseState[kReadBytesOrError] = len;
+-        FunctionPrototypeCall(handle.onread, handle, chunk, len);
+-      },
+-      emitEOF() {
+-        if (!handle.onread) return;
+-        FunctionPrototypeCall(
+-          handle.onread,
+-          handle,
+-          null,
+-          MapPrototypeGet(codeMap, "EOF"),
+-        );
+-      },
+-      reading: false,
++    const handle = new JSStream();
++    handle.onreadstart = onreadstart;
++    handle.onreadstop = onreadstop;
++    handle.onwrite = function (req, buffers) {
++      return this[kOwner].doWrite(req, buffers);
++    };
++    handle.onshutdown = function (req) {
++      return this[kOwner].doShutdown(req);
+     };
+ 
+     stream.pause();
+--- a/ext/node/polyfills/internal_binding/types.ts
++++ b/ext/node/polyfills/internal_binding/types.ts
+@@ -25,7 +25,6 @@
+ const { core } = __bootstrap;
+ 
+ const {
+-  // isExternal,
+   isAnyArrayBuffer,
+   isArgumentsObject,
+   isArrayBuffer,
+@@ -55,7 +54,10 @@
+   isWeakSet,
+ } = core;
+ 
++const { isExternal } = core.loadExtScript("ext:deno_node/internal_binding/stream_external.js");
++
+ return {
++  isExternal,
+   isAnyArrayBuffer,
+   isArgumentsObject,
+   isArrayBuffer,
+--- a/ext/node/polyfills/internal/util/types.ts
++++ b/ext/node/polyfills/internal/util/types.ts
+@@ -101,7 +101,7 @@
+ }
+ 
+ const {
+-  // isExternal,
++  isExternal,
+   isAnyArrayBuffer,
+   isArgumentsObject,
+   isArrayBuffer,
+@@ -132,6 +132,7 @@
+ } = bindingTypes;
+ 
+ return {
++  isExternal,
+   isCryptoKey: cryptoKeys.isCryptoKey,
+   isKeyObject: cryptoKeys.isKeyObject,
+   isArrayBufferView,
+--- a/ext/node/polyfills/util/types.ts
++++ b/ext/node/polyfills/util/types.ts
+@@ -2,6 +2,7 @@
+ import { core } from "ext:core/mod.js";
+ const types = core.loadExtScript("ext:deno_node/internal/util/types.ts");
+ export const {
++  isExternal,
+   isCryptoKey,
+   isKeyObject,
+   isArrayBufferView,
+--- a/ext/node/polyfills/internal/util/inspect.mjs
++++ b/ext/node/polyfills/internal/util/inspect.mjs
+@@ -505,6 +505,11 @@
+   }
+   if (ctx.maxArrayLength === null) ctx.maxArrayLength = Infinity;
+   if (ctx.maxStringLength === null) ctx.maxStringLength = Infinity;
++  if (value !== null && typeof value === "object") {
++    const { describeExternal } = core.loadExtScript("ext:deno_node/internal_binding/stream_external.js");
++    const external = describeExternal(value);
++    if (external !== undefined) return ctx.stylize(external, "special");
++  }
+   return formatValue(ctx, value, 0);
+ }
+ const customInspectSymbol = SymbolFor("nodejs.util.inspect.custom");

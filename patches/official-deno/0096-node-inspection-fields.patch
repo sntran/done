@@ -1,0 +1,418 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1206,49 +1206,51 @@
+     };
+   }
+   if value.is_string() {
+-    let mut s = value.to_rust_string_lossy(scope);
++    let value = v8::Local::<v8::String>::try_from(value).unwrap();
++    let node_inspect = ctx.ctx_inspect_fn.is_some();
++    let utf16_len = value.length();
++    let mut units = if node_inspect {
++      let mut units = vec![0; utf16_len];
++      value.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
++      units
++    } else {
++      value.to_rust_string_lossy(scope).encode_utf16().collect()
++    };
+     let mut trailer = String::new();
+-    let utf16_len = v8::Local::<v8::String>::try_from(value)
+-      .map(|s| s.length())
+-      .unwrap_or(s.chars().count());
+     if (utf16_len as f64) > ctx.max_string_length {
+       let max = ctx.max_string_length as usize;
+       let remaining = utf16_len - max;
+-      s = slice_utf16(&s, 0, max);
++      // Preserve Deno's existing behavior at a boundary inside a pair.
++      let end = if !node_inspect
++        && units.get(max).is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
++      {
++        max.saturating_sub(1)
++      } else {
++        max
++      };
++      units.truncate(end);
+       trailer = format!(
+         "... {} more character{}",
+         remaining,
+         if remaining > 1 { "s" } else { "" }
+       );
+     }
+-    let s_utf16_len = utf16_length(&s);
+     if !ctx.compact.is_true()
+-      && s_utf16_len > K_MIN_LINE_LENGTH
+-      && (s_utf16_len as f64)
++      && units.len() > K_MIN_LINE_LENGTH
++      && (units.len() as f64)
+         > ctx.break_length - ctx.indentation_lvl as f64 - 4.0
+     {
+-      // Split on lookahead-after-\n; each piece keeps its trailing \n.
+-      let mut parts: Vec<String> = Vec::new();
+-      let mut cur = String::new();
+-      for c in s.chars() {
+-        cur.push(c);
+-        if c == '\n' {
+-          parts.push(std::mem::take(&mut cur));
+-        }
+-      }
+-      if !cur.is_empty() || parts.is_empty() {
+-        parts.push(cur);
+-      }
+-      let mut out_parts = Vec::with_capacity(parts.len());
+-      for line in &parts {
++      // Split on lookahead-after-newline, retaining the newline.
++      let mut out_parts = Vec::new();
++      for line in units.split_inclusive(|unit| *unit == u16::from(b'\n')) {
+         let quoted =
+-          quote::quote_string(line, &ctx.quotes, ctx.escape_sequences);
++          quote::quote_utf16(line, &ctx.quotes, ctx.escape_sequences);
+         out_parts.push(style!(scope, quoted, "string")?);
+       }
+       let joiner = format!(" +\n{}", " ".repeat(ctx.indentation_lvl + 2));
+       return Ok(out_parts.join(&joiner) + &trailer);
+     }
+-    let quoted = quote::quote_string(&s, &ctx.quotes, ctx.escape_sequences);
++    let quoted = quote::quote_utf16(&units, &ctx.quotes, ctx.escape_sequences);
+     return Ok(style!(scope, quoted, "string")? + &trailer);
+   }
+   if value.is_number() {
+@@ -1274,30 +1276,12 @@
+   }
+   // es6 symbol primitive
+   let sym = v8::Local::<v8::Symbol>::try_from(value).unwrap();
+-  let s = maybe_quote_symbol(scope, ctx, sym);
++  let s = if ctx.ctx_inspect_fn.is_some() {
++    symbol_to_string(scope, sym)
++  } else {
++    maybe_quote_symbol(scope, ctx, sym)
++  };
+   style!(scope, s, "symbol")
+-}
+-
+-/// Slice a Rust string by UTF-16 code-unit indices (JS string semantics).
+-fn slice_utf16(s: &str, start: usize, end: usize) -> String {
+-  let mut out = String::new();
+-  let mut idx = 0usize;
+-  for c in s.chars() {
+-    let len = c.len_utf16();
+-    if idx >= end {
+-      break;
+-    }
+-    if idx >= start {
+-      // A surrogate pair straddling the boundary gets dropped whole; JS
+-      // would produce a lone surrogate, which can't be represented in a
+-      // Rust string. This only affects truncation mid-pair.
+-      if idx + len <= end {
+-        out.push(c);
+-      }
+-    }
+-    idx += len;
+-  }
+-  out
+ }
+ 
+ pub fn utf16_length(s: &str) -> usize {
+@@ -1976,7 +1960,7 @@
+   Array,
+   Set,
+   Map,
+-  TypedArray,
++  TypedArray { has_constructor: bool },
+   MapIterator,
+   SetIterator,
+   Promise,
+@@ -2037,6 +2021,19 @@
+     if let Some(tag_value) = tag_value {
+       if tag_value.is_string() {
+         tag = tag_value.to_rust_string_lossy(scope);
++      }
++    }
++    if !tag.is_empty() && ctx.ctx_inspect_fn.is_some() {
++      v8::tc_scope!(tc, scope);
++      if let Some(descriptor) =
++        value_obj.get_own_property_descriptor(tc, tag_symbol.into())
++        && let Ok(descriptor) =
++          v8::Local::<v8::Object>::try_from(descriptor)
++        && (ctx.show_hidden
++          || try_get_str(tc, descriptor, "enumerable")
++            .is_some_and(|value| value.is_true()))
++      {
++        tag.clear();
+       }
+     }
+   }
+@@ -2128,10 +2125,18 @@
+         &format!("({size})"),
+       );
+       formatter.braces = (format!("{prefix}["), "]".to_string());
+-      if size == 0 && keys.is_empty() && !ctx.show_hidden {
++      let is_empty = if ctx.ctx_inspect_fn.is_some() {
++        let length = js_get_str(scope, value_obj, "length")?;
++        length.is_number() && length.number_value(scope) == Some(0.0)
++      } else {
++        size == 0
++      };
++      if is_empty && keys.is_empty() && !ctx.show_hidden {
+         return Ok(format!("{}]", formatter.braces.0));
+       }
+-      formatter.kind = FormatterId::TypedArray;
++      formatter.kind = FormatterId::TypedArray {
++        has_constructor: constructor.is_some(),
++      };
+       formatter.bound_value = Some(value);
+       formatter.bound_size = size;
+       extras_type = K_ARRAY_EXTRAS_TYPE;
+@@ -3031,12 +3036,13 @@
+       formatter.bound_value.unwrap(),
+       recurse_times,
+     ),
+-    FormatterId::TypedArray => format_typed_array(
++    FormatterId::TypedArray { has_constructor } => format_typed_array(
+       scope,
+       intr,
+       ctx,
+       formatter.bound_value.unwrap(),
+       formatter.bound_size,
++      has_constructor,
+       recurse_times,
+     ),
+     FormatterId::MapIterator | FormatterId::SetIterator => {
+@@ -3233,7 +3239,12 @@
+   let set = v8::Local::<v8::Set>::try_from(value).unwrap();
+   let entries = set.as_array(scope);
+   let val_len = set.size() as usize;
+-  let len = (ctx.iterable_limit.max(0.0) as usize).min(val_len);
++  let limit = if ctx.ctx_inspect_fn.is_some() {
++    ctx.max_array_length
++  } else {
++    ctx.iterable_limit
++  };
++  let len = (limit.max(0.0) as usize).min(val_len);
+   let remaining = val_len - len;
+   let mut output = Vec::new();
+   for i in 0..len {
+@@ -3260,7 +3271,12 @@
+   let map = v8::Local::<v8::Map>::try_from(value).unwrap();
+   let entries = map.as_array(scope); // [k0, v0, k1, v1, ...]
+   let val_len = map.size() as usize;
+-  let len = (ctx.iterable_limit.max(0.0) as usize).min(val_len);
++  let limit = if ctx.ctx_inspect_fn.is_some() {
++    ctx.max_array_length
++  } else {
++    ctx.iterable_limit
++  };
++  let len = (limit.max(0.0) as usize).min(val_len);
+   let remaining = val_len - len;
+   let mut output = Vec::new();
+   for i in 0..len {
+@@ -3287,27 +3303,64 @@
+   ctx: &mut Ctx<'s>,
+   value: v8::Local<'s, v8::Value>,
+   length: usize,
++  has_constructor: bool,
+   recurse_times: f64,
+ ) -> R<Vec<String>> {
+   let value_obj = v8::Local::<v8::Object>::try_from(value).unwrap();
+   let max_length = (ctx.max_array_length.max(0.0) as usize).min(length);
+-  let remaining = length - max_length;
++  let is_node = ctx.ctx_inspect_fn.is_some();
++  let (remaining_text, use_number) = if is_node && has_constructor {
++    // Node bounds iteration by the intrinsic length, but reads the public
++    // length independently for both truncation and the formatter choice.
++    let length = js_get_str(scope, value_obj, "length")?;
++    let remaining = {
++      v8::tc_scope!(tc, scope);
++      let Some(length) = length.number_value(tc) else {
++        let exception = tc.exception();
++        return Err(grab_err(tc, exception));
++      };
++      length - max_length as f64
++    };
++    let length = js_get_str(scope, value_obj, "length")?;
++    let is_positive = {
++      v8::tc_scope!(tc, scope);
++      let Some(length) = length.number_value(tc) else {
++        let exception = tc.exception();
++        return Err(grab_err(tc, exception));
++      };
++      length > 0.0
++    };
++    let use_number = is_positive
++      && value_obj
++        .get_index(scope, 0)
++        .is_some_and(|elem| elem.is_number());
++    let remaining_text = (remaining > 0.0).then(|| {
++      let count = v8::Number::new(scope, remaining).to_rust_string_lossy(scope);
++      let suffix = if remaining > 1.0 { "s" } else { "" };
++      format!("... {count} more item{suffix}")
++    });
++    (remaining_text, use_number)
++  } else {
++    let remaining = length - max_length;
++    (
++      (remaining > 0).then(|| more_items(remaining)),
++      !value.is_big_int64_array() && !value.is_big_uint64_array(),
++    )
++  };
+   let mut output = Vec::with_capacity(max_length);
+-  let is_bigint_array =
+-    value.is_big_int64_array() || value.is_big_uint64_array();
+   for i in 0..max_length {
+     let Some(elem) = value_obj.get_index(scope, i as u32) else {
+       continue;
+     };
+-    let s = if is_bigint_array {
++    let s = if use_number {
++      format_number(scope, ctx, elem)?
++    } else {
+       format_bigint(scope, ctx, elem)?
+-    } else {
+-      format_number(scope, ctx, elem)?
+     };
+     output.push(s);
+   }
+-  if remaining > 0 {
+-    output.push(more_items(remaining));
++  if let Some(remaining_text) = remaining_text {
++    output.push(remaining_text);
+   }
+   if ctx.show_hidden {
+     // .buffer goes last, it's not a primitive like the others.
+@@ -3321,7 +3374,13 @@
+     ] {
+       let v = js_get_str(scope, value_obj, key)?;
+       let str_ = format_value(scope, intr, ctx, v, recurse_times, true)?;
+-      output.push(format!("[{key}]: {str_}"));
++      let label = format!("[{key}]");
++      let label = if is_node {
++        ctx.stylize(scope, &label, "string")?
++      } else {
++        label
++      };
++      output.push(format!("{label}: {str_}"));
+     }
+     ctx.indentation_lvl -= 2;
+   }
+--- a/ext/web/console/quote.rs
++++ b/ext/web/console/quote.rs
+@@ -160,6 +160,43 @@
+   format!("{quote}{escaped}{quote}")
+ }
+ 
++/// Quote JS code units without replacing lone surrogates with U+FFFD.
++pub fn quote_utf16(
++  units: &[u16],
++  quotes: &[String],
++  escape_sequences: bool,
++) -> String {
++  let quote = quotes
++    .iter()
++    .find(|quote| {
++      let encoded: Vec<u16> = quote.encode_utf16().collect();
++      !encoded.is_empty()
++        && !units.windows(encoded.len()).any(|window| window == encoded)
++    })
++    .or(quotes.first())
++    .map(String::as_str)
++    .unwrap_or("\"");
++  let quote_char = quote.chars().next();
++  let mut escaped = String::with_capacity(units.len());
++  for decoded in char::decode_utf16(units.iter().copied()) {
++    match decoded {
++      Ok(c) => {
++        if Some(c) == quote_char || c == '\\' {
++          escaped.push('\\');
++        }
++        escaped.push(c);
++      }
++      Err(error) => {
++        escaped.push_str(&format!("\\u{:04x}", error.unpaired_surrogate()));
++      }
++    }
++  }
++  if escape_sequences {
++    escaped = replace_escape_sequences(&escaped);
++  }
++  format!("{quote}{escaped}{quote}")
++}
++
+ /// `QUOTE_SYMBOL_REG` test: `^[a-zA-Z_][a-zA-Z_.0-9]*$`
+ pub fn symbol_description_needs_no_quotes(description: &str) -> bool {
+   let mut chars = description.chars();
+--- a/ext/web/console/error_fmt.rs
++++ b/ext/web/console/error_fmt.rs
+@@ -812,38 +812,47 @@
+     }
+   };
+ 
+-  // Push "cause" if present and not already listed.
++  let is_node = ctx.ctx_inspect_fn.is_some();
++  let mut push_key = |scope: &mut v8::PinScope<'s, '_>, name: &str| {
++    if !keys.iter().any(|key| key_string(scope, key).as_deref() == Some(name)) {
++      keys.push(v8_str(scope, name).into());
++    }
++  };
++
++  // Node includes these non-enumerable fields only when they are own
++  // properties. Preserve Deno's inherited cause and errors display.
+   let has_cause = {
+     v8::tc_scope!(tc, scope);
+     let key = v8_str(tc, "cause");
+-    err.has(tc, key.into()).unwrap_or(false)
++    if is_node {
++      err.has_own_property(tc, key.into()).unwrap_or(false)
++    } else {
++      err.has(tc, key.into()).unwrap_or(false)
++    }
+   };
+   if has_cause {
+-    let already = keys
+-      .iter()
+-      .any(|k| key_string(scope, k).as_deref() == Some("cause"));
+-    if keys.is_empty() || !already {
+-      let cause_key = v8_str(scope, "cause");
+-      keys.push(cause_key.into());
+-    }
+-  }
+-
+-  // Print errors aggregated into AggregateError.
+-  {
+-    let errors = {
+-      v8::tc_scope!(tc, scope);
+-      let key = v8_str(tc, "errors");
+-      err.get(tc, key.into())
+-    };
+-    if let Some(errors) = errors {
+-      if errors.is_array() {
+-        let already = keys
+-          .iter()
+-          .any(|k| key_string(scope, k).as_deref() == Some("errors"));
+-        if keys.is_empty() || !already {
+-          let errors_key = v8_str(scope, "errors");
+-          keys.push(errors_key.into());
+-        }
++    push_key(scope, "cause");
++  }
++
++  let has_errors = {
++    v8::tc_scope!(tc, scope);
++    let key = v8_str(tc, "errors");
++    (!is_node || err.has_own_property(tc, key.into()).unwrap_or(false))
++      && err.get(tc, key.into()).is_some_and(|errors| errors.is_array())
++  };
++  if has_errors {
++    push_key(scope, "errors");
++  }
++
++  if is_node {
++    for name in ["error", "suppressed"] {
++      let has_field = {
++        v8::tc_scope!(tc, scope);
++        let key = v8_str(tc, name);
++        err.has_own_property(tc, key.into()).unwrap_or(false)
++      };
++      if has_field {
++        push_key(scope, name);
+       }
+     }
+   }

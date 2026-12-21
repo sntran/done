@@ -1,0 +1,75 @@
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -29,6 +29,11 @@
+ use std::ptr;
+ 
+ unsafe extern "C" {
++  fn done_qjs_JS_AtomIsArrayIndex(
++    ctx: *mut JSContext,
++    index: *mut u32,
++    atom: JSAtom,
++  ) -> bool;
+   fn JS_DefinePropertyValueUint32(
+     ctx: *mut JSContext,
+     object: JSValue,
+@@ -1194,7 +1199,7 @@
+   key_conversion: KeyConversionMode,
+ ) -> *const Array {
+   let include_prototypes = matches!(mode, KeyCollectionMode::IncludePrototypes);
+-  let skip_indices = index_filter as u32 == 1;
++  let skip_indices = matches!(index_filter, IndexFilter::SkipIndices);
+   property_names_array_filtered(
+     this,
+     context,
+@@ -1227,8 +1232,6 @@
+ fn read_filter(f: &PropertyFilter) -> u32 {
+   unsafe { *(f as *const PropertyFilter as *const u32) }
+ }
+-
+-const JS_ATOM_TAG_INT: u32 = 1 << 31;
+ 
+ fn property_names_array_filtered(
+   this: *const Object,
+@@ -1313,27 +1316,27 @@
+       if is_private_atom(ctx, atom) {
+         continue;
+       }
+-      let is_index = (atom & JS_ATOM_TAG_INT) != 0;
+-      if skip_indices || key_conversion as u32 == 2 {
+-        if is_index {
+-          continue;
+-        }
++      // Large array indices are represented by string atoms in QuickJS.
++      let mut index = 0;
++      let is_index = done_qjs_JS_AtomIsArrayIndex(ctx, &mut index, atom);
++      if is_index
++        && (skip_indices || matches!(key_conversion, KeyConversionMode::NoNumbers))
++      {
++        continue;
+       }
+       if !seen.insert(atom) {
+         continue;
+       }
+ 
+-      let key_val = if is_index && key_conversion as u32 == 0 {
+-        JS_AtomToString(ctx, atom)
+-      } else if is_index {
+-        let index = atom & !JS_ATOM_TAG_INT;
+-        if index <= i32::MAX as u32 {
+-          jsv_int32(index as i32)
+-        } else {
+-          jsv_float64(index as f64)
++      let key_val = match key_conversion {
++        KeyConversionMode::KeepNumbers if is_index => {
++          if index <= i32::MAX as u32 {
++            jsv_int32(index as i32)
++          } else {
++            jsv_float64(index as f64)
++          }
+         }
+-      } else {
+-        JS_AtomToValue(ctx, atom)
++        _ => JS_AtomToValue(ctx, atom),
+       };
+       if key_val.tag == JS_TAG_EXCEPTION {
+         ok = false;

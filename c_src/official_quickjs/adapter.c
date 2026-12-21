@@ -122,6 +122,10 @@ int done_qjs_JS_AddCloneCollection(JSContext *ctx, JSValue collection, JSValue k
     JS_FreeValue(ctx, result);
     return ok ? 0 : -1;
 }
+bool done_qjs_JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *index, JSAtom atom)
+{
+    return JS_AtomIsArrayIndex(ctx, index, atom) != 0;
+}
 int done_qjs_JS_OwnEnumerableProperty(JSContext *ctx, JSValue obj, JSAtom atom)
 {
     JSPropertyDescriptor descriptor;
