@@ -1,0 +1,103 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -465,6 +465,90 @@
+   }
+ }
+ 
++// Once the native stack guard trips, plain records with a single data
++// property can still be traversed on the heap. Do not call getters, proxy
++// traps or custom inspection hooks from this low-stack path. Bound both the
++// number of outstanding frames and the size of their rendered indentation.
++#[inline(never)]
++fn inspect_record_tail<'s, 'i>(
++  scope: &mut v8::PinScope<'s, 'i>,
++  _intr: &Intrinsics<'_>,
++  ctx: &mut Ctx<'s>,
++  mut value: v8::Local<'s, v8::Value>,
++  recurse_times: f64,
++) -> R<String> {
++  const MAX_FRAMES: usize = 1024;
++  const INTERRUPTED: &str =
++    "[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]";
++  let mut frames = Vec::new();
++  let mut labels = Vec::new();
++  let mut cycle = None;
++  let mut tail = INTERRUPTED.to_owned();
++  while ctx.seen.len() + frames.len() < MAX_FRAMES {
++    if !value.is_object() || value.is_proxy() {
++      if !value.is_object() && !value.is_function() && !value.is_symbol() {
++        tail = if value.is_null() { "null".to_owned() } else { format_primitive(scope, ctx, value, true)? };
++      }
++      break;
++    }
++    if includes_identity(&ctx.seen, value) || includes_identity(&frames, value) {
++      let index = match ctx.circular.iter().find(|(v, _)| v.strict_equals(value)) {
++        Some((_, index)) => *index,
++        None => {
++          let index = ctx.circular.len() + 1;
++          ctx.circular_set = true;
++          ctx.circular.push((value, index));
++          index
++        }
++      };
++      cycle = Some((value, index));
++      tail = format!("[Circular *{index}]");
++      break;
++    }
++    let (key, next) = match v8::inspect_record(scope, value) {
++      v8::InspectRecord::Other => break,
++      v8::InspectRecord::Empty => {
++        tail = "{}".to_owned();
++        break;
++      }
++      v8::InspectRecord::Link(key, next) => (key, next),
++    };
++    if ctx.depth.is_some_and(|d| recurse_times + frames.len() as f64 > d) {
++      tail = "[Object]".to_owned();
++      break;
++    }
++    let name = key.to_rust_string_lossy(scope);
++    if !quote::is_identifier_like(&name) || name == "__proto__" { break; }
++    frames.push(value);
++    labels.push(name);
++    value = next;
++  }
++
++  // These frames already exceed the line width in the normal layout.
++  // Append each prefix and suffix once rather than copying the full tail
++  // at every level.
++  let mut text = String::new();
++  let mut indent = ctx.indentation_lvl;
++  for (frame, label) in frames.iter().zip(labels) {
++    if let Some((target, index)) = cycle && frame.strict_equals(target) {
++      text.push_str(&format!("<ref *{index}> "));
++    }
++    indent += 2;
++    text.push_str("{\n");
++    text.extend(std::iter::repeat_n(' ', indent));
++    text.push_str(&label);
++    text.push_str(": ");
++  }
++  text.push_str(&tail);
++  for _ in frames {
++    indent -= 2;
++    text.push('\n');
++    text.extend(std::iter::repeat_n(' ', indent));
++    text.push('}');
++  }
++  Ok(text)
++}
++
+ /// Call a JS function, catching exceptions.
+ pub fn js_call<'s, 'i>(
+   scope: &mut v8::PinScope<'s, 'i>,
+@@ -598,6 +682,9 @@
+     ctx.stack_base = Some(stack_ptr());
+   }
+   if stack_low(ctx) {
++    if ctx.ctx_inspect_fn.is_some() && !ctx.compact.is_true() {
++      return inspect_record_tail(scope, intr, ctx, value, recurse_times);
++    }
+     return Err(range_err(scope, "Maximum call stack size exceeded"));
+   }
+   // Primitive types cannot have properties.

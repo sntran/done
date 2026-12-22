@@ -1,0 +1,21 @@
+--- a/libs/deno_v8/lib.rs
++++ b/libs/deno_v8/lib.rs
+@@ -15,3 +15,18 @@
+ // supplies the matching function for its privileged Node host-object registration.
+ #[cfg(all(feature = "v8", not(feature = "quickjs")))]
+ pub fn register_node_env_for_clone(_value: Local<Object>) {}
++
++#[cfg(all(feature = "v8", not(feature = "quickjs")))]
++pub enum InspectRecord<'s> {
++  Other,
++  Empty,
++  Link(Local<'s, String>, Local<'s, Value>),
++}
++
++#[cfg(all(feature = "v8", not(feature = "quickjs")))]
++pub fn inspect_record<'s>(
++  _scope: &mut PinScope<'s, '_>,
++  _value: Local<'s, Value>,
++) -> InspectRecord<'s> {
++  InspectRecord::Other
++}

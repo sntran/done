@@ -1,0 +1,28 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -3924,11 +3924,20 @@
+         Err(err) => {
+           let message = {
+             let exc = v8::Local::new(scope, &err.0);
+-            let msg = v8::Local::<v8::Object>::try_from(exc)
+-              .ok()
+-              .and_then(|o| try_get_str(scope, o, "message"))
+-              .map(|m| m.to_rust_string_lossy(scope))
+-              .unwrap_or_default();
++            let msg = if ctx.ctx_inspect_fn.is_some() {
++              // A getter may throw any value. Apply the same depth and cycle
++              // limits as for a returned object, including nested errors.
++              ctx.indentation_lvl += 2;
++              let result = format_value(scope, intr, ctx, exc, recurse_times, false);
++              ctx.indentation_lvl -= 2;
++              result?
++            } else {
++              v8::Local::<v8::Object>::try_from(exc)
++                .ok()
++                .and_then(|o| try_get_str(scope, o, "message"))
++                .map(|m| m.to_rust_string_lossy(scope))
++                .unwrap_or_default()
++            };
+             format!("<Inspection threw ({msg})>")
+           };
+           let open = ctx.stylize(scope, &format!("[{label}:"), "special")?;

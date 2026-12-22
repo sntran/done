@@ -1,0 +1,58 @@
+--- a/src/quickjs/mod.rs
++++ b/src/quickjs/mod.rs
+@@ -4,6 +4,38 @@
+ //! FFI (adapted from denoland/deno#34033's qjs_v8_compat), `shims` holds the
+ //! `v8__*` C-ABI definitions (currently auto-generated stubs; real
+ //! implementations land incrementally, same pattern as the JSC backend).
++
++pub fn inspect_record<'s>(
++  _scope: &mut crate::PinScope<'s, '_>,
++  value: crate::Local<'s, crate::Value>,
++) -> crate::InspectRecord<'s> {
++  use self::core::{current_ctx, intern, jsval_of};
++  use self::quickjs_sys::{JSContext, JSValue, jsv_undefined};
++  use crate::{InspectRecord, Local, Value};
++  unsafe extern "C" {
++    fn done_qjs_JS_InspectRecord(
++      ctx: *mut JSContext, value: JSValue, key: *mut JSValue, child: *mut JSValue,
++    ) -> i32;
++  }
++  let ctx = current_ctx();
++  if ctx.is_null() { return InspectRecord::Other; }
++  let raw = jsval_of::<Value>(value.as_non_null().as_ptr());
++  let mut key = jsv_undefined();
++  let mut child = jsv_undefined();
++  // The adapter transfers two references only for Link. Intern them in the
++  // active handle scope so they survive until the formatter unwinds.
++  match unsafe { done_qjs_JS_InspectRecord(ctx, raw, &mut key, &mut child) } {
++    1 => InspectRecord::Empty,
++    2 => match (
++      unsafe { Local::from_raw(intern::<crate::String>(key)) },
++      unsafe { Local::from_raw(intern::<Value>(child)) },
++    ) {
++      (Some(key), Some(child)) => InspectRecord::Link(key, child),
++      _ => InspectRecord::Other,
++    },
++    _ => InspectRecord::Other,
++  }
++}
+ 
+ mod allocator;
+ mod arraybuffer;
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -113,6 +113,14 @@
+ #[cfg(feature = "engine_quickjs")]
+ mod quickjs;
+ 
++pub enum InspectRecord<'s> {
++  Other,
++  Empty,
++  Link(Local<'s, String>, Local<'s, Value>),
++}
++#[cfg(feature = "engine_quickjs")]
++pub use quickjs::inspect_record;
++
+ /// Register the runtime's original Node environment host object for cloning.
+ /// This is an embedder-only operation; ordinary JavaScript proxies stay uncloneable.
+ #[cfg(feature = "engine_quickjs")]

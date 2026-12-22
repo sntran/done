@@ -664,6 +664,34 @@ static void test_constructor_label(JSContext *ctx, const char *source,
     JS_FreeValue(ctx, object);
 }
 
+static void test_record_links(JSContext *ctx)
+{
+    JSValue key = JS_UNDEFINED, child = JS_UNDEFINED;
+    JSValue value = evaluate(ctx, "({link:{}})");
+    int found = done_qjs_JS_InspectRecord(ctx, value, &key, &child);
+    JS_FreeValue(ctx, value);
+    JS_RunGC(JS_GetRuntime(ctx));
+    const char *label = JS_ToCString(ctx, key);
+    check(found == 2 && label && !strcmp(label, "link") &&
+          done_qjs_JS_InspectRecord(ctx, child, &key, &value) == 1,
+          "inspection owns the link key and child across garbage collection");
+    JS_FreeCString(ctx, label);
+    JS_FreeValue(ctx, key);
+    JS_FreeValue(ctx, child);
+    const char *cases[] = {
+        "({get link(){throw 1}})", "({a:1,b:2})",
+        "new Proxy({link:1},{ownKeys(){throw 2},getPrototypeOf(){throw 3}})",
+        "Object.setPrototypeOf(new Date(),Object.prototype)",
+        "({['x'.repeat(257)]:1})", "({[Symbol()]:1})"
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        value = evaluate(ctx, cases[i]);
+        check(JS_IsObject(value) && !done_qjs_JS_InspectRecord(ctx, value, &key, &child)
+              && !JS_HasException(ctx), "inspection declines non-plain or oversized links");
+        JS_FreeValue(ctx, value);
+    }
+}
+
 static void test_constructor_labels(JSContext *ctx)
 {
     test_constructor_label(ctx, "(()=>{class Foo{};return Object.setPrototypeOf(new Foo,null)})()",
@@ -720,6 +748,7 @@ int main(void)
         return 1;
     }
     JSValue global = JS_GetGlobalObject(ctx);
+    test_record_links(ctx);
     test_constructor_labels(ctx);
     test_native_brands(ctx);
     test_empty_buffer_detachment(ctx);

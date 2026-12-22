@@ -57,6 +57,8 @@ CASES = {
     'node_tick_receiver.cjs': 'NODE_TICK_RECEIVER_PASS\n',
     'node_inspect_symbol_keys.cjs': 'NODE_INSPECT_SYMBOL_KEYS_PASS\n',
     'node_inspect_intrinsics.cjs': 'NODE_INSPECT_INTRINSICS_PASS\n',
+    'node_inspect_getter.cjs': 'NODE_INSPECT_GETTER_PASS\n',
+    'node_inspect_depth.cjs': 'NODE_INSPECT_DEPTH_PASS\n',
     'node_inspect_values.cjs': 'NODE_INSPECT_VALUES_PASS\n',
     'node_format_owner.cjs': 'NODE_FORMAT_OWNER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',

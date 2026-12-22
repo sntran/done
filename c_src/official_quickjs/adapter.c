@@ -633,6 +633,33 @@ static JSValueConst done_own_data_property(JSObject *object, JSAtom atom)
     return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ?
         property->u.value : JS_UNDEFINED;
 }
+/* Low-stack inspection must not enumerate an arbitrary number of keys, run
+ * property hooks, or call mutable JS intrinsics. Only follow ordinary own
+ * data links. Return 0 to stop, 1 for an empty record, 2 for an owned pair. */
+int done_qjs_JS_InspectRecord(JSContext *ctx, JSValue value, JSValue *key, JSValue *child)
+{
+    if (!done_class(value, JS_CLASS_OBJECT)) return 0;
+    JSObject *obj = JS_VALUE_GET_OBJ(value);
+    JSShape *shape = obj->shape;
+    if (obj->is_exotic || shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]))
+        return 0;
+    if (shape->prop_count == 0) return 1;
+    if (shape->prop_count != 1) return 0;
+    JSShapeProperty *prop = get_shape_prop(shape);
+    if (prop->atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(prop->atom) ||
+        (prop->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
+        !(prop->flags & JS_PROP_ENUMERABLE) || !JS_AtomIsString(ctx, prop->atom))
+        return 0;
+    JSValue name = JS_AtomToString(ctx, prop->atom);
+    if (!JS_IsString(name) || JS_VALUE_GET_STRING(name)->len > 256) {
+        JS_FreeValue(ctx, name);
+        return 0;
+    }
+    *key = name;
+    *child = JS_DupValue(ctx, obj->prop[0].u.value);
+    return 2;
+}
+
 /* Unlike JS_GetProperty, this lookup never invokes accessors, proxy traps
    or lazy properties. An accessor shadows an inherited data property. */
 static JSValueConst done_constructor_data_name(JSObject *ctor)
@@ -661,8 +688,21 @@ JSValue done_qjs_v82jsc_get_null_proto_constructor_name(JSContext *ctx, JSValue 
     if (!JS_IsObject(value))
         return JS_UNDEFINED;
     JSObject *obj = JS_VALUE_GET_OBJ(value);
-    if (obj->shape->proto)
-        return JS_UNDEFINED;
+    if (obj->shape->proto) {
+        /* A replacement prototype chain can end without any constructor.
+         * Only use allocation metadata when ordinary lookup has no candidate.
+         * Never cross a proxy or invoke an accessor to make that decision. */
+        if (obj->class_id != JS_CLASS_ARRAY &&
+            (obj->class_id != JS_CLASS_OBJECT || !obj->u.object.done_base_constructor))
+            return JS_UNDEFINED;
+        for (JSObject *p = obj->shape->proto; p; p = p->shape->proto) {
+            JSProperty *property;
+            if (p->is_exotic || find_own_property(&property, p, JS_ATOM_constructor))
+                return JS_UNDEFINED;
+        }
+        if (obj->class_id == JS_CLASS_ARRAY)
+            return JS_AtomToString(ctx, JS_ATOM_Array);
+    }
     if (obj->class_id >= JS_CLASS_UINT8C_ARRAY && obj->class_id <= JS_CLASS_FLOAT64_ARRAY)
         return JS_AtomToString(ctx, ctx->rt->class_array[obj->class_id].class_name);
     if (obj->class_id != JS_CLASS_OBJECT)
