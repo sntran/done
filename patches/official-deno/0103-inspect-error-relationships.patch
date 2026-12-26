@@ -1,0 +1,235 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -118,6 +118,7 @@
+   intr_fn!(create_stylize_with_color);
+   intr_fn!(get_url_prototype);
+   intr_fn!(get_cwd);
++  intr_fn!(is_node_builtin);
+   intr_fn!(make_cross_context_stylize);
+   intr_fn!(reg_exp_to_string);
+   intr_fn!(number_value_of);
+@@ -170,6 +171,7 @@
+     Vec<(v8::Global<v8::Object>, String, v8::Global<v8::Function>)>,
+   pub get_url_prototype: v8::Global<v8::Function>,
+   pub get_cwd: v8::Global<v8::Function>,
++  pub is_node_builtin: v8::Global<v8::Function>,
+   pub make_cross_context_stylize: v8::Global<v8::Function>,
+   pub reg_exp_to_string: v8::Global<v8::Function>,
+   pub number_value_of: v8::Global<v8::Function>,
+@@ -1393,6 +1395,11 @@
+       }
+     }
+     Some(constructor) => {
++      if let Some((namespace, short)) = tag.rsplit_once('.')
++        && !namespace.is_empty() && short == constructor
++      {
++        return format!("{tag}{size} ");
++      }
+       if !tag.is_empty() && constructor != tag {
+         format!("{constructor}{size} [{tag}] ")
+       } else {
+@@ -1429,6 +1436,7 @@
+   intr: &Intrinsics<'_>,
+   value: v8::Local<'s, v8::Object>,
+   show_hidden: bool,
++  node_inspect: bool,
+ ) -> Vec<v8::Local<'s, v8::Value>> {
+   let mut keys: Vec<v8::Local<'s, v8::Value>> = Vec::new();
+ 
+@@ -1536,7 +1544,9 @@
+     }
+   }
+ 
+-  // Errors hide the `cause` property.
++  // The Node error formatter retains own cause descriptors in property
++  // order even when a throwing stack accessor forces its fallback.
++  if node_inspect { return keys; }
+   let error_prototype = intr.error_prototype(scope);
+   if is_prototype_of(scope, error_prototype.into(), value.into()) {
+     keys.retain(|key| {
+@@ -2179,7 +2189,7 @@
+       let size = set.size();
+       let prefix =
+         get_prefix(constructor.as_deref(), &tag, "Set", &format!("({size})"));
+-      keys = get_keys(scope, intr, value_obj, ctx.show_hidden);
++      keys = get_keys(scope, intr, value_obj, ctx.show_hidden, ctx.ctx_inspect_fn.is_some());
+       formatter.kind = FormatterId::Set;
+       formatter.bound_value = Some(value);
+       if size == 0 && keys.is_empty() && proto_props.is_none() {
+@@ -2191,7 +2201,7 @@
+       let size = map.size();
+       let prefix =
+         get_prefix(constructor.as_deref(), &tag, "Map", &format!("({size})"));
+-      keys = get_keys(scope, intr, value_obj, ctx.show_hidden);
++      keys = get_keys(scope, intr, value_obj, ctx.show_hidden, ctx.ctx_inspect_fn.is_some());
+       formatter.kind = FormatterId::Map;
+       formatter.bound_value = Some(value);
+       if size == 0 && keys.is_empty() && proto_props.is_none() {
+@@ -2230,11 +2240,11 @@
+       formatter.bound_size = size;
+       extras_type = K_ARRAY_EXTRAS_TYPE;
+     } else if value.is_map_iterator() {
+-      keys = get_keys(scope, intr, value_obj, ctx.show_hidden);
++      keys = get_keys(scope, intr, value_obj, ctx.show_hidden, ctx.ctx_inspect_fn.is_some());
+       formatter.braces = get_iterator_braces("Map", &tag);
+       formatter.kind = FormatterId::MapIterator;
+     } else if value.is_set_iterator() {
+-      keys = get_keys(scope, intr, value_obj, ctx.show_hidden);
++      keys = get_keys(scope, intr, value_obj, ctx.show_hidden, ctx.ctx_inspect_fn.is_some());
+       formatter.braces = get_iterator_braces("Set", &tag);
+       formatter.kind = FormatterId::SetIterator;
+     } else {
+@@ -2242,7 +2252,7 @@
+     }
+   }
+   if no_iterator {
+-    keys = get_keys(scope, intr, value_obj, ctx.show_hidden);
++    keys = get_keys(scope, intr, value_obj, ctx.show_hidden, ctx.ctx_inspect_fn.is_some());
+     formatter.braces = ("{".to_string(), "}".to_string());
+     let constructor_str = constructor.as_deref();
+     if constructor_str == Some("Object") {
+@@ -3000,10 +3010,9 @@
+   }
+   let value_obj = v8::Local::<v8::Object>::try_from(value).unwrap();
+   let name = js_get_str(scope, value_obj, "name")?;
+-  let name_str = if name.is_string() {
+-    name.to_rust_string_lossy(scope)
++  let name_str = if let Ok(sym) = v8::Local::<v8::Symbol>::try_from(name) {
++    symbol_to_string(scope, sym)
+   } else {
+-    // `value.name === ""` is false for non-strings; the template coerces.
+     name.to_rust_string_lossy(scope)
+   };
+   let name_is_empty_string = name.is_string() && name_str.is_empty();
+--- a/ext/web/console/mod.rs
++++ b/ext/web/console/mod.rs
+@@ -149,6 +149,7 @@
+     well_known,
+     get_url_prototype: get_fn(scope, obj, "getURLPrototype")?,
+     get_cwd: get_fn(scope, obj, "getCwd")?,
++    is_node_builtin: get_fn(scope, obj, "isNodeBuiltin")?,
+     make_cross_context_stylize: get_fn(scope, obj, "makeCrossContextStylize")?,
+     reg_exp_to_string: get_fn(scope, obj, "regExpToString")?,
+     number_value_of: get_fn(scope, obj, "numberValueOf")?,
+--- a/ext/web/01_console.js
++++ b/ext/web/01_console.js
+@@ -258,8 +258,9 @@
+   return _URLPrototype;
+ }
+ 
+-function getCwd() {
++function getCwd(nodeInspect) {
+   try {
++    if (nodeInspect && internals.nodeInspectCwd) return internals.nodeInspectCwd();
+     return Deno.cwd();
+   } catch {
+     return undefined;
+@@ -383,6 +384,9 @@
+   ],
+   getURLPrototype,
+   getCwd,
++  isNodeBuiltin(name) {
++    return internals.nodeInspectBuiltin?.(name) ?? false;
++  },
+   makeCrossContextStylize,
+ };
+ 
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -233,6 +233,11 @@
+ const { getOptionValue } = internalOptions;
+ 
+ const nativeModuleExports = ObjectCreate(null);
++// CommonJS loader internals are implemented in this module rather than
++// registered separately as user-requirable modules.
++internals.nodeInspectBuiltin = (name) =>
++  name in nativeModuleExports || name === "internal/modules/cjs/loader" ||
++  name === "internal/modules/helpers";
+ const builtinModules = [];
+ let internalsListed = false;
+ 
+--- a/ext/node/polyfills/process.ts
++++ b/ext/node/polyfills/process.ts
+@@ -1228,6 +1228,7 @@
+ 
+ /** https://nodejs.org/api/process.html#process_process_cwd */
+ process.cwd = cwd;
++internals.nodeInspectCwd = () => process.cwd();
+ 
+ /**
+  * https://nodejs.org/api/process.html#process_process_env
+--- a/ext/web/console/error_fmt.rs
++++ b/ext/web/console/error_fmt.rs
+@@ -534,13 +534,8 @@
+         module_end = line[me + 1..].find(separator).map(|p| me + 1 + p);
+       }
+     }
+-    let Some(module_end) = module_end else {
+-      // JS would compute indexOf == -1 and slice(start, -1)-ish chaos;
+-      // practically module_end is always found in real frames. Bail out.
+-      temp_line.push_str(&line[module_start..]);
+-      last_pos = line.len();
+-      break;
+-    };
++    // The final path component can itself be a package or a file.
++    let module_end = module_end.unwrap_or(line.len());
+ 
+     let node_module = &line[module_start..module_end];
+     temp_line.push_str(&ctx.stylize(scope, node_module, "module")?);
+@@ -890,7 +885,8 @@
+           let undef: v8::Local<v8::Value> = v8::undefined(scope).into();
+           let ret = {
+             let f = intr.get_cwd(scope);
+-            js_call(scope, f, undef, &[])
++            let node = v8::Boolean::new(scope, ctx.ctx_inspect_fn.is_some());
++            js_call(scope, f, undef, &[node.into()])
+           }?;
+           if ret.is_string() {
+             Some(ret.to_rust_string_lossy(scope))
+@@ -903,8 +899,19 @@
+           if is_filtered_ext_frame(line) && is_ext_module_frame(line) {
+             continue;
+           }
+-          // Frames in node:* / ext:* modules are builtin frames.
+-          if is_core_module_frame(line) || is_ext_module_frame(line) {
++          let core_frame = if ctx.ctx_inspect_fn.is_some() {
++            if let Some(name) = match_module_frame(line, "node:") {
++              let check = intr.is_node_builtin(scope);
++              let arg = v8_str(scope, name);
++              let undef = v8::undefined(scope);
++              js_call(scope, check, undef.into(), &[arg.into()])?.is_true()
++            } else {
++              false
++            }
++          } else {
++            is_core_module_frame(line)
++          };
++          if core_frame || is_ext_module_frame(line) {
+             let styled = ctx.stylize(scope, line, "undefined")?;
+             new_stack.push_str(&format!("\n{styled}"));
+           } else {
+--- a/ext/node/polyfills/trace_events.ts
++++ b/ext/node/polyfills/trace_events.ts
+@@ -23,6 +23,7 @@
+   StringPrototypeEndsWith,
+   StringPrototypeStartsWith,
+   Symbol,
++  SymbolFor,
+   Uint8Array,
+ } = primordials;
+ const { ERR_TRACE_EVENTS_CATEGORY_REQUIRED } = core.loadExtScript(
+@@ -166,6 +167,14 @@
+       }
+       enabledTracingObjects.delete(this);
+     }
++  }
++
++  [SymbolFor("nodejs.util.inspect.custom")](depth, options, inspect) {
++    if (typeof depth === "number" && depth < 0) return "Tracing {}";
++    return "Tracing " + inspect({
++      enabled: this.enabled,
++      categories: this.categories,
++    }, options);
+   }
+ 
+   get enabled() {

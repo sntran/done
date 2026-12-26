@@ -1,0 +1,226 @@
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -1395,11 +1395,6 @@
+       }
+     }
+     Some(constructor) => {
+-      if let Some((namespace, short)) = tag.rsplit_once('.')
+-        && !namespace.is_empty() && short == constructor
+-      {
+-        return format!("{tag}{size} ");
+-      }
+       if !tag.is_empty() && constructor != tag {
+         format!("{constructor}{size} [{tag}] ")
+       } else {
+@@ -2133,6 +2128,16 @@
+     }
+   }
+ 
++  // In Node's formatter a qualified tag subsumes a matching class name.
++  // Leave the shared Web console prefix rules untouched.
++  let constructor = if ctx.ctx_inspect_fn.is_some()
++    && let Some((namespace, short)) = tag.rsplit_once('.')
++    && !namespace.is_empty() && constructor.as_deref() == Some(short)
++  {
++    Some(tag.clone())
++  } else {
++    constructor
++  };
+   let mut base = String::new();
+   let mut formatter = FormatterKind {
+     kind: FormatterId::None,
+--- a/ext/node/polyfills/trace_events.ts
++++ b/ext/node/polyfills/trace_events.ts
+@@ -22,7 +22,7 @@
+   StringFromCharCode,
+   StringPrototypeEndsWith,
+   StringPrototypeStartsWith,
+-  Symbol,
++  SafeWeakMap,
+   SymbolFor,
+   Uint8Array,
+ } = primordials;
+@@ -76,8 +76,8 @@
+   return `.deno_trace_events_${pid}_t${tid}.json`;
+ }
+ 
+-const kCategories = Symbol("categories");
+-const kEnabled = Symbol("enabled");
++const tracingCategories = new SafeWeakMap();
++const lazyUtil = core.createLazyLoader("node:util");
+ 
+ const kMaxTracingCount = 10;
+ 
+@@ -134,15 +134,16 @@
+ }
+ 
+ class Tracing {
++  #enabled = false;
++
+   constructor(categories) {
+-    this[kCategories] = categories;
+-    this[kEnabled] = false;
++    tracingCategories.set(this, categories);
+   }
+ 
+   enable() {
+-    if (!this[kEnabled]) {
+-      this[kEnabled] = true;
+-      for (const category of new SafeArrayIterator(this[kCategories])) {
++    if (!this.#enabled) {
++      this.#enabled = true;
++      for (const category of new SafeArrayIterator(tracingCategories.get(this))) {
+         incrementCategory(category);
+       }
+       enabledTracingObjects.add(this);
+@@ -160,29 +161,29 @@
+   }
+ 
+   disable() {
+-    if (this[kEnabled]) {
+-      this[kEnabled] = false;
+-      for (const category of new SafeArrayIterator(this[kCategories])) {
++    if (this.#enabled) {
++      this.#enabled = false;
++      for (const category of new SafeArrayIterator(tracingCategories.get(this))) {
+         decrementCategory(category);
+       }
+       enabledTracingObjects.delete(this);
+     }
+   }
+ 
+-  [SymbolFor("nodejs.util.inspect.custom")](depth, options, inspect) {
+-    if (typeof depth === "number" && depth < 0) return "Tracing {}";
+-    return "Tracing " + inspect({
++  [SymbolFor("nodejs.util.inspect.custom")](depth) {
++    if (typeof depth === "number" && depth < 0) return this;
++    return "Tracing " + lazyUtil().format({
+       enabled: this.enabled,
+       categories: this.categories,
+-    }, options);
++    });
+   }
+ 
+   get enabled() {
+-    return this[kEnabled];
++    return this.#enabled;
+   }
+ 
+   get categories() {
+-    return ArrayPrototypeJoin(this[kCategories], ",");
++    return ArrayPrototypeJoin(tracingCategories.get(this), ",");
+   }
+ }
+ 
+@@ -198,7 +199,7 @@
+ function getEnabledCategories() {
+   const seen = new SafeSet();
+   for (const tracing of new SafeSetIterator(enabledTracingObjects)) {
+-    for (const category of new SafeArrayIterator(tracing[kCategories])) {
++    for (const category of new SafeArrayIterator(tracingCategories.get(tracing))) {
+       seen.add(category);
+     }
+   }
+--- a/ext/web/console/inspect.rs
++++ b/ext/web/console/inspect.rs
+@@ -484,6 +484,14 @@
+     "[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]";
+   let mut frames = Vec::new();
+   let mut labels = Vec::new();
++  // The facade's strict equality checks handle ownership. Avoid comparing
++  // each new link with every ancestor; verify identity only on hash hits.
++  let mut ancestors: HashMap<_, Vec<v8::Local<'s, v8::Value>>> = HashMap::new();
++  for &parent in &ctx.seen {
++    if let Ok(obj) = v8::Local::<v8::Object>::try_from(parent) {
++      ancestors.entry(obj.get_identity_hash()).or_default().push(parent);
++    }
++  }
+   let mut cycle = None;
+   let mut tail = INTERRUPTED.to_owned();
+   while ctx.seen.len() + frames.len() < MAX_FRAMES {
+@@ -493,7 +501,9 @@
+       }
+       break;
+     }
+-    if includes_identity(&ctx.seen, value) || includes_identity(&frames, value) {
++    let Ok(obj) = v8::Local::<v8::Object>::try_from(value) else { break };
++    let bucket = ancestors.entry(obj.get_identity_hash()).or_default();
++    if includes_identity(bucket, value) {
+       let index = match ctx.circular.iter().find(|(v, _)| v.strict_equals(value)) {
+         Some((_, index)) => *index,
+         None => {
+@@ -521,6 +531,7 @@
+     }
+     let name = key.to_rust_string_lossy(scope);
+     if !quote::is_identifier_like(&name) || name == "__proto__" { break; }
++    bucket.push(value);
+     frames.push(value);
+     labels.push(name);
+     value = next;
+--- a/ext/web/console/error_fmt.rs
++++ b/ext/web/console/error_fmt.rs
+@@ -895,7 +895,7 @@
+           }
+         };
+         let mut esm_working_directory: Option<String> = None;
+-        for line in &lines {
++        for (index, line) in lines.iter().enumerate() {
+           if is_filtered_ext_frame(line) && is_ext_module_frame(line) {
+             continue;
+           }
+@@ -905,6 +905,17 @@
+               let arg = v8_str(scope, name);
+               let undef = v8::undefined(scope);
+               js_call(scope, check, undef.into(), &[arg.into()])?.is_true()
++            } else if index > 0 && index + 1 == lines.len()
++              && match_module_frame(&lines[index - 1], "node:") == Some("module")
++              && let Some(path) = match_module_frame(line, "file://")
++            {
++              // The generated CommonJS entry wrapper runs under the entry
++              // URL. Distinguish its final loader frame from user frames.
++              let check = intr.is_node_builtin(scope);
++              let arg = v8_str(scope, path);
++              let undef = v8::undefined(scope);
++              let entry = v8::Boolean::new(scope, true);
++              js_call(scope, check, undef.into(), &[arg.into(), entry.into()])?.is_true()
+             } else {
+               false
+             }
+--- a/ext/web/01_console.js
++++ b/ext/web/01_console.js
+@@ -384,8 +384,8 @@
+   ],
+   getURLPrototype,
+   getCwd,
+-  isNodeBuiltin(name) {
+-    return internals.nodeInspectBuiltin?.(name) ?? false;
++  isNodeBuiltin(name, entry = false) {
++    return internals.nodeInspectBuiltin?.(name, entry) ?? false;
+   },
+   makeCrossContextStylize,
+ };
+--- a/ext/node/polyfills/01_require.js
++++ b/ext/node/polyfills/01_require.js
+@@ -235,9 +235,11 @@
+ const nativeModuleExports = ObjectCreate(null);
+ // CommonJS loader internals are implemented in this module rather than
+ // registered separately as user-requirable modules.
+-internals.nodeInspectBuiltin = (name) =>
+-  name in nativeModuleExports || name === "internal/modules/cjs/loader" ||
+-  name === "internal/modules/helpers";
++let mainEntryURL;
++internals.nodeInspectBuiltin = (name, entry) => entry
++  ? mainEntryURL === "file://" + name
++  : name in nativeModuleExports || name === "internal/modules/cjs/loader" ||
++    name === "internal/modules/helpers" || name === "internal/vm";
+ const builtinModules = [];
+ let internalsListed = false;
+ 
+@@ -1619,6 +1621,7 @@
+   if (isMain) {
+     process.mainModule = module;
+     mainModule = module;
++    mainEntryURL = url.pathToFileURL(filename).href;
+     module.id = ".";
+   }
+ 

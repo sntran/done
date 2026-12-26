@@ -59,6 +59,7 @@ CASES = {
     'node_inspect_intrinsics.cjs': 'NODE_INSPECT_INTRINSICS_PASS\n',
     'node_inspect_getter.cjs': 'NODE_INSPECT_GETTER_PASS\n',
     'node_inspect_depth.cjs': 'NODE_INSPECT_DEPTH_PASS\n',
+    'node_inspect_errors.cjs': 'NODE_INSPECT_ERRORS_PASS\n',
     'node_inspect_values.cjs': 'NODE_INSPECT_VALUES_PASS\n',
     'node_format_owner.cjs': 'NODE_FORMAT_OWNER_PASS\n',
     'node_util_callsites.cjs': 'NODE_UTIL_CALLSITES_PASS\n',
@@ -100,11 +101,11 @@ def main():
         work = Path(temporary)
         node = extract(pin, work) / 'bin/node'
         report['reference_sha256'] = sha256(node)
-        # CTS/XTS option validation appeared after the primary reference pin.
+        # CTS/XTS option validation and namespaced inspect tags appeared after the primary reference pin.
         newer = prepare_release('26.15.0', 'linux-x64')
         newer_node = Path(newer['root']) / 'bin/node'
         cleanup.callback(shutil.rmtree, Path(newer['root']).parent)
-        report['cipher_reference'] = dict(version=newer['version'], archive_sha256=newer['archive_sha256'],
+        report['newer_reference'] = dict(version=newer['version'], archive_sha256=newer['archive_sha256'],
                                           executable_sha256=sha256(newer_node))
         newer_dispatch = child_node_path(work / 'newer-node-bin', [newer_node])
         dispatch = {
@@ -121,8 +122,8 @@ def main():
         else:
             cases['node_ipv6_interfaces.cjs'] = 'NODE_IPV6_INTERFACES_PASS\n'
         for name, expected in cases.items():
-            cipher = name == 'node_cipher_modes.cjs'
-            reference = newer_node if cipher else node
+            use_newer = name in {'node_cipher_modes.cjs', 'node_inspect_errors.cjs'}
+            reference = newer_node if use_newer else node
             source = ROOT / 'tests' / name
             path = work / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,7 +136,7 @@ def main():
                 environment = {k: v for k, v in os.environ.items()
                                if k in {'PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'}}
                 environment.update(DENO_DIR=str(work / 'cache' / label / mode / name), NO_COLOR='1', DENO_NO_UPDATE_CHECK='1')
-                child = newer_dispatch if cipher and label == 'node' else dispatch[label]
+                child = newer_dispatch if use_newer and label == 'node' else dispatch[label]
                 environment['PATH'] = child['directory'] + os.pathsep + environment.get('PATH', '')
                 # The fixture creates its own node_modules instead of using a registry.
                 run_options = ['--node-modules-dir=manual'] if name == 'node_import_resolution.mjs' else []
@@ -150,7 +151,7 @@ def main():
                     command.append('--web' if mode == 'run' else '--done')
                 result = execute(command, environment, work, 30, logs, label + '-' + mode + '-' + name.replace('/', '-'))
                 result.update(runtime=label, mode=mode, fixture=name,
-                              reference_version=newer['version'] if cipher else pin['version'])
+                              reference_version=newer['version'] if use_newer else pin['version'])
                 result['passed'] = (result['status'] == 'pass' and result['stdout'] == expected
                                     and sha256(path) == sha256(source) == report['fixtures'][name])
                 report['runs'].append(result)
@@ -228,7 +229,7 @@ def main():
                                    for name, digest in report['fixtures'].items())
                                and sha256(artifact) == identity['sha256']
                                and sha256(node) == report['reference_sha256']
-                               and sha256(newer_node) == report['cipher_reference']['executable_sha256']
+                               and sha256(newer_node) == report['newer_reference']['executable_sha256']
                                and sha256(Path(__file__)) == report['runner_sha256']
                                and sha256(loader) == report['loader_sha256'])
         report['passed'] = report['unchanged'] and all(row['passed'] for row in report['runs'])

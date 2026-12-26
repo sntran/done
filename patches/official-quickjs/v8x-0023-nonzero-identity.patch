@@ -1,0 +1,12 @@
+--- a/src/quickjs/object.rs
++++ b/src/quickjs/object.rs
+@@ -1154,7 +1154,8 @@
+   let v = jsval_of(this);
+   let p = jsv_get_ptr(&v) as usize;
+   let h = (p as u32) ^ ((p >> 32) as u32);
+-  (h & 0x7fff_ffff) as int
++  // The Rust facade returns NonZeroI32, including on hash collisions.
++  (h & 0x7fff_ffff).max(1) as int
+ }
+ 
+ #[unsafe(no_mangle)]
